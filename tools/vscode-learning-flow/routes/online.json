@@ -1,0 +1,112 @@
+[
+  {
+    "id": "request",
+    "title": "构造规则请求",
+    "summary": "在请求里填操作、入口端口和规则内容",
+    "symbol": "build_acl_request()",
+    "detail": "本例是普通管理入口的 acl-set。新建使用预期版本 0，具体匹配项和动作都写入 request。",
+    "file": "app/dppctl/main.c",
+    "start": "static int build_acl_request(int argc, char **argv, struct dppd_management_request *request)",
+    "end": "initialize_request(request, DPPD_MANAGEMENT_RULE_APPLY);"
+  },
+  {
+    "id": "send",
+    "title": "通过管理 socket 发给 dppd",
+    "summary": "exchange() 发送请求并接收响应",
+    "symbol": "exchange()",
+    "detail": "这里出错属于通信失败。请求送到之后，规则操作结果还要看响应内容。",
+    "file": "app/dppctl/main.c",
+    "start": "rc = exchange(socket_path, &request, &response);",
+    "end": "if (rc != 0) {"
+  },
+  {
+    "id": "dispatch",
+    "title": "服务端按操作类型分发",
+    "summary": "把入口、规则和预期旧版本传给控制服务",
+    "symbol": "dppd_control_apply()",
+    "detail": "服务端已经收到了请求。RULE_APPLY 分支调用规则安装入口，把结果写进响应。",
+    "file": "lib/management/server.c",
+    "start": "rc = dppd_control_apply(control, request->payload.apply.install_port_id, &request->payload.apply.rule,",
+    "end": "request->payload.apply.expected_generation, &response->payload.apply);"
+  },
+  {
+    "id": "plan",
+    "title": "分配版本并规划执行位置",
+    "summary": "本例选择由 worker 在软件表中执行",
+    "symbol": "dppd_plan_rule()",
+    "detail": "候选规则用新的 generation。规划之后，控制服务用计划确定事务要走哪组操作。",
+    "file": "lib/control/control.c",
+    "start": "candidate.generation = dppd_rule_repository_generation(&service->rules) + 1U;",
+    "end": "rc = dppd_plan_rule(&planner_context, &candidate, &result->plan);"
+  },
+  {
+    "id": "run",
+    "title": "启动规则事务",
+    "summary": "把候选规则和执行计划交给事务执行",
+    "symbol": "dppd_transaction_run()",
+    "detail": "这个请求只有一个 item。软件计划会使用软件规则的校验、准备和提交函数。",
+    "file": "lib/control/control.c",
+    "start": "result->transaction_id = service->next_transaction_id++;",
+    "end": "rc = dppd_transaction_run(&transaction, &backends);"
+  },
+  {
+    "id": "prepare",
+    "title": "准备临时规则数据",
+    "summary": "先检查可用性，再保存本次提交使用的数据",
+    "symbol": "transaction_prepare()",
+    "detail": "这时 worker 仍查旧表。准备阶段只创建本次事务需要的临时对象。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "static int transaction_prepare(void *context, const struct dppd_transaction_item *item, uintptr_t *token)",
+    "end": "active = atomic_load_explicit(&backend->active, memory_order_acquire);"
+  },
+  {
+    "id": "publish",
+    "title": "发布新的可查匹配表",
+    "summary": "active 指向新版本，旧版本进入回收流程",
+    "symbol": "publish_locked()",
+    "detail": "此前的 commit 已准备好候选快照。切换指针后，新一次查表可看到新规则，旧表等读者安全后再释放。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "previous = atomic_exchange_explicit(&backend->active, next, memory_order_release);",
+    "end": "previous = atomic_exchange_explicit(&backend->active, next, memory_order_release);"
+  },
+  {
+    "id": "record",
+    "title": "更新给管理面查看的规则记录",
+    "summary": "把已生效的候选规则登记到 service->rules",
+    "symbol": "dppd_rule_repository_apply()",
+    "detail": "这份规则记录用于查询与保存。worker 在前一步已经拿到了发布的新匹配表。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_rule_repository_apply(&service->rules, &candidate, updating ? existing.generation : expected_generation,",
+    "end": "&repository_result);"
+  },
+  {
+    "id": "persist",
+    "title": "在启用持久化时保存",
+    "summary": "写入状态文件，记录本次保存是否成功",
+    "symbol": "persist_current_repository()",
+    "detail": "未指定保存路径会直接返回。写盘失败会标记 dirty，提示已生效的内存规则和保存版本暂时不同。",
+    "file": "lib/control/control.c",
+    "start": "static int persist_current_repository(struct dppd_control_service *service)",
+    "end": "service->persistence_dirty = false;"
+  },
+  {
+    "id": "reply",
+    "title": "返回命令结果",
+    "summary": "把规则操作的结果写入 response.status",
+    "symbol": "response.status",
+    "detail": "规则没装成功也可以有一份正常送达的响应。dppctl 用 status 判断这条命令的结果。",
+    "file": "lib/management/server.c",
+    "start": "response->status = rc;",
+    "end": "return 0;"
+  },
+  {
+    "id": "rollback",
+    "title": "提交失败后回滚已处理的条目",
+    "summary": "记下失败阶段，并撤销本次事务已准备或尝试提交的资源",
+    "symbol": "rollback_items()",
+    "detail": "提交出错时返回原安装错误。回滚本身若也出错，另有 rollback_code，控制层据此判断是否需要恢复隔离。",
+    "file": "lib/control/transaction.c",
+    "start": "rc = backend->commit(backend->context, item, item->backend_token);",
+    "end": "rollback_items(transaction, backends, i + 1U);"
+  }
+]

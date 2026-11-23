@@ -15,18 +15,18 @@
     {
       "file": "lib/dataplane/worker.c",
       "fn": "process_ingress",
-      "line": 531,
-      "endLine": 539,
+      "line": 588,
+      "endLine": 596,
       "code": "static void process_ingress(struct dppd_worker *worker, const struct dppd_port *ingress)\n{\n    if (worker_io_quiesced(worker) || atomic_load_explicit(&ingress->removed, memory_order_acquire))\n        return;\n    struct rte_mbuf *packets[DPPD_MAX_BURST];\n    /** 最多接收 burst_size 个包，不等待凑满 */\n    uint16_t count = rte_eth_rx_burst(ingress->port_id, worker->queue_id, packets, worker->runtime->config.burst_size);\n    process_batch(worker, ingress, packets, count, false, 0);\n}",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L531"
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L588"
     },
     {
       "file": "lib/dataplane/worker.c",
       "fn": "process_batch",
-      "line": 283,
-      "endLine": 524,
-      "code": "static void process_batch(struct dppd_worker *worker, const struct dppd_port *ingress, struct rte_mbuf **rx,\n    uint16_t received, bool retry, uint64_t expires)\n{\n    struct dppd_runtime *runtime = worker->runtime;\n    /** 按出口暂存待发送的 mbuf 指针、长度和数量，逐包处理结束后统一批量发送 */\n    struct rte_mbuf *tx[DPPD_MAX_PORTS][DPPD_MAX_BURST];\n    uint32_t tx_lengths[DPPD_MAX_PORTS][DPPD_MAX_BURST];\n    uint16_t counts[DPPD_MAX_PORTS] = {0};\n    struct dppd_stats_values delta = {0}, outputs[DPPD_MAX_PORTS] = {0};\n    struct dppd_software_count_batch rule_counts = {0};\n    if (worker_io_quiesced(worker)) {\n        /** RX 返回的报文已归线程所有，事件不能让这批 mbuf 因提前返回而泄漏 */\n        free_packets(rx, received);\n        return;\n    }\n    if (received == 0)\n        return;\n    delta.rx_packets = retry ? 0 : received;\n    const struct dppd_port *paired =\n        runtime->ipv4_router == NULL ? dppd_devices_find(&runtime->devices, ingress->peer_port_id) : NULL;\n    for (uint16_t i = 0; i < received; ++i) {\n        /** packet 保存解析字段，decision 保存处理决定，rx[i] 指向原始报文 */\n        struct dppd_pipeline_decision decision;\n        struct dppd_packet packet = {0};\n        uint32_t length = rte_pktmbuf_pkt_len(rx[i]);\n        if (!retry)\n            delta.rx_bytes += length;\n        /** 逐包进入 packet_mbuf.c 提取报文头字段，burst 只批量收发，不省略逐包解析 */\n        int parsed = dppd_packet_parse_mbuf(rx[i], &packet);\n        packet.neighbor_retry = retry;\n        /** 隧道统计是外层中转观察，既不替换 ACL 字段，也不因内层错误改变已有放行结果 */\n        if (!retry) {\n            delta.tunnel_vxlan_packets += packet.tunnel.type == DPPD_TUNNEL_VXLAN;\n            delta.tunnel_geneve_packets += packet.tunnel.type == DPPD_TUNNEL_GENEVE;\n            delta.tunnel_gre_packets += packet.tunnel.type == DPPD_TUNNEL_GRE;\n            delta.tunnel_malformed += packet.tunnel.status == DPPD_PARSE_MALFORMED;\n            delta.tunnel_unsupported += packet.tunnel.status == DPPD_PARSE_UNSUPPORTED;\n        }\n        if (parsed == DPPD_PARSE_MALFORMED)\n            delta.rx_malformed++;\n        else if (parsed == DPPD_PARSE_UNSUPPORTED)\n            delta.rx_unsupported++;\n        /**\n         * 先处理 ND 控制报文，再检查本机 IPv6 地址是否就绪，待检测期间仍能接收冲突证据\n         * input 返回 true 表示已处理，包含无效 ND；这里只释放当前 mbuf，再处理下一个包\n         *\n         * 收到 mbuf → 解析报文头 → ND 接收处理\n                                    ├─ 已处理 → worker 释放当前包，继续下一个\n                                    └─ 未处理 → 继续原来的检查和转发流程\n         */\n        if (runtime->nd6 != NULL && parsed != DPPD_PARSE_MALFORMED &&\n            dppd_nd6_input(runtime->nd6, ingress->port_id, rx[i], &packet, dppd_monotonic_ms(), send_nd6, worker)) {\n            delta.nd6_rx_packets++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        if (packet.l3_type == DPPD_L3_IPV6 && !dppd_nd6_port_ready(runtime->nd6, ingress->port_id)) {\n            delta.nd6_not_ready_drops++;\n            delta.policy_drops++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        /**\n         * 未启用连接跟踪\n         *   → routed_decide → decision\n         *\n         * 启用连接跟踪\n         *   → stateful_decide\n         *       确认启用、准备候选并校验报文\n         *         → routed_decide\n         *         → 检查出口、改写实际报文\n         *         → 成功提交会话，失败取消候选\n         */\n        bool tracked = runtime->conntrack != NULL &&\n            stateful_decide(worker, ingress, &rx[i], parsed, &packet, &decision, &rule_counts);\n        if (!tracked)\n            routed_decide(runtime, ingress->port_id, parsed, &packet, &decision, &rule_counts);\n\n        /**\n         * ND_PENDING 表示下一跳 MAC 尚未取得，先尝试把当前 mbuf 交给 ND 等待队列\n         * 入队成功 → 队列接管 mbuf，continue 处理下一个包，此处不能释放或发送它\n         * 入队失败 → mbuf 仍归当前线程，继续下面的丢弃分支并释放\n         */\n        if (decision.drop_reason == DPPD_DROP_ND_PENDING) {\n            struct dppd_nd6_pending pending = {.mbuf = rx[i],\n                .ingress = ingress->port_id,\n                .queue = worker->queue_id,\n                .expires_ms = expires};\n            if (dppd_nd6_hold(runtime->nd6, decision.ipv4.port_id, decision.ipv4.next_hop6, pending,\n                    dppd_monotonic_ms()) == 0) {\n                delta.nd6_queued++;\n                continue;\n            }\n            delta.nd6_queue_drops++;\n        }\n        /**\n         * 决定函数只填写结果，worker 在这里执行丢弃并按原因更新统计\n         * 释放当前报文后继续处理本批下一个包，不影响其他报文\n         */\n        if (decision.action != DPPD_PACKET_FORWARD) {\n            if (decision.drop_reason != DPPD_DROP_MALFORMED)\n                delta.policy_drops++;\n            if (decision.drop_reason == DPPD_DROP_ND_NOT_READY)\n                delta.nd6_not_ready_drops++;\n            else if (decision.drop_reason == DPPD_DROP_POLICY)\n                delta.rule_drops++;\n            else if (decision.drop_reason == DPPD_DROP_NO_ROUTE)\n                delta.no_route_drops++;\n            else if (decision.drop_reason == DPPD_DROP_NO_NEIGHBOR)\n                delta.no_neighbor_drops++;\n            else if (decision.drop_reason == DPPD_DROP_IPV4_UNSUPPORTED)\n                delta.ipv4_unsupported_drops++;\n            else if (decision.drop_reason == DPPD_DROP_IPV6_UNSUPPORTED)\n                delta.ipv6_unsupported_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_INVALID)\n                delta.ct_invalid_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_FULL)\n                delta.ct_full_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_UNSUPPORTED)\n                delta.ct_unsupported_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_ZONE)\n                delta.ct_zone_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_CHECKSUM)\n                delta.ct_checksum_drops++;\n            else if (decision.drop_reason == DPPD_DROP_NAT_POOL)\n                delta.nat_pool_drops++;\n            else if (decision.drop_reason == DPPD_DROP_NAT_MISS)\n                delta.nat_miss_drops++;\n            else if (decision.drop_reason == DPPD_DROP_TTL) {\n                if (packet.l3_type == DPPD_L3_IPV6)\n                    delta.ipv6_hop_drops++;\n                else\n                    delta.ipv4_ttl_drops++;\n            } else if (decision.drop_reason == DPPD_DROP_REWRITE) {\n                if (packet.l3_type == DPPD_L3_IPV6)\n                    delta.ipv6_rewrite_drops++;\n                else\n                    delta.ipv4_rewrite_drops++;\n            } else if (decision.drop_reason == DPPD_DROP_EGRESS)\n                delta.egress_drops++;\n            /** 归还当前 mbuf，再进入逐包循环的下一轮 */\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        /**\n         * 根据处理决定取得实际出口对象，三层模式按出口编号查找，端口配对模式复用 paired\n         * FORWARD 只表示策略允许，发送前仍须确认出口存在、编号一致且可发送\n         */\n        const struct dppd_port *egress =\n            runtime->ipv4_router != NULL ? dppd_devices_find(&runtime->devices, decision.egress_port) : paired;\n        if (egress == NULL || egress->port_id != decision.egress_port || !dppd_port_tx_available(egress)) {\n            delta.policy_drops++;\n            delta.egress_drops++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        /**\n         * 三层转发在这里改写报文头，启用连接跟踪时已由 stateful_decide 改写，不能再次递减跳数\n         * IPv6 普通转发：目的 MAC 改为下一跳 MAC，源 MAC 改为出口 MAC，Hop Limit 减 1\n         *\n         * &rx[i] 允许改写函数在需要复制报文时替换 mbuf 指针，后续发送使用替换后的指针\n         * &packet 提供已解析的头部信息，decision.ipv4 是 IPv4/IPv6 共用的转发结果\n         * 改写失败则释放当前包；成功后继续加入出口发送批次，此处尚未交给网卡\n         */\n        if (decision.routed && !tracked) {\n            bool ipv6 = packet.l3_type == DPPD_L3_IPV6;\n            int rc = ipv6 ? dppd_ipv6_rewrite(&rx[i], &packet, &decision.ipv4, egress->mac.addr_bytes)\n                          : dppd_ipv4_rewrite(&rx[i], &packet, &decision.ipv4, egress->mac.addr_bytes);\n            if (rc != 0) {\n                delta.policy_drops++;\n                if (ipv6) {\n                    if (rc == -ETIMEDOUT)\n                        delta.ipv6_hop_drops++;\n                    else if (rc == -EBADMSG)\n                        delta.ipv6_checksum_drops++;\n                    else if (rc == -ENOTSUP)\n                        delta.ipv6_unsupported_drops++;\n                    else\n                        delta.ipv6_rewrite_drops++;\n                } else if (rc == -ETIMEDOUT)\n                    delta.ipv4_ttl_drops++;\n                else if (rc == -EBADMSG)\n                    delta.ipv4_checksum_drops++;\n                else if (rc == -ENOTSUP)\n                    delta.ipv4_unsupported_drops++;\n                else\n                    delta.ipv4_rewrite_drops++;\n                rte_pktmbuf_free(rx[i]);\n                continue;\n            }\n        }\n        /** 将规则 MARK 写入 mbuf 的附加信息并设置有效标志，不向报文字节中插入标记 */\n        if (decision.has_mark) {\n            rx[i]->hash.fdir.hi = decision.mark_id;\n            rx[i]->ol_flags |= RTE_MBUF_F_RX_FDIR_ID;\n        }\n        /**\n         * 以出口在 devices.ports 中的数组下标分组，指针相减得到元素间距\n         * 例：ports[0].port_id = 1、ports[1].port_id = 5，出口为网口 5 时 index 为 1\n         * tx[index]、tx_lengths[index]、counts[index] 和 outputs[index] 都属于这个出口\n         */\n        uint16_t index = (uint16_t)(egress - runtime->devices.ports);\n        /**\n         * 多段报文且出口未启用多段发送时，尝试将全部数据合并到第一段\n         * 第一段空间不足等原因导致合并失败时，统计并释放当前包，继续处理下一个\n         */\n        if (rx[i]->nb_segs > 1U && (egress->configured_tx_offloads & RTE_ETH_TX_OFFLOAD_MULTI_SEGS) == 0 &&\n            rte_pktmbuf_linearize(rx[i]) != 0) {\n            outputs[index].tx_drops++;\n            outputs[index].tx_linearize_drops++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        /**\n         * 将当前包追加到对应出口的待发送批次，只保存指针，此处尚未交给驱动\n         * 提前保存长度供发送统计使用，成功提交后不再读取已转移所有权的 mbuf\n         * 例：counts[index] 为 2，长度和指针都写入下标 2，然后 counts[index] 增为 3\n         * counts 只统计本次 process_batch 收集的包，本批处理结束就发送，不等待凑满\n         */\n        tx_lengths[index][counts[index]] = length;\n        tx[index][counts[index]++] = rx[i];\n    }\n    /** 接收批次内所有路径都会汇合到这里，先提交 COUNT 再发送或报告 QSBR 静默 */\n    dppd_software_count_batch_flush(&rule_counts);\n    /** 逐包处理已完成，进入本文件的 flush_egress，按出口提交各自的待发送批次 */\n    for (uint16_t index = 0; index < runtime->devices.nb_ports; ++index)\n        flush_egress(worker, &runtime->devices.ports[index], tx[index], tx_lengths[index], counts[index], &delta,\n            &outputs[index]);\n    /**\n     * 此时 delta 保存本批入口接收和处理中的丢弃统计，outputs 按出口保存发送及发送失败统计\n     * 先将 delta 记入入口网口，再将各 outputs 记入对应出口，并合并到 delta 供 worker 汇总\n     * 例：入口 0 收到 3 包，均送往出口 1，其中 2 包提交成功、1 包因发送队列未接收而丢弃\n     *   入口 0：RX 加 3；出口 1：TX 加 2、tx_queue_drops 加 1；worker 汇总包含这三项\n     */\n    dppd_stats_add(&worker->port_stats[ingress - runtime->devices.ports], &delta);\n    for (uint16_t index = 0; index < runtime->devices.nb_ports; ++index) {\n        dppd_stats_add(&worker->port_stats[index], &outputs[index]);\n        dppd_stats_accumulate(&delta, &outputs[index]);\n    }\n    /** 每批只更新一次工作线程汇总，避免入口丢弃已累计而出口字节还没累计的额外窗口 */\n    dppd_stats_add(&worker->stats, &delta);\n}",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L283"
+      "line": 314,
+      "endLine": 581,
+      "code": "static void process_batch(struct dppd_worker *worker, const struct dppd_port *ingress, struct rte_mbuf **rx,\n    uint16_t received, bool retry, uint64_t expires)\n{\n    struct dppd_runtime *runtime = worker->runtime;\n    /** 按出口暂存待发送的 mbuf 指针、长度和数量，逐包处理结束后统一批量发送 */\n    struct rte_mbuf *tx[DPPD_MAX_PORTS][DPPD_MAX_BURST];\n    uint32_t tx_lengths[DPPD_MAX_PORTS][DPPD_MAX_BURST];\n    uint16_t counts[DPPD_MAX_PORTS] = {0};\n    struct dppd_stats_values delta = {0}, outputs[DPPD_MAX_PORTS] = {0};\n    struct dppd_software_count_batch rule_counts = {0};\n    if (worker_io_quiesced(worker)) {\n        /** RX 返回的报文已归线程所有，事件不能让这批 mbuf 因提前返回而泄漏 */\n        free_packets(rx, received);\n        return;\n    }\n    if (received == 0)\n        return;\n    delta.rx_packets = retry ? 0 : received;\n    const struct dppd_port *paired =\n        runtime->ipv4_router == NULL ? dppd_devices_find(&runtime->devices, ingress->peer_port_id) : NULL;\n    for (uint16_t i = 0; i < received; ++i) {\n        /** packet 保存解析字段，decision 保存处理决定，rx[i] 指向原始报文 */\n        struct dppd_pipeline_decision decision;\n        struct dppd_packet packet = {0};\n        uint32_t length = rte_pktmbuf_pkt_len(rx[i]);\n        if (!retry)\n            delta.rx_bytes += length;\n        /** 逐包进入 packet_mbuf.c 提取报文头字段，burst 只批量收发，不省略逐包解析 */\n        int parsed = dppd_packet_parse_mbuf(rx[i], &packet);\n        packet.neighbor_retry = retry;\n        /** 隧道统计是外层中转观察，既不替换 ACL 字段，也不因内层错误改变已有放行结果 */\n        if (!retry) {\n            delta.tunnel_vxlan_packets += packet.tunnel.type == DPPD_TUNNEL_VXLAN;\n            delta.tunnel_geneve_packets += packet.tunnel.type == DPPD_TUNNEL_GENEVE;\n            delta.tunnel_gre_packets += packet.tunnel.type == DPPD_TUNNEL_GRE;\n            delta.tunnel_malformed += packet.tunnel.status == DPPD_PARSE_MALFORMED;\n            delta.tunnel_unsupported += packet.tunnel.status == DPPD_PARSE_UNSUPPORTED;\n        }\n        if (parsed == DPPD_PARSE_MALFORMED)\n            delta.rx_malformed++;\n        else if (parsed == DPPD_PARSE_UNSUPPORTED)\n            delta.rx_unsupported++;\n        /**\n         * 先处理 ND 控制报文，再检查本机 IPv6 地址是否就绪，待检测期间仍能接收冲突证据\n         * input 返回 true 表示已处理，包含无效 ND；这里只释放当前 mbuf，再处理下一个包\n         *\n         * 收到 mbuf → 解析报文头 → ND 接收处理\n                                    ├─ 已处理 → worker 释放当前包，继续下一个\n                                    └─ 未处理 → 继续原来的检查和转发流程\n         */\n        if (runtime->arp != NULL && parsed != DPPD_PARSE_MALFORMED &&\n            dppd_arp_input(runtime->arp, ingress->port_id, rx[i], &packet, dppd_monotonic_ms(), send_neighbor, worker)) {\n            delta.arp_rx_packets++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        if (packet.l3_type == DPPD_L3_IPV4 && !dppd_arp_port_ready(runtime->arp, ingress->port_id)) {\n            delta.arp_not_ready_drops++;\n            delta.policy_drops++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        if (runtime->nd6 != NULL && parsed != DPPD_PARSE_MALFORMED &&\n            dppd_nd6_input(runtime->nd6, ingress->port_id, rx[i], &packet, dppd_monotonic_ms(), send_neighbor, worker)) {\n            delta.nd6_rx_packets++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        if (packet.l3_type == DPPD_L3_IPV6 && !dppd_nd6_port_ready(runtime->nd6, ingress->port_id)) {\n            delta.nd6_not_ready_drops++;\n            delta.policy_drops++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        /**\n         * 未启用连接跟踪\n         *   → routed_decide → decision\n         *\n         * 启用连接跟踪\n         *   → stateful_decide\n         *       确认启用、准备候选并校验报文\n         *         → routed_decide\n         *         → 检查出口、改写实际报文\n         *         → 成功提交会话，失败取消候选\n         */\n        bool tracked = runtime->conntrack != NULL &&\n            stateful_decide(worker, ingress, &rx[i], parsed, &packet, &decision, &rule_counts);\n        if (!tracked)\n            routed_decide(runtime, ingress->port_id, parsed, &packet, &decision, &rule_counts);\n\n        /**\n         * ARP_PENDING 或 ND_PENDING 表示下一跳 MAC 尚未取得，先把 mbuf 交给对应等待队列\n         * 入队成功 → 队列接管 mbuf，continue 处理下一个包，此处不能释放或发送它\n         * 入队失败 → mbuf 仍归当前线程，继续下面的丢弃分支并释放\n         */\n        if (decision.drop_reason == DPPD_DROP_ARP_PENDING) {\n            struct dppd_arp_pending pending = {.mbuf = rx[i],\n                .ingress = ingress->port_id,\n                .queue = worker->queue_id,\n                .expires_ms = expires};\n            if (dppd_arp_hold(runtime->arp, decision.ipv4.port_id, (const uint8_t *)&decision.ipv4.next_hop_be, pending,\n                    dppd_monotonic_ms()) == 0) {\n                delta.arp_queued++;\n                continue;\n            }\n            delta.arp_queue_drops++;\n        }\n        if (decision.drop_reason == DPPD_DROP_ND_PENDING) {\n            struct dppd_nd6_pending pending = {.mbuf = rx[i],\n                .ingress = ingress->port_id,\n                .queue = worker->queue_id,\n                .expires_ms = expires};\n            if (dppd_nd6_hold(runtime->nd6, decision.ipv4.port_id, decision.ipv4.next_hop6, pending,\n                    dppd_monotonic_ms()) == 0) {\n                delta.nd6_queued++;\n                continue;\n            }\n            delta.nd6_queue_drops++;\n        }\n        /**\n         * 决定函数只填写结果，worker 在这里执行丢弃并按原因更新统计\n         * 释放当前报文后继续处理本批下一个包，不影响其他报文\n         */\n        if (decision.action != DPPD_PACKET_FORWARD) {\n            if (decision.drop_reason != DPPD_DROP_MALFORMED)\n                delta.policy_drops++;\n            if (decision.drop_reason == DPPD_DROP_ARP_NOT_READY)\n                delta.arp_not_ready_drops++;\n            else if (decision.drop_reason == DPPD_DROP_ND_NOT_READY)\n                delta.nd6_not_ready_drops++;\n            else if (decision.drop_reason == DPPD_DROP_POLICY)\n                delta.rule_drops++;\n            else if (decision.drop_reason == DPPD_DROP_NO_ROUTE)\n                delta.no_route_drops++;\n            else if (decision.drop_reason == DPPD_DROP_NO_NEIGHBOR)\n                delta.no_neighbor_drops++;\n            else if (decision.drop_reason == DPPD_DROP_IPV4_UNSUPPORTED)\n                delta.ipv4_unsupported_drops++;\n            else if (decision.drop_reason == DPPD_DROP_IPV6_UNSUPPORTED)\n                delta.ipv6_unsupported_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_INVALID)\n                delta.ct_invalid_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_FULL)\n                delta.ct_full_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_UNSUPPORTED)\n                delta.ct_unsupported_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_ZONE)\n                delta.ct_zone_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_CHECKSUM)\n                delta.ct_checksum_drops++;\n            else if (decision.drop_reason == DPPD_DROP_NAT_POOL)\n                delta.nat_pool_drops++;\n            else if (decision.drop_reason == DPPD_DROP_NAT_MISS)\n                delta.nat_miss_drops++;\n            else if (decision.drop_reason == DPPD_DROP_TTL) {\n                if (packet.l3_type == DPPD_L3_IPV6)\n                    delta.ipv6_hop_drops++;\n                else\n                    delta.ipv4_ttl_drops++;\n            } else if (decision.drop_reason == DPPD_DROP_REWRITE) {\n                if (packet.l3_type == DPPD_L3_IPV6)\n                    delta.ipv6_rewrite_drops++;\n                else\n                    delta.ipv4_rewrite_drops++;\n            } else if (decision.drop_reason == DPPD_DROP_EGRESS)\n                delta.egress_drops++;\n            /** 归还当前 mbuf，再进入逐包循环的下一轮 */\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        /**\n         * 根据处理决定取得实际出口对象，三层模式按出口编号查找，端口配对模式复用 paired\n         * FORWARD 只表示策略允许，发送前仍须确认出口存在、编号一致且可发送\n         */\n        const struct dppd_port *egress =\n            runtime->ipv4_router != NULL ? dppd_devices_find(&runtime->devices, decision.egress_port) : paired;\n        if (egress == NULL || egress->port_id != decision.egress_port || !dppd_port_tx_available(egress)) {\n            delta.policy_drops++;\n            delta.egress_drops++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        /**\n         * 三层转发在这里改写报文头，启用连接跟踪时已由 stateful_decide 改写，不能再次递减跳数\n         * IPv6 普通转发：目的 MAC 改为下一跳 MAC，源 MAC 改为出口 MAC，Hop Limit 减 1\n         *\n         * &rx[i] 允许改写函数在需要复制报文时替换 mbuf 指针，后续发送使用替换后的指针\n         * &packet 提供已解析的头部信息，decision.ipv4 是 IPv4/IPv6 共用的转发结果\n         * 改写失败则释放当前包；成功后继续加入出口发送批次，此处尚未交给网卡\n         */\n        if (decision.routed && !tracked) {\n            bool ipv6 = packet.l3_type == DPPD_L3_IPV6;\n            int rc = ipv6 ? dppd_ipv6_rewrite(&rx[i], &packet, &decision.ipv4, egress->mac.addr_bytes)\n                          : dppd_ipv4_rewrite(&rx[i], &packet, &decision.ipv4, egress->mac.addr_bytes);\n            if (rc != 0) {\n                delta.policy_drops++;\n                if (ipv6) {\n                    if (rc == -ETIMEDOUT)\n                        delta.ipv6_hop_drops++;\n                    else if (rc == -EBADMSG)\n                        delta.ipv6_checksum_drops++;\n                    else if (rc == -ENOTSUP)\n                        delta.ipv6_unsupported_drops++;\n                    else\n                        delta.ipv6_rewrite_drops++;\n                } else if (rc == -ETIMEDOUT)\n                    delta.ipv4_ttl_drops++;\n                else if (rc == -EBADMSG)\n                    delta.ipv4_checksum_drops++;\n                else if (rc == -ENOTSUP)\n                    delta.ipv4_unsupported_drops++;\n                else\n                    delta.ipv4_rewrite_drops++;\n                rte_pktmbuf_free(rx[i]);\n                continue;\n            }\n        }\n        /** 将规则 MARK 写入 mbuf 的附加信息并设置有效标志，不向报文字节中插入标记 */\n        if (decision.has_mark) {\n            rx[i]->hash.fdir.hi = decision.mark_id;\n            rx[i]->ol_flags |= RTE_MBUF_F_RX_FDIR_ID;\n        }\n        /**\n         * 以出口在 devices.ports 中的数组下标分组，指针相减得到元素间距\n         * 例：ports[0].port_id = 1、ports[1].port_id = 5，出口为网口 5 时 index 为 1\n         * tx[index]、tx_lengths[index]、counts[index] 和 outputs[index] 都属于这个出口\n         */\n        uint16_t index = (uint16_t)(egress - runtime->devices.ports);\n        /**\n         * 多段报文且出口未启用多段发送时，尝试将全部数据合并到第一段\n         * 第一段空间不足等原因导致合并失败时，统计并释放当前包，继续处理下一个\n         */\n        if (rx[i]->nb_segs > 1U && (egress->configured_tx_offloads & RTE_ETH_TX_OFFLOAD_MULTI_SEGS) == 0 &&\n            rte_pktmbuf_linearize(rx[i]) != 0) {\n            outputs[index].tx_drops++;\n            outputs[index].tx_linearize_drops++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        /**\n         * 将当前包追加到对应出口的待发送批次，只保存指针，此处尚未交给驱动\n         * 提前保存长度供发送统计使用，成功提交后不再读取已转移所有权的 mbuf\n         * 例：counts[index] 为 2，长度和指针都写入下标 2，然后 counts[index] 增为 3\n         * counts 只统计本次 process_batch 收集的包，本批处理结束就发送，不等待凑满\n         */\n        tx_lengths[index][counts[index]] = length;\n        tx[index][counts[index]++] = rx[i];\n    }\n    /** 接收批次内所有路径都会汇合到这里，先提交 COUNT 再发送或报告 QSBR 静默 */\n    dppd_software_count_batch_flush(&rule_counts);\n    /** 逐包处理已完成，进入本文件的 flush_egress，按出口提交各自的待发送批次 */\n    for (uint16_t index = 0; index < runtime->devices.nb_ports; ++index)\n        flush_egress(worker, &runtime->devices.ports[index], tx[index], tx_lengths[index], counts[index], &delta,\n            &outputs[index]);\n    /**\n     * 此时 delta 保存本批入口接收和处理中的丢弃统计，outputs 按出口保存发送及发送失败统计\n     * 先将 delta 记入入口网口，再将各 outputs 记入对应出口，并合并到 delta 供 worker 汇总\n     * 例：入口 0 收到 3 包，均送往出口 1，其中 2 包提交成功、1 包因发送队列未接收而丢弃\n     *   入口 0：RX 加 3；出口 1：TX 加 2、tx_queue_drops 加 1；worker 汇总包含这三项\n     */\n    dppd_stats_add(&worker->port_stats[ingress - runtime->devices.ports], &delta);\n    for (uint16_t index = 0; index < runtime->devices.nb_ports; ++index) {\n        dppd_stats_add(&worker->port_stats[index], &outputs[index]);\n        dppd_stats_accumulate(&delta, &outputs[index]);\n    }\n    /** 每批只更新一次工作线程汇总，避免入口丢弃已累计而出口字节还没累计的额外窗口 */\n    dppd_stats_add(&worker->stats, &delta);\n}",
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L314"
     },
     {
       "file": "lib/dataplane/packet_mbuf.c",
@@ -39,10 +39,10 @@
     {
       "file": "lib/dataplane/worker.c",
       "fn": "routed_decide",
-      "line": 113,
-      "endLine": 153,
-      "code": "static void routed_decide(struct dppd_runtime *runtime, uint16_t ingress, int parsed, const struct dppd_packet *packet,\n    struct dppd_pipeline_decision *decision, struct dppd_software_count_batch *counts)\n{\n    dppd_pipeline_decide_counted(&runtime->snapshot, runtime->software_backend, runtime->ipv4_router, ingress, parsed,\n        packet, decision, counts);\n    if (runtime->nd6 == NULL || packet->l3_type != DPPD_L3_IPV6)\n        return;\n    /**\n     * 静态邻居未命中时，pipeline 返回 DROP / NO_NEIGHBOR，但已留下出口和下一跳\n     * 上方检查保证此处是 IPv6 且已启用 ND（IPv6 邻居发现）\n     *\n     * 沿用示例：\n     *   decision->ipv4.port_id = 1，next_hop6 = fe80::1，destination_mac 仍为全 0\n     *   用网口 1 和 fe80::1 查询 ND 动态邻居表\n     *   若找到可用 MAC，dppd_nd6_resolve 直接写入 decision->ipv4.destination_mac\n     * 静态表没有邻居，并不代表动态表也没有，因此这里还需再查一次\n     */\n    if (decision->drop_reason == DPPD_DROP_NO_NEIGHBOR) {\n        int rc = dppd_nd6_resolve(runtime->nd6, decision->ipv4.port_id, decision->ipv4.next_hop6, packet,\n            dppd_monotonic_ms(), decision->ipv4.destination_mac);\n\n        /**\n         * rc = 0       → MAC 已写入，改为 FORWARD，填写出口并设置 routed\n         * rc = -EAGAIN → MAC 尚未取得，改为 ND_PENDING，让 process_batch 尝试暂存报文\n         * 其他错误     → 保持 DROP / NO_NEIGHBOR，交回调用方处理失败\n         * ND_PENDING 时 action 仍是 DROP，但 process_batch 会先处理等待入队，再判断丢弃\n         */\n        if (rc == 0) {\n            decision->action = DPPD_PACKET_FORWARD;\n            decision->drop_reason = DPPD_DROP_NONE;\n            decision->egress_port = decision->ipv4.port_id;\n            decision->routed = true;\n        } else if (rc == -EAGAIN)\n            decision->drop_reason = DPPD_DROP_ND_PENDING;\n    }\n    /** 取得下一跳 MAC 后，仍须确认出口 IPv6 地址已就绪，否则改为 DROP / ND_NOT_READY */\n    if (decision->action == DPPD_PACKET_FORWARD && !dppd_nd6_port_ready(runtime->nd6, decision->egress_port)) {\n        decision->action = DPPD_PACKET_DROP;\n        decision->drop_reason = DPPD_DROP_ND_NOT_READY;\n    }\n}",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L113"
+      "line": 123,
+      "endLine": 184,
+      "code": "static void routed_decide(struct dppd_runtime *runtime, uint16_t ingress, int parsed, const struct dppd_packet *packet,\n    struct dppd_pipeline_decision *decision, struct dppd_software_count_batch *counts)\n{\n    dppd_pipeline_decide_counted(&runtime->snapshot, runtime->software_backend, runtime->ipv4_router, ingress, parsed,\n        packet, decision, counts);\n    /** IPv4 缺少静态邻居时才查动态 ARP，静态映射与 ACL 的原有优先级不变 */\n    if (packet->l3_type == DPPD_L3_IPV4) {\n        if (runtime->arp == NULL)\n            return;\n        if (decision->drop_reason == DPPD_DROP_NO_NEIGHBOR) {\n            int rc = dppd_arp_resolve(runtime->arp, decision->ipv4.port_id,\n                (const uint8_t *)&decision->ipv4.next_hop_be, packet, dppd_monotonic_ms(), decision->ipv4.destination_mac);\n            if (rc == 0) {\n                decision->action = DPPD_PACKET_FORWARD;\n                decision->drop_reason = DPPD_DROP_NONE;\n                decision->egress_port = decision->ipv4.port_id;\n                decision->routed = true;\n            } else if (rc == -EAGAIN)\n                decision->drop_reason = DPPD_DROP_ARP_PENDING;\n        }\n        if (decision->action == DPPD_PACKET_FORWARD && !dppd_arp_port_ready(runtime->arp, decision->egress_port)) {\n            decision->action = DPPD_PACKET_DROP;\n            decision->drop_reason = DPPD_DROP_ARP_NOT_READY;\n        }\n        return;\n    }\n    if (runtime->nd6 == NULL || packet->l3_type != DPPD_L3_IPV6)\n        return;\n    /**\n     * 静态邻居未命中时，pipeline 返回 DROP / NO_NEIGHBOR，但已留下出口和下一跳\n     * 上方检查保证此处是 IPv6 且已启用 ND（IPv6 邻居发现）\n     *\n     * 沿用示例：\n     *   decision->ipv4.port_id = 1，next_hop6 = fe80::1，destination_mac 仍为全 0\n     *   用网口 1 和 fe80::1 查询 ND 动态邻居表\n     *   若找到可用 MAC，dppd_nd6_resolve 直接写入 decision->ipv4.destination_mac\n     * 静态表没有邻居，并不代表动态表也没有，因此这里还需再查一次\n     */\n    if (decision->drop_reason == DPPD_DROP_NO_NEIGHBOR) {\n        int rc = dppd_nd6_resolve(runtime->nd6, decision->ipv4.port_id, decision->ipv4.next_hop6, packet,\n            dppd_monotonic_ms(), decision->ipv4.destination_mac);\n\n        /**\n         * rc = 0       → MAC 已写入，改为 FORWARD，填写出口并设置 routed\n         * rc = -EAGAIN → MAC 尚未取得，改为 ND_PENDING，让 process_batch 尝试暂存报文\n         * 其他错误     → 保持 DROP / NO_NEIGHBOR，交回调用方处理失败\n         * ND_PENDING 时 action 仍是 DROP，但 process_batch 会先处理等待入队，再判断丢弃\n         */\n        if (rc == 0) {\n            decision->action = DPPD_PACKET_FORWARD;\n            decision->drop_reason = DPPD_DROP_NONE;\n            decision->egress_port = decision->ipv4.port_id;\n            decision->routed = true;\n        } else if (rc == -EAGAIN)\n            decision->drop_reason = DPPD_DROP_ND_PENDING;\n    }\n    /** 取得下一跳 MAC 后，仍须确认出口 IPv6 地址已就绪，否则改为 DROP / ND_NOT_READY */\n    if (decision->action == DPPD_PACKET_FORWARD && !dppd_nd6_port_ready(runtime->nd6, decision->egress_port)) {\n        decision->action = DPPD_PACKET_DROP;\n        decision->drop_reason = DPPD_DROP_ND_NOT_READY;\n    }\n}",
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L123"
     },
     {
       "file": "lib/dataplane/pipeline.c",
@@ -55,10 +55,10 @@
     {
       "file": "lib/dataplane/worker.c",
       "fn": "process_batch",
-      "line": 283,
-      "endLine": 524,
-      "code": "static void process_batch(struct dppd_worker *worker, const struct dppd_port *ingress, struct rte_mbuf **rx,\n    uint16_t received, bool retry, uint64_t expires)\n{\n    struct dppd_runtime *runtime = worker->runtime;\n    /** 按出口暂存待发送的 mbuf 指针、长度和数量，逐包处理结束后统一批量发送 */\n    struct rte_mbuf *tx[DPPD_MAX_PORTS][DPPD_MAX_BURST];\n    uint32_t tx_lengths[DPPD_MAX_PORTS][DPPD_MAX_BURST];\n    uint16_t counts[DPPD_MAX_PORTS] = {0};\n    struct dppd_stats_values delta = {0}, outputs[DPPD_MAX_PORTS] = {0};\n    struct dppd_software_count_batch rule_counts = {0};\n    if (worker_io_quiesced(worker)) {\n        /** RX 返回的报文已归线程所有，事件不能让这批 mbuf 因提前返回而泄漏 */\n        free_packets(rx, received);\n        return;\n    }\n    if (received == 0)\n        return;\n    delta.rx_packets = retry ? 0 : received;\n    const struct dppd_port *paired =\n        runtime->ipv4_router == NULL ? dppd_devices_find(&runtime->devices, ingress->peer_port_id) : NULL;\n    for (uint16_t i = 0; i < received; ++i) {\n        /** packet 保存解析字段，decision 保存处理决定，rx[i] 指向原始报文 */\n        struct dppd_pipeline_decision decision;\n        struct dppd_packet packet = {0};\n        uint32_t length = rte_pktmbuf_pkt_len(rx[i]);\n        if (!retry)\n            delta.rx_bytes += length;\n        /** 逐包进入 packet_mbuf.c 提取报文头字段，burst 只批量收发，不省略逐包解析 */\n        int parsed = dppd_packet_parse_mbuf(rx[i], &packet);\n        packet.neighbor_retry = retry;\n        /** 隧道统计是外层中转观察，既不替换 ACL 字段，也不因内层错误改变已有放行结果 */\n        if (!retry) {\n            delta.tunnel_vxlan_packets += packet.tunnel.type == DPPD_TUNNEL_VXLAN;\n            delta.tunnel_geneve_packets += packet.tunnel.type == DPPD_TUNNEL_GENEVE;\n            delta.tunnel_gre_packets += packet.tunnel.type == DPPD_TUNNEL_GRE;\n            delta.tunnel_malformed += packet.tunnel.status == DPPD_PARSE_MALFORMED;\n            delta.tunnel_unsupported += packet.tunnel.status == DPPD_PARSE_UNSUPPORTED;\n        }\n        if (parsed == DPPD_PARSE_MALFORMED)\n            delta.rx_malformed++;\n        else if (parsed == DPPD_PARSE_UNSUPPORTED)\n            delta.rx_unsupported++;\n        /**\n         * 先处理 ND 控制报文，再检查本机 IPv6 地址是否就绪，待检测期间仍能接收冲突证据\n         * input 返回 true 表示已处理，包含无效 ND；这里只释放当前 mbuf，再处理下一个包\n         *\n         * 收到 mbuf → 解析报文头 → ND 接收处理\n                                    ├─ 已处理 → worker 释放当前包，继续下一个\n                                    └─ 未处理 → 继续原来的检查和转发流程\n         */\n        if (runtime->nd6 != NULL && parsed != DPPD_PARSE_MALFORMED &&\n            dppd_nd6_input(runtime->nd6, ingress->port_id, rx[i], &packet, dppd_monotonic_ms(), send_nd6, worker)) {\n            delta.nd6_rx_packets++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        if (packet.l3_type == DPPD_L3_IPV6 && !dppd_nd6_port_ready(runtime->nd6, ingress->port_id)) {\n            delta.nd6_not_ready_drops++;\n            delta.policy_drops++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        /**\n         * 未启用连接跟踪\n         *   → routed_decide → decision\n         *\n         * 启用连接跟踪\n         *   → stateful_decide\n         *       确认启用、准备候选并校验报文\n         *         → routed_decide\n         *         → 检查出口、改写实际报文\n         *         → 成功提交会话，失败取消候选\n         */\n        bool tracked = runtime->conntrack != NULL &&\n            stateful_decide(worker, ingress, &rx[i], parsed, &packet, &decision, &rule_counts);\n        if (!tracked)\n            routed_decide(runtime, ingress->port_id, parsed, &packet, &decision, &rule_counts);\n\n        /**\n         * ND_PENDING 表示下一跳 MAC 尚未取得，先尝试把当前 mbuf 交给 ND 等待队列\n         * 入队成功 → 队列接管 mbuf，continue 处理下一个包，此处不能释放或发送它\n         * 入队失败 → mbuf 仍归当前线程，继续下面的丢弃分支并释放\n         */\n        if (decision.drop_reason == DPPD_DROP_ND_PENDING) {\n            struct dppd_nd6_pending pending = {.mbuf = rx[i],\n                .ingress = ingress->port_id,\n                .queue = worker->queue_id,\n                .expires_ms = expires};\n            if (dppd_nd6_hold(runtime->nd6, decision.ipv4.port_id, decision.ipv4.next_hop6, pending,\n                    dppd_monotonic_ms()) == 0) {\n                delta.nd6_queued++;\n                continue;\n            }\n            delta.nd6_queue_drops++;\n        }\n        /**\n         * 决定函数只填写结果，worker 在这里执行丢弃并按原因更新统计\n         * 释放当前报文后继续处理本批下一个包，不影响其他报文\n         */\n        if (decision.action != DPPD_PACKET_FORWARD) {\n            if (decision.drop_reason != DPPD_DROP_MALFORMED)\n                delta.policy_drops++;\n            if (decision.drop_reason == DPPD_DROP_ND_NOT_READY)\n                delta.nd6_not_ready_drops++;\n            else if (decision.drop_reason == DPPD_DROP_POLICY)\n                delta.rule_drops++;\n            else if (decision.drop_reason == DPPD_DROP_NO_ROUTE)\n                delta.no_route_drops++;\n            else if (decision.drop_reason == DPPD_DROP_NO_NEIGHBOR)\n                delta.no_neighbor_drops++;\n            else if (decision.drop_reason == DPPD_DROP_IPV4_UNSUPPORTED)\n                delta.ipv4_unsupported_drops++;\n            else if (decision.drop_reason == DPPD_DROP_IPV6_UNSUPPORTED)\n                delta.ipv6_unsupported_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_INVALID)\n                delta.ct_invalid_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_FULL)\n                delta.ct_full_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_UNSUPPORTED)\n                delta.ct_unsupported_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_ZONE)\n                delta.ct_zone_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_CHECKSUM)\n                delta.ct_checksum_drops++;\n            else if (decision.drop_reason == DPPD_DROP_NAT_POOL)\n                delta.nat_pool_drops++;\n            else if (decision.drop_reason == DPPD_DROP_NAT_MISS)\n                delta.nat_miss_drops++;\n            else if (decision.drop_reason == DPPD_DROP_TTL) {\n                if (packet.l3_type == DPPD_L3_IPV6)\n                    delta.ipv6_hop_drops++;\n                else\n                    delta.ipv4_ttl_drops++;\n            } else if (decision.drop_reason == DPPD_DROP_REWRITE) {\n                if (packet.l3_type == DPPD_L3_IPV6)\n                    delta.ipv6_rewrite_drops++;\n                else\n                    delta.ipv4_rewrite_drops++;\n            } else if (decision.drop_reason == DPPD_DROP_EGRESS)\n                delta.egress_drops++;\n            /** 归还当前 mbuf，再进入逐包循环的下一轮 */\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        /**\n         * 根据处理决定取得实际出口对象，三层模式按出口编号查找，端口配对模式复用 paired\n         * FORWARD 只表示策略允许，发送前仍须确认出口存在、编号一致且可发送\n         */\n        const struct dppd_port *egress =\n            runtime->ipv4_router != NULL ? dppd_devices_find(&runtime->devices, decision.egress_port) : paired;\n        if (egress == NULL || egress->port_id != decision.egress_port || !dppd_port_tx_available(egress)) {\n            delta.policy_drops++;\n            delta.egress_drops++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        /**\n         * 三层转发在这里改写报文头，启用连接跟踪时已由 stateful_decide 改写，不能再次递减跳数\n         * IPv6 普通转发：目的 MAC 改为下一跳 MAC，源 MAC 改为出口 MAC，Hop Limit 减 1\n         *\n         * &rx[i] 允许改写函数在需要复制报文时替换 mbuf 指针，后续发送使用替换后的指针\n         * &packet 提供已解析的头部信息，decision.ipv4 是 IPv4/IPv6 共用的转发结果\n         * 改写失败则释放当前包；成功后继续加入出口发送批次，此处尚未交给网卡\n         */\n        if (decision.routed && !tracked) {\n            bool ipv6 = packet.l3_type == DPPD_L3_IPV6;\n            int rc = ipv6 ? dppd_ipv6_rewrite(&rx[i], &packet, &decision.ipv4, egress->mac.addr_bytes)\n                          : dppd_ipv4_rewrite(&rx[i], &packet, &decision.ipv4, egress->mac.addr_bytes);\n            if (rc != 0) {\n                delta.policy_drops++;\n                if (ipv6) {\n                    if (rc == -ETIMEDOUT)\n                        delta.ipv6_hop_drops++;\n                    else if (rc == -EBADMSG)\n                        delta.ipv6_checksum_drops++;\n                    else if (rc == -ENOTSUP)\n                        delta.ipv6_unsupported_drops++;\n                    else\n                        delta.ipv6_rewrite_drops++;\n                } else if (rc == -ETIMEDOUT)\n                    delta.ipv4_ttl_drops++;\n                else if (rc == -EBADMSG)\n                    delta.ipv4_checksum_drops++;\n                else if (rc == -ENOTSUP)\n                    delta.ipv4_unsupported_drops++;\n                else\n                    delta.ipv4_rewrite_drops++;\n                rte_pktmbuf_free(rx[i]);\n                continue;\n            }\n        }\n        /** 将规则 MARK 写入 mbuf 的附加信息并设置有效标志，不向报文字节中插入标记 */\n        if (decision.has_mark) {\n            rx[i]->hash.fdir.hi = decision.mark_id;\n            rx[i]->ol_flags |= RTE_MBUF_F_RX_FDIR_ID;\n        }\n        /**\n         * 以出口在 devices.ports 中的数组下标分组，指针相减得到元素间距\n         * 例：ports[0].port_id = 1、ports[1].port_id = 5，出口为网口 5 时 index 为 1\n         * tx[index]、tx_lengths[index]、counts[index] 和 outputs[index] 都属于这个出口\n         */\n        uint16_t index = (uint16_t)(egress - runtime->devices.ports);\n        /**\n         * 多段报文且出口未启用多段发送时，尝试将全部数据合并到第一段\n         * 第一段空间不足等原因导致合并失败时，统计并释放当前包，继续处理下一个\n         */\n        if (rx[i]->nb_segs > 1U && (egress->configured_tx_offloads & RTE_ETH_TX_OFFLOAD_MULTI_SEGS) == 0 &&\n            rte_pktmbuf_linearize(rx[i]) != 0) {\n            outputs[index].tx_drops++;\n            outputs[index].tx_linearize_drops++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        /**\n         * 将当前包追加到对应出口的待发送批次，只保存指针，此处尚未交给驱动\n         * 提前保存长度供发送统计使用，成功提交后不再读取已转移所有权的 mbuf\n         * 例：counts[index] 为 2，长度和指针都写入下标 2，然后 counts[index] 增为 3\n         * counts 只统计本次 process_batch 收集的包，本批处理结束就发送，不等待凑满\n         */\n        tx_lengths[index][counts[index]] = length;\n        tx[index][counts[index]++] = rx[i];\n    }\n    /** 接收批次内所有路径都会汇合到这里，先提交 COUNT 再发送或报告 QSBR 静默 */\n    dppd_software_count_batch_flush(&rule_counts);\n    /** 逐包处理已完成，进入本文件的 flush_egress，按出口提交各自的待发送批次 */\n    for (uint16_t index = 0; index < runtime->devices.nb_ports; ++index)\n        flush_egress(worker, &runtime->devices.ports[index], tx[index], tx_lengths[index], counts[index], &delta,\n            &outputs[index]);\n    /**\n     * 此时 delta 保存本批入口接收和处理中的丢弃统计，outputs 按出口保存发送及发送失败统计\n     * 先将 delta 记入入口网口，再将各 outputs 记入对应出口，并合并到 delta 供 worker 汇总\n     * 例：入口 0 收到 3 包，均送往出口 1，其中 2 包提交成功、1 包因发送队列未接收而丢弃\n     *   入口 0：RX 加 3；出口 1：TX 加 2、tx_queue_drops 加 1；worker 汇总包含这三项\n     */\n    dppd_stats_add(&worker->port_stats[ingress - runtime->devices.ports], &delta);\n    for (uint16_t index = 0; index < runtime->devices.nb_ports; ++index) {\n        dppd_stats_add(&worker->port_stats[index], &outputs[index]);\n        dppd_stats_accumulate(&delta, &outputs[index]);\n    }\n    /** 每批只更新一次工作线程汇总，避免入口丢弃已累计而出口字节还没累计的额外窗口 */\n    dppd_stats_add(&worker->stats, &delta);\n}",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L283"
+      "line": 314,
+      "endLine": 581,
+      "code": "static void process_batch(struct dppd_worker *worker, const struct dppd_port *ingress, struct rte_mbuf **rx,\n    uint16_t received, bool retry, uint64_t expires)\n{\n    struct dppd_runtime *runtime = worker->runtime;\n    /** 按出口暂存待发送的 mbuf 指针、长度和数量，逐包处理结束后统一批量发送 */\n    struct rte_mbuf *tx[DPPD_MAX_PORTS][DPPD_MAX_BURST];\n    uint32_t tx_lengths[DPPD_MAX_PORTS][DPPD_MAX_BURST];\n    uint16_t counts[DPPD_MAX_PORTS] = {0};\n    struct dppd_stats_values delta = {0}, outputs[DPPD_MAX_PORTS] = {0};\n    struct dppd_software_count_batch rule_counts = {0};\n    if (worker_io_quiesced(worker)) {\n        /** RX 返回的报文已归线程所有，事件不能让这批 mbuf 因提前返回而泄漏 */\n        free_packets(rx, received);\n        return;\n    }\n    if (received == 0)\n        return;\n    delta.rx_packets = retry ? 0 : received;\n    const struct dppd_port *paired =\n        runtime->ipv4_router == NULL ? dppd_devices_find(&runtime->devices, ingress->peer_port_id) : NULL;\n    for (uint16_t i = 0; i < received; ++i) {\n        /** packet 保存解析字段，decision 保存处理决定，rx[i] 指向原始报文 */\n        struct dppd_pipeline_decision decision;\n        struct dppd_packet packet = {0};\n        uint32_t length = rte_pktmbuf_pkt_len(rx[i]);\n        if (!retry)\n            delta.rx_bytes += length;\n        /** 逐包进入 packet_mbuf.c 提取报文头字段，burst 只批量收发，不省略逐包解析 */\n        int parsed = dppd_packet_parse_mbuf(rx[i], &packet);\n        packet.neighbor_retry = retry;\n        /** 隧道统计是外层中转观察，既不替换 ACL 字段，也不因内层错误改变已有放行结果 */\n        if (!retry) {\n            delta.tunnel_vxlan_packets += packet.tunnel.type == DPPD_TUNNEL_VXLAN;\n            delta.tunnel_geneve_packets += packet.tunnel.type == DPPD_TUNNEL_GENEVE;\n            delta.tunnel_gre_packets += packet.tunnel.type == DPPD_TUNNEL_GRE;\n            delta.tunnel_malformed += packet.tunnel.status == DPPD_PARSE_MALFORMED;\n            delta.tunnel_unsupported += packet.tunnel.status == DPPD_PARSE_UNSUPPORTED;\n        }\n        if (parsed == DPPD_PARSE_MALFORMED)\n            delta.rx_malformed++;\n        else if (parsed == DPPD_PARSE_UNSUPPORTED)\n            delta.rx_unsupported++;\n        /**\n         * 先处理 ND 控制报文，再检查本机 IPv6 地址是否就绪，待检测期间仍能接收冲突证据\n         * input 返回 true 表示已处理，包含无效 ND；这里只释放当前 mbuf，再处理下一个包\n         *\n         * 收到 mbuf → 解析报文头 → ND 接收处理\n                                    ├─ 已处理 → worker 释放当前包，继续下一个\n                                    └─ 未处理 → 继续原来的检查和转发流程\n         */\n        if (runtime->arp != NULL && parsed != DPPD_PARSE_MALFORMED &&\n            dppd_arp_input(runtime->arp, ingress->port_id, rx[i], &packet, dppd_monotonic_ms(), send_neighbor, worker)) {\n            delta.arp_rx_packets++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        if (packet.l3_type == DPPD_L3_IPV4 && !dppd_arp_port_ready(runtime->arp, ingress->port_id)) {\n            delta.arp_not_ready_drops++;\n            delta.policy_drops++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        if (runtime->nd6 != NULL && parsed != DPPD_PARSE_MALFORMED &&\n            dppd_nd6_input(runtime->nd6, ingress->port_id, rx[i], &packet, dppd_monotonic_ms(), send_neighbor, worker)) {\n            delta.nd6_rx_packets++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        if (packet.l3_type == DPPD_L3_IPV6 && !dppd_nd6_port_ready(runtime->nd6, ingress->port_id)) {\n            delta.nd6_not_ready_drops++;\n            delta.policy_drops++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        /**\n         * 未启用连接跟踪\n         *   → routed_decide → decision\n         *\n         * 启用连接跟踪\n         *   → stateful_decide\n         *       确认启用、准备候选并校验报文\n         *         → routed_decide\n         *         → 检查出口、改写实际报文\n         *         → 成功提交会话，失败取消候选\n         */\n        bool tracked = runtime->conntrack != NULL &&\n            stateful_decide(worker, ingress, &rx[i], parsed, &packet, &decision, &rule_counts);\n        if (!tracked)\n            routed_decide(runtime, ingress->port_id, parsed, &packet, &decision, &rule_counts);\n\n        /**\n         * ARP_PENDING 或 ND_PENDING 表示下一跳 MAC 尚未取得，先把 mbuf 交给对应等待队列\n         * 入队成功 → 队列接管 mbuf，continue 处理下一个包，此处不能释放或发送它\n         * 入队失败 → mbuf 仍归当前线程，继续下面的丢弃分支并释放\n         */\n        if (decision.drop_reason == DPPD_DROP_ARP_PENDING) {\n            struct dppd_arp_pending pending = {.mbuf = rx[i],\n                .ingress = ingress->port_id,\n                .queue = worker->queue_id,\n                .expires_ms = expires};\n            if (dppd_arp_hold(runtime->arp, decision.ipv4.port_id, (const uint8_t *)&decision.ipv4.next_hop_be, pending,\n                    dppd_monotonic_ms()) == 0) {\n                delta.arp_queued++;\n                continue;\n            }\n            delta.arp_queue_drops++;\n        }\n        if (decision.drop_reason == DPPD_DROP_ND_PENDING) {\n            struct dppd_nd6_pending pending = {.mbuf = rx[i],\n                .ingress = ingress->port_id,\n                .queue = worker->queue_id,\n                .expires_ms = expires};\n            if (dppd_nd6_hold(runtime->nd6, decision.ipv4.port_id, decision.ipv4.next_hop6, pending,\n                    dppd_monotonic_ms()) == 0) {\n                delta.nd6_queued++;\n                continue;\n            }\n            delta.nd6_queue_drops++;\n        }\n        /**\n         * 决定函数只填写结果，worker 在这里执行丢弃并按原因更新统计\n         * 释放当前报文后继续处理本批下一个包，不影响其他报文\n         */\n        if (decision.action != DPPD_PACKET_FORWARD) {\n            if (decision.drop_reason != DPPD_DROP_MALFORMED)\n                delta.policy_drops++;\n            if (decision.drop_reason == DPPD_DROP_ARP_NOT_READY)\n                delta.arp_not_ready_drops++;\n            else if (decision.drop_reason == DPPD_DROP_ND_NOT_READY)\n                delta.nd6_not_ready_drops++;\n            else if (decision.drop_reason == DPPD_DROP_POLICY)\n                delta.rule_drops++;\n            else if (decision.drop_reason == DPPD_DROP_NO_ROUTE)\n                delta.no_route_drops++;\n            else if (decision.drop_reason == DPPD_DROP_NO_NEIGHBOR)\n                delta.no_neighbor_drops++;\n            else if (decision.drop_reason == DPPD_DROP_IPV4_UNSUPPORTED)\n                delta.ipv4_unsupported_drops++;\n            else if (decision.drop_reason == DPPD_DROP_IPV6_UNSUPPORTED)\n                delta.ipv6_unsupported_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_INVALID)\n                delta.ct_invalid_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_FULL)\n                delta.ct_full_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_UNSUPPORTED)\n                delta.ct_unsupported_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_ZONE)\n                delta.ct_zone_drops++;\n            else if (decision.drop_reason == DPPD_DROP_CT_CHECKSUM)\n                delta.ct_checksum_drops++;\n            else if (decision.drop_reason == DPPD_DROP_NAT_POOL)\n                delta.nat_pool_drops++;\n            else if (decision.drop_reason == DPPD_DROP_NAT_MISS)\n                delta.nat_miss_drops++;\n            else if (decision.drop_reason == DPPD_DROP_TTL) {\n                if (packet.l3_type == DPPD_L3_IPV6)\n                    delta.ipv6_hop_drops++;\n                else\n                    delta.ipv4_ttl_drops++;\n            } else if (decision.drop_reason == DPPD_DROP_REWRITE) {\n                if (packet.l3_type == DPPD_L3_IPV6)\n                    delta.ipv6_rewrite_drops++;\n                else\n                    delta.ipv4_rewrite_drops++;\n            } else if (decision.drop_reason == DPPD_DROP_EGRESS)\n                delta.egress_drops++;\n            /** 归还当前 mbuf，再进入逐包循环的下一轮 */\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        /**\n         * 根据处理决定取得实际出口对象，三层模式按出口编号查找，端口配对模式复用 paired\n         * FORWARD 只表示策略允许，发送前仍须确认出口存在、编号一致且可发送\n         */\n        const struct dppd_port *egress =\n            runtime->ipv4_router != NULL ? dppd_devices_find(&runtime->devices, decision.egress_port) : paired;\n        if (egress == NULL || egress->port_id != decision.egress_port || !dppd_port_tx_available(egress)) {\n            delta.policy_drops++;\n            delta.egress_drops++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        /**\n         * 三层转发在这里改写报文头，启用连接跟踪时已由 stateful_decide 改写，不能再次递减跳数\n         * IPv6 普通转发：目的 MAC 改为下一跳 MAC，源 MAC 改为出口 MAC，Hop Limit 减 1\n         *\n         * &rx[i] 允许改写函数在需要复制报文时替换 mbuf 指针，后续发送使用替换后的指针\n         * &packet 提供已解析的头部信息，decision.ipv4 是 IPv4/IPv6 共用的转发结果\n         * 改写失败则释放当前包；成功后继续加入出口发送批次，此处尚未交给网卡\n         */\n        if (decision.routed && !tracked) {\n            bool ipv6 = packet.l3_type == DPPD_L3_IPV6;\n            int rc = ipv6 ? dppd_ipv6_rewrite(&rx[i], &packet, &decision.ipv4, egress->mac.addr_bytes)\n                          : dppd_ipv4_rewrite(&rx[i], &packet, &decision.ipv4, egress->mac.addr_bytes);\n            if (rc != 0) {\n                delta.policy_drops++;\n                if (ipv6) {\n                    if (rc == -ETIMEDOUT)\n                        delta.ipv6_hop_drops++;\n                    else if (rc == -EBADMSG)\n                        delta.ipv6_checksum_drops++;\n                    else if (rc == -ENOTSUP)\n                        delta.ipv6_unsupported_drops++;\n                    else\n                        delta.ipv6_rewrite_drops++;\n                } else if (rc == -ETIMEDOUT)\n                    delta.ipv4_ttl_drops++;\n                else if (rc == -EBADMSG)\n                    delta.ipv4_checksum_drops++;\n                else if (rc == -ENOTSUP)\n                    delta.ipv4_unsupported_drops++;\n                else\n                    delta.ipv4_rewrite_drops++;\n                rte_pktmbuf_free(rx[i]);\n                continue;\n            }\n        }\n        /** 将规则 MARK 写入 mbuf 的附加信息并设置有效标志，不向报文字节中插入标记 */\n        if (decision.has_mark) {\n            rx[i]->hash.fdir.hi = decision.mark_id;\n            rx[i]->ol_flags |= RTE_MBUF_F_RX_FDIR_ID;\n        }\n        /**\n         * 以出口在 devices.ports 中的数组下标分组，指针相减得到元素间距\n         * 例：ports[0].port_id = 1、ports[1].port_id = 5，出口为网口 5 时 index 为 1\n         * tx[index]、tx_lengths[index]、counts[index] 和 outputs[index] 都属于这个出口\n         */\n        uint16_t index = (uint16_t)(egress - runtime->devices.ports);\n        /**\n         * 多段报文且出口未启用多段发送时，尝试将全部数据合并到第一段\n         * 第一段空间不足等原因导致合并失败时，统计并释放当前包，继续处理下一个\n         */\n        if (rx[i]->nb_segs > 1U && (egress->configured_tx_offloads & RTE_ETH_TX_OFFLOAD_MULTI_SEGS) == 0 &&\n            rte_pktmbuf_linearize(rx[i]) != 0) {\n            outputs[index].tx_drops++;\n            outputs[index].tx_linearize_drops++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }\n        /**\n         * 将当前包追加到对应出口的待发送批次，只保存指针，此处尚未交给驱动\n         * 提前保存长度供发送统计使用，成功提交后不再读取已转移所有权的 mbuf\n         * 例：counts[index] 为 2，长度和指针都写入下标 2，然后 counts[index] 增为 3\n         * counts 只统计本次 process_batch 收集的包，本批处理结束就发送，不等待凑满\n         */\n        tx_lengths[index][counts[index]] = length;\n        tx[index][counts[index]++] = rx[i];\n    }\n    /** 接收批次内所有路径都会汇合到这里，先提交 COUNT 再发送或报告 QSBR 静默 */\n    dppd_software_count_batch_flush(&rule_counts);\n    /** 逐包处理已完成，进入本文件的 flush_egress，按出口提交各自的待发送批次 */\n    for (uint16_t index = 0; index < runtime->devices.nb_ports; ++index)\n        flush_egress(worker, &runtime->devices.ports[index], tx[index], tx_lengths[index], counts[index], &delta,\n            &outputs[index]);\n    /**\n     * 此时 delta 保存本批入口接收和处理中的丢弃统计，outputs 按出口保存发送及发送失败统计\n     * 先将 delta 记入入口网口，再将各 outputs 记入对应出口，并合并到 delta 供 worker 汇总\n     * 例：入口 0 收到 3 包，均送往出口 1，其中 2 包提交成功、1 包因发送队列未接收而丢弃\n     *   入口 0：RX 加 3；出口 1：TX 加 2、tx_queue_drops 加 1；worker 汇总包含这三项\n     */\n    dppd_stats_add(&worker->port_stats[ingress - runtime->devices.ports], &delta);\n    for (uint16_t index = 0; index < runtime->devices.nb_ports; ++index) {\n        dppd_stats_add(&worker->port_stats[index], &outputs[index]);\n        dppd_stats_accumulate(&delta, &outputs[index]);\n    }\n    /** 每批只更新一次工作线程汇总，避免入口丢弃已累计而出口字节还没累计的额外窗口 */\n    dppd_stats_add(&worker->stats, &delta);\n}",
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L314"
     },
     {
       "file": "lib/dataplane/worker.c",
@@ -79,10 +79,10 @@
     {
       "file": "lib/dataplane/worker.c",
       "fn": "process_batch",
-      "line": 311,
-      "endLine": 311,
+      "line": 342,
+      "endLine": 342,
       "code": "        int parsed = dppd_packet_parse_mbuf(rx[i], &packet);",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L311"
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L342"
     },
     {
       "file": "lib/dataplane/packet_mbuf.c",
@@ -159,34 +159,34 @@
     {
       "file": "lib/dataplane/worker.c",
       "fn": "process_batch",
-      "line": 311,
-      "endLine": 311,
+      "line": 342,
+      "endLine": 342,
       "code": "        int parsed = dppd_packet_parse_mbuf(rx[i], &packet);",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L311"
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L342"
     },
     {
       "file": "lib/dataplane/worker.c",
       "fn": "routed_decide",
-      "line": 113,
-      "endLine": 153,
-      "code": "static void routed_decide(struct dppd_runtime *runtime, uint16_t ingress, int parsed, const struct dppd_packet *packet,\n    struct dppd_pipeline_decision *decision, struct dppd_software_count_batch *counts)\n{\n    dppd_pipeline_decide_counted(&runtime->snapshot, runtime->software_backend, runtime->ipv4_router, ingress, parsed,\n        packet, decision, counts);\n    if (runtime->nd6 == NULL || packet->l3_type != DPPD_L3_IPV6)\n        return;\n    /**\n     * 静态邻居未命中时，pipeline 返回 DROP / NO_NEIGHBOR，但已留下出口和下一跳\n     * 上方检查保证此处是 IPv6 且已启用 ND（IPv6 邻居发现）\n     *\n     * 沿用示例：\n     *   decision->ipv4.port_id = 1，next_hop6 = fe80::1，destination_mac 仍为全 0\n     *   用网口 1 和 fe80::1 查询 ND 动态邻居表\n     *   若找到可用 MAC，dppd_nd6_resolve 直接写入 decision->ipv4.destination_mac\n     * 静态表没有邻居，并不代表动态表也没有，因此这里还需再查一次\n     */\n    if (decision->drop_reason == DPPD_DROP_NO_NEIGHBOR) {\n        int rc = dppd_nd6_resolve(runtime->nd6, decision->ipv4.port_id, decision->ipv4.next_hop6, packet,\n            dppd_monotonic_ms(), decision->ipv4.destination_mac);\n\n        /**\n         * rc = 0       → MAC 已写入，改为 FORWARD，填写出口并设置 routed\n         * rc = -EAGAIN → MAC 尚未取得，改为 ND_PENDING，让 process_batch 尝试暂存报文\n         * 其他错误     → 保持 DROP / NO_NEIGHBOR，交回调用方处理失败\n         * ND_PENDING 时 action 仍是 DROP，但 process_batch 会先处理等待入队，再判断丢弃\n         */\n        if (rc == 0) {\n            decision->action = DPPD_PACKET_FORWARD;\n            decision->drop_reason = DPPD_DROP_NONE;\n            decision->egress_port = decision->ipv4.port_id;\n            decision->routed = true;\n        } else if (rc == -EAGAIN)\n            decision->drop_reason = DPPD_DROP_ND_PENDING;\n    }\n    /** 取得下一跳 MAC 后，仍须确认出口 IPv6 地址已就绪，否则改为 DROP / ND_NOT_READY */\n    if (decision->action == DPPD_PACKET_FORWARD && !dppd_nd6_port_ready(runtime->nd6, decision->egress_port)) {\n        decision->action = DPPD_PACKET_DROP;\n        decision->drop_reason = DPPD_DROP_ND_NOT_READY;\n    }\n}",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L113"
+      "line": 123,
+      "endLine": 184,
+      "code": "static void routed_decide(struct dppd_runtime *runtime, uint16_t ingress, int parsed, const struct dppd_packet *packet,\n    struct dppd_pipeline_decision *decision, struct dppd_software_count_batch *counts)\n{\n    dppd_pipeline_decide_counted(&runtime->snapshot, runtime->software_backend, runtime->ipv4_router, ingress, parsed,\n        packet, decision, counts);\n    /** IPv4 缺少静态邻居时才查动态 ARP，静态映射与 ACL 的原有优先级不变 */\n    if (packet->l3_type == DPPD_L3_IPV4) {\n        if (runtime->arp == NULL)\n            return;\n        if (decision->drop_reason == DPPD_DROP_NO_NEIGHBOR) {\n            int rc = dppd_arp_resolve(runtime->arp, decision->ipv4.port_id,\n                (const uint8_t *)&decision->ipv4.next_hop_be, packet, dppd_monotonic_ms(), decision->ipv4.destination_mac);\n            if (rc == 0) {\n                decision->action = DPPD_PACKET_FORWARD;\n                decision->drop_reason = DPPD_DROP_NONE;\n                decision->egress_port = decision->ipv4.port_id;\n                decision->routed = true;\n            } else if (rc == -EAGAIN)\n                decision->drop_reason = DPPD_DROP_ARP_PENDING;\n        }\n        if (decision->action == DPPD_PACKET_FORWARD && !dppd_arp_port_ready(runtime->arp, decision->egress_port)) {\n            decision->action = DPPD_PACKET_DROP;\n            decision->drop_reason = DPPD_DROP_ARP_NOT_READY;\n        }\n        return;\n    }\n    if (runtime->nd6 == NULL || packet->l3_type != DPPD_L3_IPV6)\n        return;\n    /**\n     * 静态邻居未命中时，pipeline 返回 DROP / NO_NEIGHBOR，但已留下出口和下一跳\n     * 上方检查保证此处是 IPv6 且已启用 ND（IPv6 邻居发现）\n     *\n     * 沿用示例：\n     *   decision->ipv4.port_id = 1，next_hop6 = fe80::1，destination_mac 仍为全 0\n     *   用网口 1 和 fe80::1 查询 ND 动态邻居表\n     *   若找到可用 MAC，dppd_nd6_resolve 直接写入 decision->ipv4.destination_mac\n     * 静态表没有邻居，并不代表动态表也没有，因此这里还需再查一次\n     */\n    if (decision->drop_reason == DPPD_DROP_NO_NEIGHBOR) {\n        int rc = dppd_nd6_resolve(runtime->nd6, decision->ipv4.port_id, decision->ipv4.next_hop6, packet,\n            dppd_monotonic_ms(), decision->ipv4.destination_mac);\n\n        /**\n         * rc = 0       → MAC 已写入，改为 FORWARD，填写出口并设置 routed\n         * rc = -EAGAIN → MAC 尚未取得，改为 ND_PENDING，让 process_batch 尝试暂存报文\n         * 其他错误     → 保持 DROP / NO_NEIGHBOR，交回调用方处理失败\n         * ND_PENDING 时 action 仍是 DROP，但 process_batch 会先处理等待入队，再判断丢弃\n         */\n        if (rc == 0) {\n            decision->action = DPPD_PACKET_FORWARD;\n            decision->drop_reason = DPPD_DROP_NONE;\n            decision->egress_port = decision->ipv4.port_id;\n            decision->routed = true;\n        } else if (rc == -EAGAIN)\n            decision->drop_reason = DPPD_DROP_ND_PENDING;\n    }\n    /** 取得下一跳 MAC 后，仍须确认出口 IPv6 地址已就绪，否则改为 DROP / ND_NOT_READY */\n    if (decision->action == DPPD_PACKET_FORWARD && !dppd_nd6_port_ready(runtime->nd6, decision->egress_port)) {\n        decision->action = DPPD_PACKET_DROP;\n        decision->drop_reason = DPPD_DROP_ND_NOT_READY;\n    }\n}",
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L123"
     },
     {
       "file": "lib/dataplane/worker.c",
       "fn": "process_batch",
-      "line": 359,
-      "endLine": 359,
+      "line": 402,
+      "endLine": 402,
       "code": "            routed_decide(runtime, ingress->port_id, parsed, &packet, &decision, &rule_counts);",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L359"
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L402"
     },
     {
       "file": "lib/dataplane/worker.c",
       "fn": "routed_decide",
-      "line": 113,
-      "endLine": 153,
-      "code": "static void routed_decide(struct dppd_runtime *runtime, uint16_t ingress, int parsed, const struct dppd_packet *packet,\n    struct dppd_pipeline_decision *decision, struct dppd_software_count_batch *counts)\n{\n    dppd_pipeline_decide_counted(&runtime->snapshot, runtime->software_backend, runtime->ipv4_router, ingress, parsed,\n        packet, decision, counts);\n    if (runtime->nd6 == NULL || packet->l3_type != DPPD_L3_IPV6)\n        return;\n    /**\n     * 静态邻居未命中时，pipeline 返回 DROP / NO_NEIGHBOR，但已留下出口和下一跳\n     * 上方检查保证此处是 IPv6 且已启用 ND（IPv6 邻居发现）\n     *\n     * 沿用示例：\n     *   decision->ipv4.port_id = 1，next_hop6 = fe80::1，destination_mac 仍为全 0\n     *   用网口 1 和 fe80::1 查询 ND 动态邻居表\n     *   若找到可用 MAC，dppd_nd6_resolve 直接写入 decision->ipv4.destination_mac\n     * 静态表没有邻居，并不代表动态表也没有，因此这里还需再查一次\n     */\n    if (decision->drop_reason == DPPD_DROP_NO_NEIGHBOR) {\n        int rc = dppd_nd6_resolve(runtime->nd6, decision->ipv4.port_id, decision->ipv4.next_hop6, packet,\n            dppd_monotonic_ms(), decision->ipv4.destination_mac);\n\n        /**\n         * rc = 0       → MAC 已写入，改为 FORWARD，填写出口并设置 routed\n         * rc = -EAGAIN → MAC 尚未取得，改为 ND_PENDING，让 process_batch 尝试暂存报文\n         * 其他错误     → 保持 DROP / NO_NEIGHBOR，交回调用方处理失败\n         * ND_PENDING 时 action 仍是 DROP，但 process_batch 会先处理等待入队，再判断丢弃\n         */\n        if (rc == 0) {\n            decision->action = DPPD_PACKET_FORWARD;\n            decision->drop_reason = DPPD_DROP_NONE;\n            decision->egress_port = decision->ipv4.port_id;\n            decision->routed = true;\n        } else if (rc == -EAGAIN)\n            decision->drop_reason = DPPD_DROP_ND_PENDING;\n    }\n    /** 取得下一跳 MAC 后，仍须确认出口 IPv6 地址已就绪，否则改为 DROP / ND_NOT_READY */\n    if (decision->action == DPPD_PACKET_FORWARD && !dppd_nd6_port_ready(runtime->nd6, decision->egress_port)) {\n        decision->action = DPPD_PACKET_DROP;\n        decision->drop_reason = DPPD_DROP_ND_NOT_READY;\n    }\n}",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L113"
+      "line": 123,
+      "endLine": 184,
+      "code": "static void routed_decide(struct dppd_runtime *runtime, uint16_t ingress, int parsed, const struct dppd_packet *packet,\n    struct dppd_pipeline_decision *decision, struct dppd_software_count_batch *counts)\n{\n    dppd_pipeline_decide_counted(&runtime->snapshot, runtime->software_backend, runtime->ipv4_router, ingress, parsed,\n        packet, decision, counts);\n    /** IPv4 缺少静态邻居时才查动态 ARP，静态映射与 ACL 的原有优先级不变 */\n    if (packet->l3_type == DPPD_L3_IPV4) {\n        if (runtime->arp == NULL)\n            return;\n        if (decision->drop_reason == DPPD_DROP_NO_NEIGHBOR) {\n            int rc = dppd_arp_resolve(runtime->arp, decision->ipv4.port_id,\n                (const uint8_t *)&decision->ipv4.next_hop_be, packet, dppd_monotonic_ms(), decision->ipv4.destination_mac);\n            if (rc == 0) {\n                decision->action = DPPD_PACKET_FORWARD;\n                decision->drop_reason = DPPD_DROP_NONE;\n                decision->egress_port = decision->ipv4.port_id;\n                decision->routed = true;\n            } else if (rc == -EAGAIN)\n                decision->drop_reason = DPPD_DROP_ARP_PENDING;\n        }\n        if (decision->action == DPPD_PACKET_FORWARD && !dppd_arp_port_ready(runtime->arp, decision->egress_port)) {\n            decision->action = DPPD_PACKET_DROP;\n            decision->drop_reason = DPPD_DROP_ARP_NOT_READY;\n        }\n        return;\n    }\n    if (runtime->nd6 == NULL || packet->l3_type != DPPD_L3_IPV6)\n        return;\n    /**\n     * 静态邻居未命中时，pipeline 返回 DROP / NO_NEIGHBOR，但已留下出口和下一跳\n     * 上方检查保证此处是 IPv6 且已启用 ND（IPv6 邻居发现）\n     *\n     * 沿用示例：\n     *   decision->ipv4.port_id = 1，next_hop6 = fe80::1，destination_mac 仍为全 0\n     *   用网口 1 和 fe80::1 查询 ND 动态邻居表\n     *   若找到可用 MAC，dppd_nd6_resolve 直接写入 decision->ipv4.destination_mac\n     * 静态表没有邻居，并不代表动态表也没有，因此这里还需再查一次\n     */\n    if (decision->drop_reason == DPPD_DROP_NO_NEIGHBOR) {\n        int rc = dppd_nd6_resolve(runtime->nd6, decision->ipv4.port_id, decision->ipv4.next_hop6, packet,\n            dppd_monotonic_ms(), decision->ipv4.destination_mac);\n\n        /**\n         * rc = 0       → MAC 已写入，改为 FORWARD，填写出口并设置 routed\n         * rc = -EAGAIN → MAC 尚未取得，改为 ND_PENDING，让 process_batch 尝试暂存报文\n         * 其他错误     → 保持 DROP / NO_NEIGHBOR，交回调用方处理失败\n         * ND_PENDING 时 action 仍是 DROP，但 process_batch 会先处理等待入队，再判断丢弃\n         */\n        if (rc == 0) {\n            decision->action = DPPD_PACKET_FORWARD;\n            decision->drop_reason = DPPD_DROP_NONE;\n            decision->egress_port = decision->ipv4.port_id;\n            decision->routed = true;\n        } else if (rc == -EAGAIN)\n            decision->drop_reason = DPPD_DROP_ND_PENDING;\n    }\n    /** 取得下一跳 MAC 后，仍须确认出口 IPv6 地址已就绪，否则改为 DROP / ND_NOT_READY */\n    if (decision->action == DPPD_PACKET_FORWARD && !dppd_nd6_port_ready(runtime->nd6, decision->egress_port)) {\n        decision->action = DPPD_PACKET_DROP;\n        decision->drop_reason = DPPD_DROP_ND_NOT_READY;\n    }\n}",
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L123"
     },
     {
       "file": "lib/dataplane/pipeline.c",
@@ -263,10 +263,10 @@
     {
       "file": "lib/dataplane/worker.c",
       "fn": "process_batch",
-      "line": 506,
-      "endLine": 506,
+      "line": 563,
+      "endLine": 563,
       "code": "    dppd_software_count_batch_flush(&rule_counts);",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L506"
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L563"
     },
     {
       "file": "lib/dataplane/pipeline.c",
@@ -279,10 +279,10 @@
     {
       "file": "lib/dataplane/worker.c",
       "fn": "process_batch",
-      "line": 382,
-      "endLine": 382,
+      "line": 437,
+      "endLine": 437,
       "code": "        if (decision.action != DPPD_PACKET_FORWARD) {",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L382"
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L437"
     },
     {
       "file": "lib/dataplane/pipeline.c",
@@ -319,10 +319,10 @@
     {
       "file": "lib/dataplane/worker.c",
       "fn": "routed_decide",
-      "line": 130,
+      "line": 132,
       "endLine": 150,
-      "code": "    if (decision->drop_reason == DPPD_DROP_NO_NEIGHBOR) {\n        int rc = dppd_nd6_resolve(runtime->nd6, decision->ipv4.port_id, decision->ipv4.next_hop6, packet,\n            dppd_monotonic_ms(), decision->ipv4.destination_mac);\n\n        /**\n         * rc = 0       → MAC 已写入，改为 FORWARD，填写出口并设置 routed\n         * rc = -EAGAIN → MAC 尚未取得，改为 ND_PENDING，让 process_batch 尝试暂存报文\n         * 其他错误     → 保持 DROP / NO_NEIGHBOR，交回调用方处理失败\n         * ND_PENDING 时 action 仍是 DROP，但 process_batch 会先处理等待入队，再判断丢弃\n         */\n        if (rc == 0) {\n            decision->action = DPPD_PACKET_FORWARD;\n            decision->drop_reason = DPPD_DROP_NONE;\n            decision->egress_port = decision->ipv4.port_id;\n            decision->routed = true;\n        } else if (rc == -EAGAIN)\n            decision->drop_reason = DPPD_DROP_ND_PENDING;\n    }\n    /** 取得下一跳 MAC 后，仍须确认出口 IPv6 地址已就绪，否则改为 DROP / ND_NOT_READY */\n    if (decision->action == DPPD_PACKET_FORWARD && !dppd_nd6_port_ready(runtime->nd6, decision->egress_port)) {\n        decision->action = DPPD_PACKET_DROP;",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L130"
+      "code": "        if (decision->drop_reason == DPPD_DROP_NO_NEIGHBOR) {\n            int rc = dppd_arp_resolve(runtime->arp, decision->ipv4.port_id,\n                (const uint8_t *)&decision->ipv4.next_hop_be, packet, dppd_monotonic_ms(), decision->ipv4.destination_mac);\n            if (rc == 0) {\n                decision->action = DPPD_PACKET_FORWARD;\n                decision->drop_reason = DPPD_DROP_NONE;\n                decision->egress_port = decision->ipv4.port_id;\n                decision->routed = true;\n            } else if (rc == -EAGAIN)\n                decision->drop_reason = DPPD_DROP_ARP_PENDING;\n        }\n        if (decision->action == DPPD_PACKET_FORWARD && !dppd_arp_port_ready(runtime->arp, decision->egress_port)) {\n            decision->action = DPPD_PACKET_DROP;\n            decision->drop_reason = DPPD_DROP_ARP_NOT_READY;\n        }\n        return;\n    }\n    if (runtime->nd6 == NULL || packet->l3_type != DPPD_L3_IPV6)\n        return;",
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L132"
     },
     {
       "file": "lib/dataplane/nd6.c",
@@ -343,10 +343,10 @@
     {
       "file": "lib/dataplane/worker.c",
       "fn": "process_batch",
-      "line": 366,
-      "endLine": 377,
+      "line": 421,
+      "endLine": 432,
       "code": "        if (decision.drop_reason == DPPD_DROP_ND_PENDING) {\n            struct dppd_nd6_pending pending = {.mbuf = rx[i],\n                .ingress = ingress->port_id,\n                .queue = worker->queue_id,\n                .expires_ms = expires};\n            if (dppd_nd6_hold(runtime->nd6, decision.ipv4.port_id, decision.ipv4.next_hop6, pending,\n                    dppd_monotonic_ms()) == 0) {\n                delta.nd6_queued++;\n                continue;\n            }\n            delta.nd6_queue_drops++;\n        }",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L366"
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L421"
     },
     {
       "file": "lib/dataplane/nd6.c",
@@ -359,10 +359,10 @@
     {
       "file": "lib/dataplane/worker.c",
       "fn": "process_waiting",
-      "line": 549,
-      "endLine": 566,
+      "line": 606,
+      "endLine": 623,
       "code": "    struct dppd_nd6_pending pending;\n    /** 各 worker 轮询自己的队列；本轮无可取记录就结束，继续下面的正常收包循环 */\n    for (unsigned int i = 0;\n         i < DPPD_MAX_BURST && dppd_nd6_take(worker->runtime->nd6, worker->queue_id, dppd_monotonic_ms(), &pending);\n         ++i) {\n        const struct dppd_port *ingress = dppd_devices_find(&worker->runtime->devices, pending.ingress);\n        /** 取回不代表可以发送，失效包或已失去原入口的包在此归还 mbuf */\n        if (pending.expired || ingress == NULL) {\n            rte_pktmbuf_free(pending.mbuf);\n            struct dppd_stats_values dropped = {.policy_drops = 1, .nd6_queue_drops = 1};\n            dppd_stats_add(&worker->stats, &dropped);\n            if (ingress != NULL)\n                dppd_stats_add(&worker->port_stats[ingress - worker->runtime->devices.ports], &dropped);\n        } else\n            /** &pending.mbuf 按一个包的数组传入，数量为 1；重试沿用原 mbuf 和原截止时间 */\n            process_batch(worker, ingress, &pending.mbuf, 1, true, pending.expires_ms);\n    }\n}",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L549"
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L606"
     },
     {
       "file": "lib/dataplane/nd6.c",
@@ -375,58 +375,58 @@
     {
       "file": "lib/dataplane/worker.c",
       "fn": "process_batch",
-      "line": 431,
-      "endLine": 438,
+      "line": 488,
+      "endLine": 495,
       "code": "        const struct dppd_port *egress =\n            runtime->ipv4_router != NULL ? dppd_devices_find(&runtime->devices, decision.egress_port) : paired;\n        if (egress == NULL || egress->port_id != decision.egress_port || !dppd_port_tx_available(egress)) {\n            delta.policy_drops++;\n            delta.egress_drops++;\n            rte_pktmbuf_free(rx[i]);\n            continue;\n        }",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L431"
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L488"
     },
     {
       "file": "lib/dataplane/ipv6_rewrite.c",
       "fn": "dppd_ipv6_rewrite_flow",
-      "line": 194,
-      "endLine": 197,
+      "line": 191,
+      "endLine": 194,
       "code": "    memcpy(header, forward->destination_mac, 6);\n    memcpy(header + 6, source_mac, 6);\n    /** Hop Limit 类似 IPv4 的 TTL，每次路由转发减 1，限制报文可经过的跳数 */\n    header[actual.l2_len + 7]--;",
-      "sourceHref": "sources/lib__dataplane__ipv6_rewrite.c.html#L194"
+      "sourceHref": "sources/lib__dataplane__ipv6_rewrite.c.html#L191"
     },
     {
       "file": "lib/dataplane/ipv6_rewrite.c",
       "fn": "dppd_ipv6_rewrite",
-      "line": 298,
-      "endLine": 302,
+      "line": 299,
+      "endLine": 303,
       "code": "int dppd_ipv6_rewrite(struct rte_mbuf **mbuf, const struct dppd_packet *packet, const struct dppd_ipv4_forward *forward,\n    const uint8_t source_mac[6])\n{\n    return dppd_ipv6_rewrite_flow(mbuf, packet, forward, source_mac, NULL);\n}",
-      "sourceHref": "sources/lib__dataplane__ipv6_rewrite.c.html#L298"
+      "sourceHref": "sources/lib__dataplane__ipv6_rewrite.c.html#L299"
     },
     {
       "file": "lib/dataplane/ipv4_rewrite.c",
       "fn": "dppd_ipv4_rewrite",
-      "line": 147,
-      "endLine": 151,
+      "line": 158,
+      "endLine": 162,
       "code": "int dppd_ipv4_rewrite(struct rte_mbuf **mbuf, const struct dppd_packet *packet, const struct dppd_ipv4_forward *forward,\n    const uint8_t source_mac[6])\n{\n    return dppd_ipv4_rewrite_flow(mbuf, packet, forward, source_mac, NULL);\n}",
-      "sourceHref": "sources/lib__dataplane__ipv4_rewrite.c.html#L147"
+      "sourceHref": "sources/lib__dataplane__ipv4_rewrite.c.html#L158"
     },
     {
       "file": "lib/dataplane/ipv6_rewrite.c",
       "fn": "dppd_ipv6_rewrite_flow",
-      "line": 224,
-      "endLine": 247,
+      "line": 225,
+      "endLine": 248,
       "code": "    bool copy = false;\n    /**\n     * 沿 next 检查整条 mbuf 链，任一段不是直接缓冲区、使用外部缓冲区或引用计数不为 1，就复制整包\n     * 例如某段引用计数为 2，直接改写会影响其他使用者，因此需要独立的数据副本\n     * copy |= 会保留前面发现的复制要求，后续段可写也不能把它改回 false\n     * 分段本身不要求复制；所有段都满足本函数的独占可写条件时，仍可沿原链逐段写回\n     */\n    for (const struct rte_mbuf *part = *mbuf; part != NULL; part = part->next)\n        copy |= !RTE_MBUF_DIRECT(part) || RTE_MBUF_HAS_EXTBUF(part) || rte_mbuf_refcnt_read(part) != 1;\n    /**\n     * 需要复制时从原 mbuf 所属内存池分配副本，offset 为 0、长度为 UINT32_MAX 表示复制整包数据\n     * 否则 writable 直接指向原链；此时原 *mbuf 尚未替换，失败返回后仍由调用方持有\n     */\n    struct rte_mbuf *writable = copy ? rte_pktmbuf_copy(*mbuf, (*mbuf)->pool, 0, UINT32_MAX) : *mbuf;\n    if (writable == NULL)\n        return -ENOMEM;\n    /** 写入前再次确认目标链满足可写条件，内存池分配出的副本也不能直接假定为普通独占缓冲区 */\n    for (struct rte_mbuf *part = writable; part != NULL; part = part->next)\n        if (!RTE_MBUF_DIRECT(part) || RTE_MBUF_HAS_EXTBUF(part) || rte_mbuf_refcnt_read(part) != 1) {\n            /** 若目标是新副本，只清理副本，原报文仍交由调用方处理 */\n            if (copy)\n                rte_pktmbuf_free(writable);\n            return -ENOTSUP;\n        }",
-      "sourceHref": "sources/lib__dataplane__ipv6_rewrite.c.html#L224"
+      "sourceHref": "sources/lib__dataplane__ipv6_rewrite.c.html#L225"
     },
     {
       "file": "lib/dataplane/ipv6_rewrite.c",
       "fn": "dppd_ipv6_rewrite_flow",
-      "line": 272,
-      "endLine": 276,
+      "line": 273,
+      "endLine": 277,
       "code": "    if (copy) {\n        rte_pktmbuf_free(*mbuf);\n        *mbuf = writable;\n    }\n    return 0;",
-      "sourceHref": "sources/lib__dataplane__ipv6_rewrite.c.html#L272"
+      "sourceHref": "sources/lib__dataplane__ipv6_rewrite.c.html#L273"
     },
     {
       "file": "lib/dataplane/worker.c",
       "fn": "process_batch",
-      "line": 502,
-      "endLine": 510,
+      "line": 559,
+      "endLine": 567,
       "code": "        tx_lengths[index][counts[index]] = length;\n        tx[index][counts[index]++] = rx[i];\n    }\n    /** 接收批次内所有路径都会汇合到这里，先提交 COUNT 再发送或报告 QSBR 静默 */\n    dppd_software_count_batch_flush(&rule_counts);\n    /** 逐包处理已完成，进入本文件的 flush_egress，按出口提交各自的待发送批次 */\n    for (uint16_t index = 0; index < runtime->devices.nb_ports; ++index)\n        flush_egress(worker, &runtime->devices.ports[index], tx[index], tx_lengths[index], counts[index], &delta,\n            &outputs[index]);",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L502"
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L559"
     },
     {
       "file": "lib/dataplane/worker.c",
@@ -439,98 +439,98 @@
     {
       "file": "lib/dataplane/worker.c",
       "fn": "dppd_worker_main",
-      "line": 629,
-      "endLine": 630,
+      "line": 712,
+      "endLine": 713,
       "code": "        dppd_software_backend_worker_quiescent(runtime->software_backend, worker->queue_id);\n        dppd_ipv4_router_reader_quiescent(runtime->ipv4_router, worker->queue_id);",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L629"
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L712"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "main",
-      "line": 2082,
-      "endLine": 2094,
+      "line": 2095,
+      "endLine": 2107,
       "code": "    rc = build_request(argc - argument, argv + argument, &request);\n    if (rc != 0) {\n        print_usage(argv[0]);\n        return EXIT_FAILURE;\n    }\n    if (json_output && !dppctl_json_supported(request.operation)) {\n        fprintf(stderr, \"dppctl: JSON output is not supported for this operation\\n\");\n        return EXIT_FAILURE;\n    }\n    /** 参数校验已通过，此时可以安全读取命令名，health 查询不会因 ready=no 自行失败 */\n    require_ready = request.operation == DPPD_MANAGEMENT_HEALTH_GET && strcmp(argv[argument], \"ready\") == 0;\n    rc = exchange(socket_path, &request, &response);\n    if (rc != 0) {",
-      "sourceHref": "sources/app__dppctl__main.c.html#L2082"
+      "sourceHref": "sources/app__dppctl__main.c.html#L2095"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "build_request",
-      "line": 996,
-      "endLine": 997,
+      "line": 1006,
+      "endLine": 1007,
       "code": "    if (argc >= 1 && (strcmp(argv[0], \"acl-set\") == 0 || strcmp(argv[0], \"acl6-set\") == 0))\n        return build_acl_request(argc, argv, request);",
-      "sourceHref": "sources/app__dppctl__main.c.html#L996"
+      "sourceHref": "sources/app__dppctl__main.c.html#L1006"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "build_acl_request",
-      "line": 632,
-      "endLine": 652,
+      "line": 635,
+      "endLine": 655,
       "code": "    initialize_request(request, DPPD_MANAGEMENT_RULE_APPLY);\n    /**\n     * 本例的输出直接写进 request，rule 指针只是定位其中的完整规则，不另建副本\n     * request\n     * ├─ operation = RULE_APPLY，告诉服务端这是规则创建或更新请求\n     * └─ payload.apply\n     *    ├─ install_port_id       → 安装入口，本例为 0\n     *    ├─ expected_generation   → 预期旧版本，本例为 0，要求新建\n     *    └─ rule ← 下方 rule 指针 → ID、优先级、匹配条件和动作\n     * 请求头标识如何解释数据，payload 保存该操作的具体输入\n     */\n    struct dppd_rule *rule = &request->payload.apply.rule;\n    uint64_t port, priority, protocol;\n    if (parse_u64(argv[1], 1, UINT64_MAX, &rule->id) != 0 || parse_u64(argv[2], 0, UINT16_MAX - 1U, &port) != 0 ||\n        parse_u64(argv[3], 0, UINT64_MAX - 1U, &request->payload.apply.expected_generation) != 0 ||\n        parse_u64(argv[4], 0, UINT32_MAX, &priority) != 0)\n        return -EINVAL;\n    request->payload.apply.install_port_id = (uint16_t)port;\n    rule->domain = DPPD_RULE_DOMAIN_INGRESS;\n    rule->fallback = DPPD_FALLBACK_SOFTWARE_ONLY;\n    rule->priority = (uint32_t)priority;",
-      "sourceHref": "sources/app__dppctl__main.c.html#L632"
+      "sourceHref": "sources/app__dppctl__main.c.html#L635"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "initialize_request",
-      "line": 466,
-      "endLine": 481,
+      "line": 469,
+      "endLine": 484,
       "code": "static void initialize_request(struct dppd_management_request *request, enum dppd_management_operation operation)\n{\n    struct timespec now;\n\n    /* 清零整个结构也会清零 union padding/reserved，确保本地 ABI 报文可重复 */\n    memset(request, 0, sizeof(*request));\n    (void)clock_gettime(CLOCK_MONOTONIC, &now);\n    request->version = DPPD_MANAGEMENT_VERSION;\n    request->operation = operation;\n    request->size = sizeof(*request);\n    /*\n     * 当前客户端一次只保持一个在途请求，不需要全局唯一 ID；PID 与单调时钟\n     * 纳秒部分足以发现串线响应。服务端只回显，不把该值作为幂等键\n     */\n    request->request_id = ((uint64_t)(uint32_t)getpid() << 32) ^ (uint64_t)now.tv_nsec;\n}",
-      "sourceHref": "sources/app__dppctl__main.c.html#L466"
+      "sourceHref": "sources/app__dppctl__main.c.html#L469"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "build_acl_request",
-      "line": 681,
-      "endLine": 688,
+      "line": 684,
+      "endLine": 691,
       "code": "    if (strcmp(argv[5], \"udp\") == 0 || strcmp(argv[5], \"tcp\") == 0) {\n        transport->type = strcmp(argv[5], \"udp\") == 0 ? DPPD_MATCH_UDP_RANGE : DPPD_MATCH_TCP_RANGE;\n        if (parse_acl_range(argv[8], &transport->spec.range.src_first_be, &transport->spec.range.src_last_be) != 0 ||\n            parse_acl_range(argv[9], &transport->spec.range.dst_first_be, &transport->spec.range.dst_last_be) != 0)\n            return -EINVAL;\n        rule->nb_matches++;\n    } else {\n        if (strcmp(argv[8], \"any\") != 0 || strcmp(argv[9], \"any\") != 0)",
-      "sourceHref": "sources/app__dppctl__main.c.html#L681"
+      "sourceHref": "sources/app__dppctl__main.c.html#L684"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "build_acl_request",
-      "line": 698,
-      "endLine": 704,
+      "line": 701,
+      "endLine": 707,
       "code": "    if (strcmp(argv[10], \"allow\") != 0 && strcmp(argv[10], \"drop\") != 0)\n        return -EINVAL;\n    for (int i = 11; i < argc; ++i)\n        if (strcmp(argv[i], \"count\") != 0 && strncmp(argv[i], \"mark:\", 5) != 0 && strncmp(argv[i], \"state:\", 6) != 0)\n            return -EINVAL;\n    int rc = build_filter_actions(argc, argv, 10, rule);\n    return rc;",
-      "sourceHref": "sources/app__dppctl__main.c.html#L698"
+      "sourceHref": "sources/app__dppctl__main.c.html#L701"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "build_filter_actions",
-      "line": 449,
-      "endLine": 464,
+      "line": 452,
+      "endLine": 467,
       "code": "    rule->nb_actions = 0;\n    if (has_mark) {\n        rule->actions[rule->nb_actions].type = DPPD_ACTION_MARK;\n        rule->actions[rule->nb_actions].conf.mark_id = mark_id;\n        rule->nb_actions++;\n    }\n    if (has_count) {\n        rule->actions[rule->nb_actions].type = DPPD_ACTION_COUNT;\n        rule->nb_actions++;\n    }\n    rule->actions[rule->nb_actions].type = fate_type;\n    if (fate_type == DPPD_ACTION_QUEUE)\n        rule->actions[rule->nb_actions].conf.queue_id = queue_id;\n    rule->nb_actions++;\n    return 0;\n}",
-      "sourceHref": "sources/app__dppctl__main.c.html#L449"
+      "sourceHref": "sources/app__dppctl__main.c.html#L452"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "exchange",
-      "line": 511,
-      "endLine": 533,
+      "line": 514,
+      "endLine": 536,
       "code": "    fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);\n    if (fd < 0)\n        return -errno;\n    memset(&address, 0, sizeof(address));\n    address.sun_family = AF_UNIX;\n    memcpy(address.sun_path, socket_path, path_length + 1U);\n    if (connect(fd, (const struct sockaddr *)&address, sizeof(address)) != 0) {\n        error = -errno;\n        close(fd);\n        return error;\n    }\n\n    /* SOCK_SEQPACKET 保留消息边界；短发送或短响应都视为协议损坏 */\n    bytes = send(fd, request, sizeof(*request), MSG_NOSIGNAL);\n    if (bytes != (ssize_t)sizeof(*request)) {\n        error = bytes < 0 ? -errno : -EMSGSIZE;\n        close(fd);\n        return error;\n    }\n    bytes = recv(fd, response, sizeof(*response), 0);\n    if (bytes != (ssize_t)sizeof(*response)) {\n        error = bytes < 0 ? -errno : -EMSGSIZE;\n        close(fd);",
-      "sourceHref": "sources/app__dppctl__main.c.html#L511"
+      "sourceHref": "sources/app__dppctl__main.c.html#L514"
     },
     {
       "file": "app/dppd/main.c",
       "fn": "main",
-      "line": 612,
-      "endLine": 612,
+      "line": 616,
+      "endLine": 616,
       "code": "            loop_error = dppd_management_poll(&management);",
-      "sourceHref": "sources/app__dppd__main.c.html#L612"
+      "sourceHref": "sources/app__dppd__main.c.html#L616"
     },
     {
       "file": "lib/management/server.c",
       "fn": "dppd_management_poll",
-      "line": 910,
-      "endLine": 917,
+      "line": 908,
+      "endLine": 915,
       "code": "        received = recv(client, &request, sizeof(request), MSG_TRUNC);\n        if (received == (ssize_t)sizeof(request)) {\n            if (server->flows != NULL)\n                handled_rc = dppd_flow_management_handle(server->flows, server->runtime, &request, &response);\n            else\n                handled_rc = dppd_management_handle(server->control, server->devices, server->runtime, &request, &response);\n        } else {\n            memset(&response, 0, sizeof(response));",
-      "sourceHref": "sources/lib__management__server.c.html#L910"
+      "sourceHref": "sources/lib__management__server.c.html#L908"
     },
     {
       "file": "lib/management/server.c",
       "fn": "dppd_management_poll",
-      "line": 878,
-      "endLine": 884,
+      "line": 879,
+      "endLine": 885,
       "code": "        client = accept4(server->socket_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);\n        if (client < 0) {\n            if (errno == EAGAIN || errno == EWOULDBLOCK)\n                return 0;\n            if (errno == EINTR)\n                continue;\n            return -errno;",
-      "sourceHref": "sources/lib__management__server.c.html#L878"
+      "sourceHref": "sources/lib__management__server.c.html#L879"
     },
     {
       "file": "lib/management/server.c",
@@ -551,34 +551,34 @@
     {
       "file": "lib/control/control.c",
       "fn": "dppd_control_apply",
-      "line": 1776,
-      "endLine": 1791,
+      "line": 1782,
+      "endLine": 1797,
       "code": "int dppd_control_apply(struct dppd_control_service *service, uint16_t port_id, const struct dppd_rule *rule,\n    uint64_t expected, struct dppd_control_apply_result *result)\n{\n    /**\n     * management_handle 的 RULE_APPLY 分支从这里进入\n     * begin_observed → 开始记录本次请求的规则 ID、端口等诊断信息\n     * control_apply_impl → 检查并执行规则创建或更新，填写 result\n     * finish_observed → 汇总诊断信息，原样返回处理结果 rc\n     * observed 只表示是否启动了诊断记录，不表示规则安装成功\n     */\n    bool observed =\n        begin_observed(service, DPPD_RULE_OPERATION_APPLY, rule != NULL ? rule->id : 0, expected, 1, true, port_id);\n    int rc = control_apply_impl(service, port_id, rule, expected, result);\n\n    return finish_observed(service, observed, rc);\n}",
-      "sourceHref": "sources/lib__control__control.c.html#L1776"
+      "sourceHref": "sources/lib__control__control.c.html#L1782"
     },
     {
       "file": "lib/control/control.c",
       "fn": "control_apply_impl",
-      "line": 826,
-      "endLine": 847,
+      "line": 832,
+      "endLine": 853,
       "code": "    candidate = *rule;\n    candidate.install_port_id = install_port_id;\n    /**\n     * 按 ID 查询 service->rules 中保存的规则，找到后复制到 existing\n     * 查 ID 20\n     *   找到 → 内容相同：UNCHANGED，沿用原版本并立即返回\n     *        → 内容不同：检查 expected_generation，通过后 updating = true\n     *   未找到（-ENOENT）→ 检查新建要求和剩余容量，updating 保持 false\n     *   其他查询错误 → 直接返回错误\n     */\n    rc = dppd_rule_repository_get(&service->rules, rule->id, &existing);\n    if (rc == 0) {\n        /**\n         * 相等比较包含安装端口、匹配条件和动作，不比较 generation\n         * 同内容重复提交直接成功，先于旧版本检查，不重复安装 不增加版本\n         */\n        if (dppd_rule_equal(&existing, &candidate)) {\n            result->status = DPPD_RULE_UNCHANGED;\n            result->generation = existing.generation;\n            service->observation.unchanged = true;\n            return 0;\n        }",
-      "sourceHref": "sources/lib__control__control.c.html#L826"
+      "sourceHref": "sources/lib__control__control.c.html#L832"
     },
     {
       "file": "lib/control/control.c",
       "fn": "control_apply_impl",
-      "line": 814,
-      "endLine": 819,
+      "line": 820,
+      "endLine": 825,
       "code": "    rc = recovery_write_preflight(service);\n    if (rc != 0)\n        return rc;\n    rc = persistence_write_preflight(service);\n    if (rc != 0)\n        return rc;",
-      "sourceHref": "sources/lib__control__control.c.html#L814"
+      "sourceHref": "sources/lib__control__control.c.html#L820"
     },
     {
       "file": "lib/control/control.c",
       "fn": "control_apply_impl",
-      "line": 873,
-      "endLine": 899,
+      "line": 879,
+      "endLine": 905,
       "code": "    candidate.generation = dppd_rule_repository_generation(&service->rules) + 1U;\n    /** 汇总端口、已启用功能以及 CPU 与网卡支持的规则能力，供 planner 判断这条规则应在哪里执行 */\n    planner_context.topology = service->topology;\n    planner_context.ipv4_routing = service->routing != NULL;\n    planner_context.connection_tracking = service->conntrack != NULL;\n    planner_context.neighbor_discovery = service->nd6 != NULL;\n    planner_context.install_port_id = install_port_id;\n    /** 允许尝试向网卡下发规则，具体规则能否安装仍需后续驱动校验 */\n    planner_context.hardware_available = true;\n    planner_context.software_equivalent = dppd_software_backend_rule_supported(&candidate);\n    observe_rule(service, DPPD_RULE_STAGE_PLAN, &candidate, install_port_id, NULL);\n    /** candidate + planner_context → result->plan；本例 acl-set 指定只用软件，规划成功后才进入安装事务 */\n    rc = dppd_plan_rule(&planner_context, &candidate, &result->plan);\n    if (rc != 0)\n        return rc;\n\n    /** item 把规则和执行方案放在一起，供事务按计划安装：candidate + plan → item */\n    memset(&item, 0, sizeof(item));\n    item.rule = candidate;\n    item.plan = result->plan;\n    /** 取得软件规则安装和网卡规则下发的回调表；按 item.plan.backend 选择，本例只调用软件规则安装函数 */\n    memset(&backends, 0, sizeof(backends));\n    backends.software = dppd_software_transaction_backend(&service->software);\n    backends.rte_flow = dppd_rte_flow_transaction_backend(&service->rte_flow);\n    /** 本次取得当前事务编号，再递增备用；事务编号与规则版本分别计数 */\n    result->transaction_id = service->next_transaction_id++;\n    service->observation.context.transaction_id = result->transaction_id;",
-      "sourceHref": "sources/lib__control__control.c.html#L873"
+      "sourceHref": "sources/lib__control__control.c.html#L879"
     },
     {
       "file": "lib/dataplane/software_backend.c",
@@ -591,10 +591,10 @@
     {
       "file": "lib/control/control.c",
       "fn": "control_apply_impl",
-      "line": 908,
-      "endLine": 908,
+      "line": 914,
+      "endLine": 914,
       "code": "    rc = dppd_transaction_run(&transaction, &backends);",
-      "sourceHref": "sources/lib__control__control.c.html#L908"
+      "sourceHref": "sources/lib__control__control.c.html#L914"
     },
     {
       "file": "lib/control/transaction.c",
@@ -751,10 +751,10 @@
     {
       "file": "lib/control/control.c",
       "fn": "control_apply_impl",
-      "line": 969,
-      "endLine": 985,
+      "line": 975,
+      "endLine": 991,
       "code": "    rc = dppd_rule_repository_apply(&service->rules, &candidate, updating ? existing.generation : expected_generation,\n        &repository_result);\n    if (rc != 0) {\n        /** 实际规则已生效而内存记录更新失败，停止普通写入并进入恢复隔离 */\n        dppd_rule_observation_fault(&service->observation, rc);\n        return isolate_control(service, rc);\n    }\n    service->observation.applied = true;\n    result->status = repository_result.status;\n    result->generation = repository_result.generation;\n    rc = dppd_transaction_finalize(&transaction, &backends);\n    if (rc != 0) {\n        dppd_rule_observation_fault(&service->observation, rc);\n        return isolate_control(service, rc);\n    }\n    return persist_current_repository(service);\n}",
-      "sourceHref": "sources/lib__control__control.c.html#L969"
+      "sourceHref": "sources/lib__control__control.c.html#L975"
     },
     {
       "file": "lib/control/transaction.c",
@@ -799,26 +799,26 @@
     {
       "file": "lib/management/server.c",
       "fn": "dppd_management_poll",
-      "line": 926,
-      "endLine": 931,
+      "line": 924,
+      "endLine": 929,
       "code": "        if (send(client, &response, sizeof(response), MSG_NOSIGNAL) < 0 && errno != EPIPE && errno != ECONNRESET) {\n            const int error = -errno;\n            close(client);\n            return handled_rc != 0 ? handled_rc : error;\n        }\n        close(client);",
-      "sourceHref": "sources/lib__management__server.c.html#L926"
+      "sourceHref": "sources/lib__management__server.c.html#L924"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "exchange",
-      "line": 530,
-      "endLine": 544,
+      "line": 533,
+      "endLine": 547,
       "code": "    bytes = recv(fd, response, sizeof(*response), 0);\n    if (bytes != (ssize_t)sizeof(*response)) {\n        error = bytes < 0 ? -errno : -EMSGSIZE;\n        close(fd);\n        return error;\n    }\n    close(fd);\n    /*\n     * transport 成功并不代表响应属于本请求。四项头字段全部匹配后，调用方才能\n     * 按 operation 解释 union；否则返回 -EPROTO，绝不展示可能错位的 payload\n     */\n    if (response->version != DPPD_MANAGEMENT_VERSION || response->size != sizeof(*response) ||\n        response->operation != request->operation || response->request_id != request->request_id)\n        return -EPROTO;\n    return 0;",
-      "sourceHref": "sources/app__dppctl__main.c.html#L530"
+      "sourceHref": "sources/app__dppctl__main.c.html#L533"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "main",
-      "line": 2103,
-      "endLine": 2109,
+      "line": 2116,
+      "endLine": 2122,
       "code": "    if (response.status != 0) {\n        int status = response.status;\n\n        if ((response.operation == DPPD_MANAGEMENT_REQUEST_SUBMIT ||\n                response.operation == DPPD_MANAGEMENT_REQUEST_GET) &&\n            response.payload.durable_result.key.client != 0)\n            (void)print_response(&response);",
-      "sourceHref": "sources/app__dppctl__main.c.html#L2103"
+      "sourceHref": "sources/app__dppctl__main.c.html#L2116"
     },
     {
       "file": "lib/dataplane/software_backend.c",
@@ -831,10 +831,10 @@
     {
       "file": "lib/dataplane/worker.c",
       "fn": "process_batch",
-      "line": 359,
-      "endLine": 359,
+      "line": 402,
+      "endLine": 402,
       "code": "            routed_decide(runtime, ingress->port_id, parsed, &packet, &decision, &rule_counts);",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L359"
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L402"
     },
     {
       "file": "lib/dataplane/software_backend.c",
@@ -895,10 +895,10 @@
     {
       "file": "lib/dataplane/worker.c",
       "fn": "dppd_worker_main",
-      "line": 629,
-      "endLine": 630,
+      "line": 712,
+      "endLine": 713,
       "code": "        dppd_software_backend_worker_quiescent(runtime->software_backend, worker->queue_id);\n        dppd_ipv4_router_reader_quiescent(runtime->ipv4_router, worker->queue_id);",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L629"
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L712"
     },
     {
       "file": "lib/dataplane/software_backend.c",
@@ -943,10 +943,10 @@
     {
       "file": "lib/control/control.c",
       "fn": "control_apply_impl",
-      "line": 969,
-      "endLine": 985,
+      "line": 975,
+      "endLine": 991,
       "code": "    rc = dppd_rule_repository_apply(&service->rules, &candidate, updating ? existing.generation : expected_generation,\n        &repository_result);\n    if (rc != 0) {\n        /** 实际规则已生效而内存记录更新失败，停止普通写入并进入恢复隔离 */\n        dppd_rule_observation_fault(&service->observation, rc);\n        return isolate_control(service, rc);\n    }\n    service->observation.applied = true;\n    result->status = repository_result.status;\n    result->generation = repository_result.generation;\n    rc = dppd_transaction_finalize(&transaction, &backends);\n    if (rc != 0) {\n        dppd_rule_observation_fault(&service->observation, rc);\n        return isolate_control(service, rc);\n    }\n    return persist_current_repository(service);\n}",
-      "sourceHref": "sources/lib__control__control.c.html#L969"
+      "sourceHref": "sources/lib__control__control.c.html#L975"
     },
     {
       "file": "lib/control/rule_repository.c",
@@ -999,10 +999,10 @@
     {
       "file": "lib/control/control.c",
       "fn": "control_apply_impl",
-      "line": 873,
-      "endLine": 873,
+      "line": 879,
+      "endLine": 879,
       "code": "    candidate.generation = dppd_rule_repository_generation(&service->rules) + 1U;",
-      "sourceHref": "sources/lib__control__control.c.html#L873"
+      "sourceHref": "sources/lib__control__control.c.html#L879"
     },
     {
       "file": "lib/control/rule_repository.c",
@@ -1015,10 +1015,10 @@
     {
       "file": "lib/control/control.c",
       "fn": "control_apply_impl",
-      "line": 969,
-      "endLine": 970,
+      "line": 975,
+      "endLine": 976,
       "code": "    rc = dppd_rule_repository_apply(&service->rules, &candidate, updating ? existing.generation : expected_generation,\n        &repository_result);",
-      "sourceHref": "sources/lib__control__control.c.html#L969"
+      "sourceHref": "sources/lib__control__control.c.html#L975"
     },
     {
       "file": "lib/control/slot_index.c",
@@ -1063,10 +1063,10 @@
     {
       "file": "lib/control/control.c",
       "fn": "control_remove_impl",
-      "line": 1610,
-      "endLine": 1622,
+      "line": 1616,
+      "endLine": 1628,
       "code": "    rc = remove_actual_rule(service, rule_id, existing.generation);\n    if (rc != 0)\n        return rc;\n    observe_stage(service, DPPD_RULE_STAGE_PUBLISH);\n    rc = dppd_rule_repository_remove(&service->rules, rule_id, existing.generation, removed, generation);\n    /** 实际规则已删除，记录却未能删除，两边状态不一致，必须进入恢复隔离 */\n    if (rc != 0 || !*removed) {\n        dppd_rule_observation_fault(&service->observation, rc != 0 ? rc : -EUCLEAN);\n        return isolate_control(service, rc != 0 ? rc : -EUCLEAN);\n    }\n    service->observation.applied = true;\n    return persist_current_repository(service);\n}",
-      "sourceHref": "sources/lib__control__control.c.html#L1610"
+      "sourceHref": "sources/lib__control__control.c.html#L1616"
     },
     {
       "file": "lib/dataplane/software_backend.c",
@@ -1175,18 +1175,18 @@
     {
       "file": "app/dppd/main.c",
       "fn": "main",
-      "line": 514,
-      "endLine": 514,
+      "line": 518,
+      "endLine": 518,
       "code": "    dppd_runtime_set_software_backend(&runtime, &control.software);",
-      "sourceHref": "sources/app__dppd__main.c.html#L514"
+      "sourceHref": "sources/app__dppd__main.c.html#L518"
     },
     {
       "file": "app/dppd/main.c",
       "fn": "main",
-      "line": 570,
-      "endLine": 573,
+      "line": 574,
+      "endLine": 577,
       "code": "    if (dppd_management_start(&management, &control, &runtime.devices, &runtime, config.control_socket) != 0) {\n        fprintf(stderr, \"[dppd] management socket initialization failed: %s\\n\", config.control_socket);\n        goto cleanup_control;\n    }",
-      "sourceHref": "sources/app__dppd__main.c.html#L570"
+      "sourceHref": "sources/app__dppd__main.c.html#L574"
     },
     {
       "file": "lib/runtime/runtime.c",
@@ -1199,42 +1199,42 @@
     {
       "file": "app/dppd/main.c",
       "fn": "main",
-      "line": 634,
-      "endLine": 635,
+      "line": 638,
+      "endLine": 639,
       "code": "    if (dppd_runtime_start(&runtime) != 0)\n        goto cleanup_telemetry;",
-      "sourceHref": "sources/app__dppd__main.c.html#L634"
+      "sourceHref": "sources/app__dppd__main.c.html#L638"
     },
     {
       "file": "lib/dataplane/worker.c",
       "fn": "dppd_worker_main",
-      "line": 580,
-      "endLine": 585,
+      "line": 658,
+      "endLine": 663,
       "code": "    struct dppd_worker *worker = arg;\n    struct dppd_runtime *runtime;\n\n    if (worker == NULL || worker->runtime == NULL)\n        return -1;\n    runtime = worker->runtime;",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L580"
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L658"
     },
     {
       "file": "lib/dataplane/worker.c",
       "fn": "process_ingress",
-      "line": 537,
-      "endLine": 538,
+      "line": 594,
+      "endLine": 595,
       "code": "    uint16_t count = rte_eth_rx_burst(ingress->port_id, worker->queue_id, packets, worker->runtime->config.burst_size);\n    process_batch(worker, ingress, packets, count, false, 0);",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L537"
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L594"
     },
     {
       "file": "app/dppd/main.c",
       "fn": "main",
-      "line": 756,
-      "endLine": 760,
+      "line": 759,
+      "endLine": 763,
       "code": "    dppd_management_stop(&management);\n    dppd_runtime_request_stop(&runtime);\n    if (dppd_runtime_wait(&runtime) != 0)\n        loop_error = -EIO;\n    dppd_runtime_stats_dump(&runtime);",
-      "sourceHref": "sources/app__dppd__main.c.html#L756"
+      "sourceHref": "sources/app__dppd__main.c.html#L759"
     },
     {
       "file": "lib/runtime/runtime.c",
       "fn": "dppd_runtime_request_stop",
-      "line": 374,
-      "endLine": 378,
+      "line": 378,
+      "endLine": 382,
       "code": "void dppd_runtime_request_stop(struct dppd_runtime *runtime)\n{\n    if (runtime != NULL)\n        atomic_store_explicit(&runtime->stop_requested, true, memory_order_release);\n}",
-      "sourceHref": "sources/lib__runtime__runtime.c.html#L374"
+      "sourceHref": "sources/lib__runtime__runtime.c.html#L378"
     },
     {
       "file": "lib/dataplane/worker.c",
@@ -1247,53 +1247,57 @@
     {
       "file": "lib/dataplane/worker.c",
       "fn": "dppd_worker_main",
-      "line": 639,
-      "endLine": 643,
+      "line": 722,
+      "endLine": 726,
       "code": "    dppd_ipv4_router_reader_unregister(runtime->ipv4_router, worker->queue_id);\n    dppd_software_backend_worker_unregister(runtime->software_backend, worker->queue_id);\n    /** 注销读者后发布 STOPPED，下面才返回；主线程仍须 wait 确认工作函数已经返回 */\n    atomic_store_explicit(&worker->state, DPPD_WORKER_STOPPED, memory_order_release);\n    return 0;",
-      "sourceHref": "sources/lib__dataplane__worker.c.html#L639"
+      "sourceHref": "sources/lib__dataplane__worker.c.html#L722"
     },
     {
       "file": "lib/runtime/runtime.c",
       "fn": "dppd_runtime_wait",
-      "line": 407,
-      "endLine": 408,
+      "line": 411,
+      "endLine": 412,
       "code": "        rc = rte_eal_wait_lcore(worker->lcore_id);\n        worker->launched = false;",
-      "sourceHref": "sources/lib__runtime__runtime.c.html#L407"
+      "sourceHref": "sources/lib__runtime__runtime.c.html#L411"
     },
     {
-      "file": "app/dppd/main.c",
-      "fn": "main",
-      "line": 354,
-      "endLine": 796,
-      "code": "int main(int argc, char **argv)\n{\n    /** 在 EAL 创建线程和访问设备前，先执行受控运行范围检查 */\n    int scope_error = dppd_scope_open(&managed_scope, DPPD_SCOPE_BUSINESS);\n    if (scope_error != 0) {\n        fprintf(stderr, \"[dppd] managed scope refused: %d\\n\", scope_error);\n        return EXIT_FAILURE;\n    }\n    struct dppd_config config;\n    struct dppd_control_service control;\n    struct dppd_management_server management;\n    struct dppd_runtime runtime;\n    struct dppd_recovery_guard recovery_guard = {.fd = -1};\n    struct dppd_monitor_client monitor_client = {.fd = -1};\n    struct recovery_context recovery_context = {.guard = &recovery_guard,\n        .devices = &runtime.devices,\n        .monitor = &monitor_client};\n    uint64_t started_at;\n    uint64_t next_stats;\n    uint64_t timer_hz;\n    int parse_result;\n    int eal_consumed;\n    int loop_error = 0;\n    int rc = EXIT_FAILURE;\n    bool recovery_isolation = false;\n\n    /**\n     * 启动分三阶段：主机先准备资源 → EAL 建立 DPDK 环境 → 本项目配置收发资源\n     *\n     * 1）运行 dppd 之前，由管理员或部署脚本准备 Linux 主机\n     *    大页模式：预留系统大页，按环境准备 hugetlbfs 挂载和访问权限\n     *      → 预留数量通常通过 nr_hugepages 或内核启动参数设置，本项目没有自动配置脚本\n     *    VFIO 模式：加载 vfio-pci，并把指定 PCI 设备绑定给它\n     *      → scripts/bind_nic.sh 中执行 modprobe 和 dpdk-devbind.py --bind=vfio-pci\n     *    这些步骤不由本次 rte_eal_init 调用自动完成\n     *    scripts/run_platform.sh 只启动程序，不预留大页，也不调用网卡绑定脚本\n     *\n     * 2）下面的 rte_eal_init 在 DPDK 库内部完成基础初始化\n     *    解析 DPDK 参数，准备线程并设置 CPU 亲和性，建立内存映射\n     *      → 绑核限制线程可在哪些逻辑 CPU 上运行，不代表独占 CPU，也不代表已开始业务收包\n     *      → 大页模式使用已预留的大页；--no-huge 使用非大页模式\n     *    根据设备参数由对应 PMD（用户态轮询驱动）探测设备，建立 ethdev 网口对象\n     *    VFIO 提供内核侧设备访问，PMD 负责具体网卡操作，两者不是同一个驱动\n     *    例外：mlx5 等分叉驱动保留相应内核驱动，不能照搬 VFIO 解绑步骤；虚拟设备不一定需要 PCI 绑定\n     *\n     * 3）EAL 返回后，本项目再通过 runtime_init → dppd_devices_init（lib/device/device.c）\n     *    创建 mbuf 池 → configure 网口 → setup RX/TX 队列 → start 网口\n     *    随后 runtime_start 才启动 worker 执行业务收包循环\n     *\n     * 参数分工：dppd [EAL 参数：-l、-a、--vdev 等] -- [本项目参数：--ports、--queues 等]\n     * 成功返回已消费的参数数量，后面移动 argc/argv，再交给应用配置解析器；失败返回负值\n     */\n    eal_consumed = rte_eal_init(argc, argv);\n    if (eal_consumed < 0) {\n        fprintf(stderr, \"[dppd] EAL initialization failed\\n\");\n        return EXIT_FAILURE;\n    }\n\n    /**\n     * 参数分工示例：dppd -l 0-2 --main-lcore 0 -- --ports 0,1 --queues 2 --burst 32\n     *   EAL 处理：启用 lcore 0、1、2，指定主 lcore 为 0\n     *   本例对应逻辑 CPU 0、1、2：主线程使用 0，两个 worker 后续分别使用 1、2\n     *   逻辑 CPU 是操作系统可调度的处理单元，不保证这三个编号对应三个独立物理核心\n     *   本项目处理：选择网口 0、1，每网口两组 RX/TX 队列，单次最多收 32 个包\n     * 先跳过 EAL 已处理的参数，再填写 config；此时只确定要求，尚未创建这些业务资源\n     */\n    argc -= eal_consumed;\n    argv += eal_consumed;\n    parse_result = dppd_config_parse(argc, argv, &config);\n    if (parse_result == DPPD_CONFIG_HELP) {\n        dppd_config_print_usage(argv[0]);\n        rc = EXIT_SUCCESS;\n        goto cleanup_eal;\n    }\n    if (parse_result != DPPD_CONFIG_OK) {\n        fprintf(stderr, \"[dppd] invalid application arguments\\n\");\n        dppd_config_print_usage(argv[0]);\n        goto cleanup_eal;\n    }\n\n    if (config.flow_state_path[0] != '\\0') {\n        char error[256];\n        if (dppd_config_validate(&config, error, sizeof(error)) != 0) {\n            fprintf(stderr, \"[dppd] managed configuration refused: %s\\n\", error);\n            goto cleanup_eal;\n        }\n        rc = dppd_managed_run(&config, &managed_scope);\n        goto cleanup_eal;\n    }\n    const char *other_storage[] = {config.state_path, config.recovery_path, config.recovery_monitor,\n        config.control_socket};\n    int routing_paths_error =\n        dppd_routing_check_paths(config.routing_path, other_storage, sizeof(other_storage) / sizeof(other_storage[0]));\n    if (routing_paths_error != 0) {\n        fprintf(stderr, \"[dppd] IPv4 storage paths refused: %d\\n\", routing_paths_error);\n        goto cleanup_eal;\n    }\n    dppd_config_dump(&config);\n    /**\n     * EAL 已完成参数和设备探测，但本项目尚未配置队列、启动 worker 或重放规则\n     * 旧进程的待核对标记必须在这些步骤之前拦住启动，空 backend 不能证明设备已干净\n     */\n    if (config.recovery_path[0] != '\\0') {\n        int guard_rc = dppd_recovery_guard_open(&recovery_guard, config.recovery_path, config.state_path);\n        if (guard_rc != 0) {\n            fprintf(stderr, \"[dppd] recovery guard open failed: %d\\n\", guard_rc);\n            goto cleanup_eal;\n        }\n        if (recovery_guard.record.count != 0) {\n            fprintf(stderr,\n                \"[dppd] prior hardware activity requires external reconciliation: \"\n                \"revision=%\" PRIu64 \" ports=%u; inspect with dppd-recovery show PATH\\n\",\n                recovery_guard.record.revision, recovery_guard.record.count);\n            goto cleanup_eal;\n        }\n        if (dppd_recovery_record_requires_monitor(&recovery_guard.record) && config.recovery_monitor[0] == '\\0') {\n            fprintf(stderr, \"[dppd] this recovery record requires --recovery-monitor\\n\");\n            goto cleanup_eal;\n        }\n        if (config.recovery_monitor[0] != '\\0') {\n            int monitor_rc = bind_monitor(&config, &recovery_guard, &monitor_client);\n            if (monitor_rc != 0) {\n                fprintf(stderr, \"[dppd] recovery monitor handshake failed: %d\\n\", monitor_rc);\n                goto cleanup_eal;\n            }\n            printf(\"[dppd] recovery monitor bound; fresh replies required for hardware installation\\n\");\n        }\n    }\n    /**\n     * 初始化顺序：runtime 准备设备和拓扑 → control 创建规则管理对象 → management 建立请求入口\n     * control 使用 runtime 的设备拓扑判断规则安装位置，management 保存这些对象的引用\n     * 退出时先停止 worker，再按依赖释放 control 和 runtime\n     */\n    if (dppd_runtime_init(&runtime, &config) != 0)\n        goto cleanup_eal;\n    /**\n     * control.software 管理软件规则表、快照和计数器，worker 查表后执行规则动作\n     * control.rte_flow 通过 PMD 向网卡下发规则，记录驱动句柄和安装状态\n     * 例如“UDP 目的端口 9000 丢弃”：软件路径由 worker 判断并释放，硬件路径由网卡匹配后丢弃\n     * 创建这些对象只是准备规则管理能力，具体规则安装时才选择执行位置\n     */\n    if (dppd_control_init(&control, &runtime.devices.topology, config.rule_capacity, NULL) != 0) {\n        fprintf(stderr, \"[dppd] control service initialization failed\\n\");\n        goto cleanup_runtime;\n    }\n    /**\n     * 设备移除或复位 → runtime 记录事件 → control 检查状态，再决定是否继续调用 PMD\n     * 后面的规则重放也会操作网卡，因此先登记事件并绑定检查函数\n     */\n    int device_binding = dppd_runtime_device_bind(&runtime, &control);\n    if (device_binding != 0) {\n        fprintf(stderr, \"[dppd] device event tracking refused: %d\\n\", device_binding);\n        goto cleanup_control;\n    }\n    /**\n     * 将 control.software 的地址保存到 runtime，worker 收包时沿此指针查软件规则表\n     * worker->runtime → runtime.software_backend → control.software\n     * 管理请求更新 control.software 中的规则快照，worker 读取已发布的快照\n     * 启动 worker 前完成绑定；退出时先等待 worker 返回，再释放规则表和计数器\n     */\n    dppd_runtime_set_software_backend(&runtime, &control.software);\n    /**\n     * control 规划规则时要考虑 ND 和连接跟踪，避免网卡直接转发绕过这些 CPU 处理\n     * runtime.nd6 ─┐\n     * control.nd6 ─┴→ 同一张 ND 表，由 runtime 创建和销毁\n     * 会话表的共享方式相同，control 只借用这些表\n     */\n    control.conntrack = runtime.conntrack;\n    control.nd6 = runtime.nd6;\n    int routing_error = setup_ipv4_routing(&runtime, &control);\n    if (routing_error != 0) {\n        fprintf(stderr, \"[dppd] IPv4 routing restore refused: %d\\n\", routing_error);\n        goto cleanup_control;\n    }\n    /** 启动重放也会安装硬件规则，所以必须在读取并重放快照之前绑定保护 */\n    if (recovery_guard.fd >= 0) {\n        recovery_context.native_owner = config.tap_owner_cookie;\n        control.rte_flow.before_create = prepare_recovery;\n        control.rte_flow.before_create_context = &recovery_context;\n        control.rte_flow.after_create = finish_recovery_create;\n        control.rte_flow.after_remove = finish_recovery_remove;\n        control.rte_flow.before_shared_create = prepare_shared_recovery;\n        control.rte_flow.after_shared_create = finish_shared_recovery_create;\n        control.rte_flow.after_shared_remove = finish_recovery_remove;\n    }\n    /** 在 worker 收包前恢复规则，避免先按空规则表处理业务 */\n    if (config.state_path[0] != '\\0') {\n        int restore_rc = dppd_control_persistence_restore(&control, config.state_path);\n\n        /**\n         * 普通恢复错误\n         *   → 清理并退出\n         * -EUCLEAN，且恢复状态为 RECONCILIATION_REQUIRED\n         *   → 标记 recovery_isolation\n         *   → 保留残留对象，供后续清理重试\n         */\n        if (restore_rc != 0) {\n            if (restore_rc != -EUCLEAN || control.recovery_state != DPPD_CONTROL_RECOVERY_RECONCILIATION_REQUIRED) {\n                fprintf(stderr, \"[dppd] rule snapshot restore failed: path=%s error=%s (%d)\\n\", config.state_path,\n                    restore_rc < 0 && restore_rc >= -4095 ? strerror(-restore_rc) : \"unknown\", restore_rc);\n                goto cleanup_control;\n            }\n            recovery_isolation = true;\n            fprintf(stderr,\n                \"[dppd] snapshot rollback incomplete; entering recovery isolation \"\n                \"for path=%s\\n\",\n                config.state_path);\n        }\n        if (!recovery_isolation)\n            printf(\"[dppd] rule snapshot ready: path=%s generation=%\" PRIu64 \" rules=%u\\n\", config.state_path,\n                dppd_rule_repository_generation(&control.rules), dppd_rule_repository_count(&control.rules));\n    }\n    /**\n     * 管理请求由后面的主线程循环处理，不另建管理线程\n     * 隔离启动也保留此入口，供查询和清理重试\n     */\n    if (dppd_management_start(&management, &control, &runtime.devices, &runtime, config.control_socket) != 0) {\n        fprintf(stderr, \"[dppd] management socket initialization failed: %s\\n\", config.control_socket);\n        goto cleanup_control;\n    }\n    signal(SIGINT, handle_signal);\n    signal(SIGTERM, handle_signal);\n    /** 规则查询读取已发布副本，避免与主线程的规则修改并发访问 */\n    if (dppd_telemetry_register(&runtime, &control) != 0) {\n        fprintf(stderr, \"[dppd] telemetry command registration failed\\n\");\n        goto cleanup_management;\n    }\n    /**\n     * 设备检查出错 → 清理退出\n     * 检查完成，再看隔离标志与 control 的恢复状态\n     *   需要隔离 → 受限管理循环\n     *   状态正常 → 核对外部监控 → runtime_start 提交 worker\n     */\n    if (dppd_runtime_device_poll(&runtime) != 0)\n        goto cleanup_telemetry;\n    recovery_isolation |= control.recovery_state != DPPD_CONTROL_RECOVERY_READY;\n    if (recovery_isolation) {\n        /**\n         * 隔离期间只处理查询和受限恢复请求，不启动 worker\n         * 清理完成后退出重启，重新执行完整规则恢复\n         */\n        while (!stop_signal) {\n            loop_error = dppd_runtime_device_poll(&runtime);\n            if (loop_error != 0)\n                break;\n            loop_error = dppd_monitor_client_check(&monitor_client);\n            if (loop_error != 0) {\n                fprintf(stderr, \"[dppd] recovery monitor unavailable during isolation: %d\\n\", loop_error);\n                break;\n            }\n            /** 隔离仅停止软件转发，设备仍需监控，移除时应退出并清理而不是继续等待 */\n            loop_error = dppd_devices_io_quiesced(&runtime.devices) ? 0 : dppd_devices_poll_links(&runtime.devices);\n            if (loop_error != 0) {\n                fprintf(stderr, \"[dppd] device monitoring failed during recovery isolation\\n\");\n                break;\n            }\n            if (runtime.conntrack != NULL)\n                dppd_conntrack_gc(runtime.conntrack, dppd_monotonic_ms(), 128);\n            loop_error = dppd_management_poll(&management);\n            if (loop_error != 0) {\n                fprintf(stderr, \"[dppd] recovery management processing failed: %d\\n\", loop_error);\n                break;\n            }\n            if (dppd_telemetry_publish_rules(&control) != 0)\n                fprintf(stderr, \"[dppd] rule telemetry snapshot unavailable\\n\");\n            if (control.recovery_state == DPPD_CONTROL_RECOVERY_RESTART_REQUIRED) {\n                fprintf(stderr, \"[dppd] residual flows cleared; exiting for clean snapshot replay\\n\");\n                loop_error = -EUCLEAN;\n                break;\n            }\n            sleep_control_loop();\n        }\n        goto cleanup_telemetry;\n    }\n\n    loop_error = dppd_monitor_client_check(&monitor_client);\n    if (loop_error != 0) {\n        fprintf(stderr, \"[dppd] recovery monitor unavailable before worker startup: %d\\n\", loop_error);\n        goto cleanup_telemetry;\n    }\n    if (dppd_runtime_start(&runtime) != 0)\n        goto cleanup_telemetry;\n\n    /** 使用 DPDK 单调计时器计算运行时长和统计周期，避免系统时间调整影响判断 */\n    timer_hz = rte_get_timer_hz();\n    started_at = rte_get_timer_cycles();\n    next_stats = started_at + (timer_hz * config.stats_period_ms) / 1000U;\n    /**\n     * worker 启动后，主线程进入管理循环，与各 lcore 上的报文循环并行执行\n     *\n     * 主线程：检查设备和 worker → 输出统计、清理过期会话 → 处理 dppctl 请求\n     *           → 再查设备事件、轮询规则老化、发布查询快照 → 处理恢复状态 → 休眠\n     * worker：按 queue_id 收包 → process_batch → 报告安全点和心跳 → 下一轮\n     *\n     * 正常运行到达 duration 或收到信号时结束循环；无法继续运行的检查错误也会跳出\n     * 规则清理失败则先停止并等待 worker，保留管理入口供恢复查询和清理重试\n     * 跳出循环后，统一关闭管理入口、停止并等待 worker，再回收共享资源\n     */\n    while (!stop_signal) {\n        const uint64_t now = rte_get_timer_cycles();\n\n        /** 事件优先于链路、AGE 和管理处理，先等待 worker 退出，再保留受限诊断入口 */\n        loop_error = dppd_runtime_device_poll(&runtime);\n        if (loop_error != 0)\n            break;\n        if (control.recovery_state != DPPD_CONTROL_RECOVERY_READY)\n            recovery_isolation = true;\n        else if (runtime.workers_started && runtime.device_recovery.status.state == DPPD_DEVICE_RECOVERY_RUNNING)\n            recovery_isolation = false;\n\n        loop_error = dppd_scope_check(&managed_scope);\n        if (loop_error != 0) {\n            fprintf(stderr, \"[dppd] managed scope lost; stopping workers: %d\\n\", loop_error);\n            break;\n        }\n        loop_error = dppd_monitor_client_check(&monitor_client);\n        if (loop_error != 0) {\n            fprintf(stderr, \"[dppd] recovery monitor unavailable; stopping workers: %d\\n\", loop_error);\n            break;\n        }\n\n        /**\n         * 进入恢复隔离后，不再按普通运行时长退出，也不继续周期性输出转发统计\n         * 这样用户仍有机会查看残留对象并发起清理，避免定时退出丢失本进程的 handle\n         */\n        if (!recovery_isolation && config.duration_s != 0 && now - started_at >= timer_hz * config.duration_s)\n            break;\n        loop_error = dppd_devices_io_quiesced(&runtime.devices) ? 0 : dppd_devices_poll_links(&runtime.devices);\n        if (loop_error != 0) {\n            fprintf(stderr, \"[dppd] device monitoring failed; stopping workers\\n\");\n            break;\n        }\n        /**\n         * 线程可能在完成启动请求后才遇到规则读者注册失败\n         * 检测到异常结束就停止其他线程并退出，避免管理进程存活却缺少转发队列\n         */\n        loop_error = dppd_runtime_check_workers(&runtime);\n        if (loop_error != 0) {\n            fprintf(stderr, \"[dppd] worker monitoring failed; stopping workers\\n\");\n            break;\n        }\n        if (!recovery_isolation && now >= next_stats) {\n            dppd_runtime_stats_dump(&runtime);\n            next_stats = now + (timer_hz * config.stats_period_ms) / 1000U;\n        }\n        /** 分批清理过期会话，限制本轮工作量，避免长时间占用主线程 */\n        if (runtime.conntrack != NULL)\n            dppd_conntrack_gc(runtime.conntrack, dppd_monotonic_ms(), 128);\n        /**\n         * 普通管理入口在主线程串行处理请求，每轮连接数有预算，处理后继续设备检查\n         * 规则操作的业务错误通过响应交给 dppctl，不等同于本次 poll 的服务处理错误\n         */\n        loop_error = dppd_management_poll(&management);\n        if (loop_error != 0) {\n            fprintf(stderr, \"[dppd] management request processing failed: %d\\n\", loop_error);\n            break;\n        }\n        loop_error = dppd_runtime_device_poll(&runtime);\n        if (loop_error != 0)\n            break;\n        /** AGE 查询失败只保留错误并重试，不把缺少驱动数据当作已经过期 */\n        (void)dppd_control_age_poll(&control, dppd_monotonic_ms() * UINT64_C(1000000), DPPD_AGE_POLL_BUDGET);\n        /** 整轮请求处理完再发布规则查询快照，独立查询线程读取这份完整结果 */\n        if (dppd_telemetry_publish_rules(&control) != 0)\n            fprintf(stderr, \"[dppd] rule telemetry snapshot unavailable\\n\");\n        if (control.recovery_state != DPPD_CONTROL_RECOVERY_READY) {\n            if (!recovery_isolation) {\n                /**\n                 * 启动之后发生的补偿失败，也要执行与启动恢复失败相同的隔离约束\n                 * 先发送停止请求，再等待已经启动的工作线程结束，之后才处理清理重试\n                 * 停止软件转发不代表硬件残留规则停止工作，硬件对象仍要单独清理\n                 */\n                dppd_runtime_request_stop(&runtime);\n                if (dppd_runtime_wait(&runtime) != 0) {\n                    loop_error = -EIO;\n                    break;\n                }\n                recovery_isolation = true;\n                fprintf(stderr, \"[dppd] rule recovery required; workers stopped\\n\");\n            }\n            if (control.recovery_state == DPPD_CONTROL_RECOVERY_RESTART_REQUIRED) {\n                /**\n                 * 残留对象已清理，不在原进程中直接恢复正常服务\n                 * 用失败码退出，让操作者或服务管理器重启并从旧快照重新建立完整状态\n                 */\n                loop_error = -EUCLEAN;\n                break;\n            }\n        }\n        sleep_control_loop();\n    }\n\n    /**\n     * 正常停止以工作函数返回为界，之后才释放它使用的规则表和设备\n     *\n     * Ctrl+C → handle_signal 设置 stop_signal → 主线程跳出管理循环\n     *   → 关闭管理入口 → request_stop 设置 runtime.stop_requested\n     *   → worker 检查到停止请求 → 退出收包循环、注销读者、返回\n     *   → wait 确认所有工作函数返回 → 进入下面的资源清理\n     *\n     * stop_signal 供主线程检查，stop_requested 供 worker 检查；发出请求时任务可能还未结束\n     */\n    dppd_management_stop(&management);\n    dppd_runtime_request_stop(&runtime);\n    if (dppd_runtime_wait(&runtime) != 0)\n        loop_error = -EIO;\n    dppd_runtime_stats_dump(&runtime);\n    /** 隔离期间即使由用户发信号结束，也不能把这次故障退出报告为正常运行成功 */\n    if (loop_error == 0 && !recovery_isolation)\n        rc = EXIT_SUCCESS;\n\n    /**\n     * 按资源依赖释放：查询与管理入口 → control 的规则管理对象和路由 → runtime 的协议与设备 → EAL\n     * 网口关闭后才能释放 mbuf 池，避免驱动仍持有接收或发送缓冲\n     * cleanup_* 是跳转标签，执行后会继续向下清理；启动失败只跳到已完成初始化的那一层\n     */\ncleanup_telemetry:\n    dppd_telemetry_unregister_runtime();\ncleanup_management:\n    /** stop 可重复调用，启动失败和正常退出都先停止接收新管理请求 */\n    dppd_management_stop(&management);\ncleanup_control:\n    /** 退出窗口也可能收到复位事件，未知句柄不能落入普通 fini 的逐项删除 */\n    (void)dppd_runtime_device_poll(&runtime);\n    if (dppd_control_fini(&control) != 0 && rc == EXIT_SUCCESS)//清理路由、软件表与网卡规则、控制面记录\n        rc = EXIT_FAILURE;\n    /** backend 真正释放才证明已删除所有本进程 handle，失败时保留磁盘标记等待下次核对 */\n    if (recovery_guard.fd >= 0 && control.rte_flow.objects == NULL && dppd_recovery_guard_clean(&recovery_guard) != 0) {\n        fprintf(stderr, \"[dppd] recovery guard could not record completed cleanup\\n\");\n        rc = EXIT_FAILURE;\n    }\ncleanup_runtime:\n    /** 关闭抓包服务，释放邻居等待报文、连接会话及设备资源 */\n    if (dppd_runtime_destroy(&runtime) != 0 || dppd_devices_io_quiesced(&runtime.devices))\n        rc = EXIT_FAILURE;\ncleanup_eal:\n    dppd_monitor_client_close(&monitor_client);\n    /** 启动被旧标记阻断时同样只解锁，绝不能自动清除上一进程的线索 */\n    dppd_recovery_guard_close(&recovery_guard);\n    if (rte_eal_cleanup() != 0 && rc == EXIT_SUCCESS)\n        rc = EXIT_FAILURE;\n    return rc;\n}",
-      "sourceHref": "sources/app__dppd__main.c.html#L354"
+      "file": "lib/runtime/device_recovery.c",
+      "fn": "failed",
+      "line": 115,
+      "endLine": 139,
+      "code": "static int failed(struct dppd_runtime *runtime, int error)\n{\n    struct dppd_device_recovery *recovery = &runtime->device_recovery;\n    dppd_runtime_request_stop(runtime);\n    int stopped = dppd_runtime_wait(runtime);\n    struct dppd_device_event_snapshot event;\n    observe(runtime, &event);\n    /**\n     * 事件稳定 → 标记需要恢复，保留计划和剩余对象\n     * 设备事件异常 → 隔离网卡规则操作，保留句柄记录\n     */\n    if (event.sequence != recovery->status.approved_sequence || event.callbacks_in_flight != 0 || event.overflowed ||\n        event.removal_ports != 0 || event.destroy_ports != 0 || dppd_devices_removal_requested(&runtime->devices))\n        dppd_control_device_isolate(recovery->control, error);\n    else {\n        recovery->control->recovery_state = DPPD_CONTROL_RECOVERY_RECONCILIATION_REQUIRED;\n        recovery->control->recovery_last_error = error;\n    }\n    (void)dppd_devices_pause_io(&runtime->devices, event.sequence);\n    recovery->status.state = DPPD_DEVICE_RECOVERY_ISOLATED;\n    recovery->status.last_error = error;\n    recovery->status.cleanup_error = stopped;\n    recovery->status.workers_stopped = !runtime->workers_started;\n    return stopped != 0 ? -EUCLEAN : error;\n}",
+      "sourceHref": "sources/lib__runtime__device_recovery.c.html#L115"
     },
     {
-      "file": "app/dppd/main.c",
-      "fn": "main",
-      "line": 354,
-      "endLine": 796,
-      "code": "int main(int argc, char **argv)\n{\n    /** 在 EAL 创建线程和访问设备前，先执行受控运行范围检查 */\n    int scope_error = dppd_scope_open(&managed_scope, DPPD_SCOPE_BUSINESS);\n    if (scope_error != 0) {\n        fprintf(stderr, \"[dppd] managed scope refused: %d\\n\", scope_error);\n        return EXIT_FAILURE;\n    }\n    struct dppd_config config;\n    struct dppd_control_service control;\n    struct dppd_management_server management;\n    struct dppd_runtime runtime;\n    struct dppd_recovery_guard recovery_guard = {.fd = -1};\n    struct dppd_monitor_client monitor_client = {.fd = -1};\n    struct recovery_context recovery_context = {.guard = &recovery_guard,\n        .devices = &runtime.devices,\n        .monitor = &monitor_client};\n    uint64_t started_at;\n    uint64_t next_stats;\n    uint64_t timer_hz;\n    int parse_result;\n    int eal_consumed;\n    int loop_error = 0;\n    int rc = EXIT_FAILURE;\n    bool recovery_isolation = false;\n\n    /**\n     * 启动分三阶段：主机先准备资源 → EAL 建立 DPDK 环境 → 本项目配置收发资源\n     *\n     * 1）运行 dppd 之前，由管理员或部署脚本准备 Linux 主机\n     *    大页模式：预留系统大页，按环境准备 hugetlbfs 挂载和访问权限\n     *      → 预留数量通常通过 nr_hugepages 或内核启动参数设置，本项目没有自动配置脚本\n     *    VFIO 模式：加载 vfio-pci，并把指定 PCI 设备绑定给它\n     *      → scripts/bind_nic.sh 中执行 modprobe 和 dpdk-devbind.py --bind=vfio-pci\n     *    这些步骤不由本次 rte_eal_init 调用自动完成\n     *    scripts/run_platform.sh 只启动程序，不预留大页，也不调用网卡绑定脚本\n     *\n     * 2）下面的 rte_eal_init 在 DPDK 库内部完成基础初始化\n     *    解析 DPDK 参数，准备线程并设置 CPU 亲和性，建立内存映射\n     *      → 绑核限制线程可在哪些逻辑 CPU 上运行，不代表独占 CPU，也不代表已开始业务收包\n     *      → 大页模式使用已预留的大页；--no-huge 使用非大页模式\n     *    根据设备参数由对应 PMD（用户态轮询驱动）探测设备，建立 ethdev 网口对象\n     *    VFIO 提供内核侧设备访问，PMD 负责具体网卡操作，两者不是同一个驱动\n     *    例外：mlx5 等分叉驱动保留相应内核驱动，不能照搬 VFIO 解绑步骤；虚拟设备不一定需要 PCI 绑定\n     *\n     * 3）EAL 返回后，本项目再通过 runtime_init → dppd_devices_init（lib/device/device.c）\n     *    创建 mbuf 池 → configure 网口 → setup RX/TX 队列 → start 网口\n     *    随后 runtime_start 才启动 worker 执行业务收包循环\n     *\n     * 参数分工：dppd [EAL 参数：-l、-a、--vdev 等] -- [本项目参数：--ports、--queues 等]\n     * 成功返回已消费的参数数量，后面移动 argc/argv，再交给应用配置解析器；失败返回负值\n     */\n    eal_consumed = rte_eal_init(argc, argv);\n    if (eal_consumed < 0) {\n        fprintf(stderr, \"[dppd] EAL initialization failed\\n\");\n        return EXIT_FAILURE;\n    }\n\n    /**\n     * 参数分工示例：dppd -l 0-2 --main-lcore 0 -- --ports 0,1 --queues 2 --burst 32\n     *   EAL 处理：启用 lcore 0、1、2，指定主 lcore 为 0\n     *   本例对应逻辑 CPU 0、1、2：主线程使用 0，两个 worker 后续分别使用 1、2\n     *   逻辑 CPU 是操作系统可调度的处理单元，不保证这三个编号对应三个独立物理核心\n     *   本项目处理：选择网口 0、1，每网口两组 RX/TX 队列，单次最多收 32 个包\n     * 先跳过 EAL 已处理的参数，再填写 config；此时只确定要求，尚未创建这些业务资源\n     */\n    argc -= eal_consumed;\n    argv += eal_consumed;\n    parse_result = dppd_config_parse(argc, argv, &config);\n    if (parse_result == DPPD_CONFIG_HELP) {\n        dppd_config_print_usage(argv[0]);\n        rc = EXIT_SUCCESS;\n        goto cleanup_eal;\n    }\n    if (parse_result != DPPD_CONFIG_OK) {\n        fprintf(stderr, \"[dppd] invalid application arguments\\n\");\n        dppd_config_print_usage(argv[0]);\n        goto cleanup_eal;\n    }\n\n    if (config.flow_state_path[0] != '\\0') {\n        char error[256];\n        if (dppd_config_validate(&config, error, sizeof(error)) != 0) {\n            fprintf(stderr, \"[dppd] managed configuration refused: %s\\n\", error);\n            goto cleanup_eal;\n        }\n        rc = dppd_managed_run(&config, &managed_scope);\n        goto cleanup_eal;\n    }\n    const char *other_storage[] = {config.state_path, config.recovery_path, config.recovery_monitor,\n        config.control_socket};\n    int routing_paths_error =\n        dppd_routing_check_paths(config.routing_path, other_storage, sizeof(other_storage) / sizeof(other_storage[0]));\n    if (routing_paths_error != 0) {\n        fprintf(stderr, \"[dppd] IPv4 storage paths refused: %d\\n\", routing_paths_error);\n        goto cleanup_eal;\n    }\n    dppd_config_dump(&config);\n    /**\n     * EAL 已完成参数和设备探测，但本项目尚未配置队列、启动 worker 或重放规则\n     * 旧进程的待核对标记必须在这些步骤之前拦住启动，空 backend 不能证明设备已干净\n     */\n    if (config.recovery_path[0] != '\\0') {\n        int guard_rc = dppd_recovery_guard_open(&recovery_guard, config.recovery_path, config.state_path);\n        if (guard_rc != 0) {\n            fprintf(stderr, \"[dppd] recovery guard open failed: %d\\n\", guard_rc);\n            goto cleanup_eal;\n        }\n        if (recovery_guard.record.count != 0) {\n            fprintf(stderr,\n                \"[dppd] prior hardware activity requires external reconciliation: \"\n                \"revision=%\" PRIu64 \" ports=%u; inspect with dppd-recovery show PATH\\n\",\n                recovery_guard.record.revision, recovery_guard.record.count);\n            goto cleanup_eal;\n        }\n        if (dppd_recovery_record_requires_monitor(&recovery_guard.record) && config.recovery_monitor[0] == '\\0') {\n            fprintf(stderr, \"[dppd] this recovery record requires --recovery-monitor\\n\");\n            goto cleanup_eal;\n        }\n        if (config.recovery_monitor[0] != '\\0') {\n            int monitor_rc = bind_monitor(&config, &recovery_guard, &monitor_client);\n            if (monitor_rc != 0) {\n                fprintf(stderr, \"[dppd] recovery monitor handshake failed: %d\\n\", monitor_rc);\n                goto cleanup_eal;\n            }\n            printf(\"[dppd] recovery monitor bound; fresh replies required for hardware installation\\n\");\n        }\n    }\n    /**\n     * 初始化顺序：runtime 准备设备和拓扑 → control 创建规则管理对象 → management 建立请求入口\n     * control 使用 runtime 的设备拓扑判断规则安装位置，management 保存这些对象的引用\n     * 退出时先停止 worker，再按依赖释放 control 和 runtime\n     */\n    if (dppd_runtime_init(&runtime, &config) != 0)\n        goto cleanup_eal;\n    /**\n     * control.software 管理软件规则表、快照和计数器，worker 查表后执行规则动作\n     * control.rte_flow 通过 PMD 向网卡下发规则，记录驱动句柄和安装状态\n     * 例如“UDP 目的端口 9000 丢弃”：软件路径由 worker 判断并释放，硬件路径由网卡匹配后丢弃\n     * 创建这些对象只是准备规则管理能力，具体规则安装时才选择执行位置\n     */\n    if (dppd_control_init(&control, &runtime.devices.topology, config.rule_capacity, NULL) != 0) {\n        fprintf(stderr, \"[dppd] control service initialization failed\\n\");\n        goto cleanup_runtime;\n    }\n    /**\n     * 设备移除或复位 → runtime 记录事件 → control 检查状态，再决定是否继续调用 PMD\n     * 后面的规则重放也会操作网卡，因此先登记事件并绑定检查函数\n     */\n    int device_binding = dppd_runtime_device_bind(&runtime, &control);\n    if (device_binding != 0) {\n        fprintf(stderr, \"[dppd] device event tracking refused: %d\\n\", device_binding);\n        goto cleanup_control;\n    }\n    /**\n     * 将 control.software 的地址保存到 runtime，worker 收包时沿此指针查软件规则表\n     * worker->runtime → runtime.software_backend → control.software\n     * 管理请求更新 control.software 中的规则快照，worker 读取已发布的快照\n     * 启动 worker 前完成绑定；退出时先等待 worker 返回，再释放规则表和计数器\n     */\n    dppd_runtime_set_software_backend(&runtime, &control.software);\n    /**\n     * control 规划规则时要考虑 ND 和连接跟踪，避免网卡直接转发绕过这些 CPU 处理\n     * runtime.nd6 ─┐\n     * control.nd6 ─┴→ 同一张 ND 表，由 runtime 创建和销毁\n     * 会话表的共享方式相同，control 只借用这些表\n     */\n    control.conntrack = runtime.conntrack;\n    control.nd6 = runtime.nd6;\n    int routing_error = setup_ipv4_routing(&runtime, &control);\n    if (routing_error != 0) {\n        fprintf(stderr, \"[dppd] IPv4 routing restore refused: %d\\n\", routing_error);\n        goto cleanup_control;\n    }\n    /** 启动重放也会安装硬件规则，所以必须在读取并重放快照之前绑定保护 */\n    if (recovery_guard.fd >= 0) {\n        recovery_context.native_owner = config.tap_owner_cookie;\n        control.rte_flow.before_create = prepare_recovery;\n        control.rte_flow.before_create_context = &recovery_context;\n        control.rte_flow.after_create = finish_recovery_create;\n        control.rte_flow.after_remove = finish_recovery_remove;\n        control.rte_flow.before_shared_create = prepare_shared_recovery;\n        control.rte_flow.after_shared_create = finish_shared_recovery_create;\n        control.rte_flow.after_shared_remove = finish_recovery_remove;\n    }\n    /** 在 worker 收包前恢复规则，避免先按空规则表处理业务 */\n    if (config.state_path[0] != '\\0') {\n        int restore_rc = dppd_control_persistence_restore(&control, config.state_path);\n\n        /**\n         * 普通恢复错误\n         *   → 清理并退出\n         * -EUCLEAN，且恢复状态为 RECONCILIATION_REQUIRED\n         *   → 标记 recovery_isolation\n         *   → 保留残留对象，供后续清理重试\n         */\n        if (restore_rc != 0) {\n            if (restore_rc != -EUCLEAN || control.recovery_state != DPPD_CONTROL_RECOVERY_RECONCILIATION_REQUIRED) {\n                fprintf(stderr, \"[dppd] rule snapshot restore failed: path=%s error=%s (%d)\\n\", config.state_path,\n                    restore_rc < 0 && restore_rc >= -4095 ? strerror(-restore_rc) : \"unknown\", restore_rc);\n                goto cleanup_control;\n            }\n            recovery_isolation = true;\n            fprintf(stderr,\n                \"[dppd] snapshot rollback incomplete; entering recovery isolation \"\n                \"for path=%s\\n\",\n                config.state_path);\n        }\n        if (!recovery_isolation)\n            printf(\"[dppd] rule snapshot ready: path=%s generation=%\" PRIu64 \" rules=%u\\n\", config.state_path,\n                dppd_rule_repository_generation(&control.rules), dppd_rule_repository_count(&control.rules));\n    }\n    /**\n     * 管理请求由后面的主线程循环处理，不另建管理线程\n     * 隔离启动也保留此入口，供查询和清理重试\n     */\n    if (dppd_management_start(&management, &control, &runtime.devices, &runtime, config.control_socket) != 0) {\n        fprintf(stderr, \"[dppd] management socket initialization failed: %s\\n\", config.control_socket);\n        goto cleanup_control;\n    }\n    signal(SIGINT, handle_signal);\n    signal(SIGTERM, handle_signal);\n    /** 规则查询读取已发布副本，避免与主线程的规则修改并发访问 */\n    if (dppd_telemetry_register(&runtime, &control) != 0) {\n        fprintf(stderr, \"[dppd] telemetry command registration failed\\n\");\n        goto cleanup_management;\n    }\n    /**\n     * 设备检查出错 → 清理退出\n     * 检查完成，再看隔离标志与 control 的恢复状态\n     *   需要隔离 → 受限管理循环\n     *   状态正常 → 核对外部监控 → runtime_start 提交 worker\n     */\n    if (dppd_runtime_device_poll(&runtime) != 0)\n        goto cleanup_telemetry;\n    recovery_isolation |= control.recovery_state != DPPD_CONTROL_RECOVERY_READY;\n    if (recovery_isolation) {\n        /**\n         * 隔离期间只处理查询和受限恢复请求，不启动 worker\n         * 清理完成后退出重启，重新执行完整规则恢复\n         */\n        while (!stop_signal) {\n            loop_error = dppd_runtime_device_poll(&runtime);\n            if (loop_error != 0)\n                break;\n            loop_error = dppd_monitor_client_check(&monitor_client);\n            if (loop_error != 0) {\n                fprintf(stderr, \"[dppd] recovery monitor unavailable during isolation: %d\\n\", loop_error);\n                break;\n            }\n            /** 隔离仅停止软件转发，设备仍需监控，移除时应退出并清理而不是继续等待 */\n            loop_error = dppd_devices_io_quiesced(&runtime.devices) ? 0 : dppd_devices_poll_links(&runtime.devices);\n            if (loop_error != 0) {\n                fprintf(stderr, \"[dppd] device monitoring failed during recovery isolation\\n\");\n                break;\n            }\n            if (runtime.conntrack != NULL)\n                dppd_conntrack_gc(runtime.conntrack, dppd_monotonic_ms(), 128);\n            loop_error = dppd_management_poll(&management);\n            if (loop_error != 0) {\n                fprintf(stderr, \"[dppd] recovery management processing failed: %d\\n\", loop_error);\n                break;\n            }\n            if (dppd_telemetry_publish_rules(&control) != 0)\n                fprintf(stderr, \"[dppd] rule telemetry snapshot unavailable\\n\");\n            if (control.recovery_state == DPPD_CONTROL_RECOVERY_RESTART_REQUIRED) {\n                fprintf(stderr, \"[dppd] residual flows cleared; exiting for clean snapshot replay\\n\");\n                loop_error = -EUCLEAN;\n                break;\n            }\n            sleep_control_loop();\n        }\n        goto cleanup_telemetry;\n    }\n\n    loop_error = dppd_monitor_client_check(&monitor_client);\n    if (loop_error != 0) {\n        fprintf(stderr, \"[dppd] recovery monitor unavailable before worker startup: %d\\n\", loop_error);\n        goto cleanup_telemetry;\n    }\n    if (dppd_runtime_start(&runtime) != 0)\n        goto cleanup_telemetry;\n\n    /** 使用 DPDK 单调计时器计算运行时长和统计周期，避免系统时间调整影响判断 */\n    timer_hz = rte_get_timer_hz();\n    started_at = rte_get_timer_cycles();\n    next_stats = started_at + (timer_hz * config.stats_period_ms) / 1000U;\n    /**\n     * worker 启动后，主线程进入管理循环，与各 lcore 上的报文循环并行执行\n     *\n     * 主线程：检查设备和 worker → 输出统计、清理过期会话 → 处理 dppctl 请求\n     *           → 再查设备事件、轮询规则老化、发布查询快照 → 处理恢复状态 → 休眠\n     * worker：按 queue_id 收包 → process_batch → 报告安全点和心跳 → 下一轮\n     *\n     * 正常运行到达 duration 或收到信号时结束循环；无法继续运行的检查错误也会跳出\n     * 规则清理失败则先停止并等待 worker，保留管理入口供恢复查询和清理重试\n     * 跳出循环后，统一关闭管理入口、停止并等待 worker，再回收共享资源\n     */\n    while (!stop_signal) {\n        const uint64_t now = rte_get_timer_cycles();\n\n        /** 事件优先于链路、AGE 和管理处理，先等待 worker 退出，再保留受限诊断入口 */\n        loop_error = dppd_runtime_device_poll(&runtime);\n        if (loop_error != 0)\n            break;\n        if (control.recovery_state != DPPD_CONTROL_RECOVERY_READY)\n            recovery_isolation = true;\n        else if (runtime.workers_started && runtime.device_recovery.status.state == DPPD_DEVICE_RECOVERY_RUNNING)\n            recovery_isolation = false;\n\n        loop_error = dppd_scope_check(&managed_scope);\n        if (loop_error != 0) {\n            fprintf(stderr, \"[dppd] managed scope lost; stopping workers: %d\\n\", loop_error);\n            break;\n        }\n        loop_error = dppd_monitor_client_check(&monitor_client);\n        if (loop_error != 0) {\n            fprintf(stderr, \"[dppd] recovery monitor unavailable; stopping workers: %d\\n\", loop_error);\n            break;\n        }\n\n        /**\n         * 进入恢复隔离后，不再按普通运行时长退出，也不继续周期性输出转发统计\n         * 这样用户仍有机会查看残留对象并发起清理，避免定时退出丢失本进程的 handle\n         */\n        if (!recovery_isolation && config.duration_s != 0 && now - started_at >= timer_hz * config.duration_s)\n            break;\n        loop_error = dppd_devices_io_quiesced(&runtime.devices) ? 0 : dppd_devices_poll_links(&runtime.devices);\n        if (loop_error != 0) {\n            fprintf(stderr, \"[dppd] device monitoring failed; stopping workers\\n\");\n            break;\n        }\n        /**\n         * 线程可能在完成启动请求后才遇到规则读者注册失败\n         * 检测到异常结束就停止其他线程并退出，避免管理进程存活却缺少转发队列\n         */\n        loop_error = dppd_runtime_check_workers(&runtime);\n        if (loop_error != 0) {\n            fprintf(stderr, \"[dppd] worker monitoring failed; stopping workers\\n\");\n            break;\n        }\n        if (!recovery_isolation && now >= next_stats) {\n            dppd_runtime_stats_dump(&runtime);\n            next_stats = now + (timer_hz * config.stats_period_ms) / 1000U;\n        }\n        /** 分批清理过期会话，限制本轮工作量，避免长时间占用主线程 */\n        if (runtime.conntrack != NULL)\n            dppd_conntrack_gc(runtime.conntrack, dppd_monotonic_ms(), 128);\n        /**\n         * 普通管理入口在主线程串行处理请求，每轮连接数有预算，处理后继续设备检查\n         * 规则操作的业务错误通过响应交给 dppctl，不等同于本次 poll 的服务处理错误\n         */\n        loop_error = dppd_management_poll(&management);\n        if (loop_error != 0) {\n            fprintf(stderr, \"[dppd] management request processing failed: %d\\n\", loop_error);\n            break;\n        }\n        loop_error = dppd_runtime_device_poll(&runtime);\n        if (loop_error != 0)\n            break;\n        /** AGE 查询失败只保留错误并重试，不把缺少驱动数据当作已经过期 */\n        (void)dppd_control_age_poll(&control, dppd_monotonic_ms() * UINT64_C(1000000), DPPD_AGE_POLL_BUDGET);\n        /** 整轮请求处理完再发布规则查询快照，独立查询线程读取这份完整结果 */\n        if (dppd_telemetry_publish_rules(&control) != 0)\n            fprintf(stderr, \"[dppd] rule telemetry snapshot unavailable\\n\");\n        if (control.recovery_state != DPPD_CONTROL_RECOVERY_READY) {\n            if (!recovery_isolation) {\n                /**\n                 * 启动之后发生的补偿失败，也要执行与启动恢复失败相同的隔离约束\n                 * 先发送停止请求，再等待已经启动的工作线程结束，之后才处理清理重试\n                 * 停止软件转发不代表硬件残留规则停止工作，硬件对象仍要单独清理\n                 */\n                dppd_runtime_request_stop(&runtime);\n                if (dppd_runtime_wait(&runtime) != 0) {\n                    loop_error = -EIO;\n                    break;\n                }\n                recovery_isolation = true;\n                fprintf(stderr, \"[dppd] rule recovery required; workers stopped\\n\");\n            }\n            if (control.recovery_state == DPPD_CONTROL_RECOVERY_RESTART_REQUIRED) {\n                /**\n                 * 残留对象已清理，不在原进程中直接恢复正常服务\n                 * 用失败码退出，让操作者或服务管理器重启并从旧快照重新建立完整状态\n                 */\n                loop_error = -EUCLEAN;\n                break;\n            }\n        }\n        sleep_control_loop();\n    }\n\n    /**\n     * 正常停止以工作函数返回为界，之后才释放它使用的规则表和设备\n     *\n     * Ctrl+C → handle_signal 设置 stop_signal → 主线程跳出管理循环\n     *   → 关闭管理入口 → request_stop 设置 runtime.stop_requested\n     *   → worker 检查到停止请求 → 退出收包循环、注销读者、返回\n     *   → wait 确认所有工作函数返回 → 进入下面的资源清理\n     *\n     * stop_signal 供主线程检查，stop_requested 供 worker 检查；发出请求时任务可能还未结束\n     */\n    dppd_management_stop(&management);\n    dppd_runtime_request_stop(&runtime);\n    if (dppd_runtime_wait(&runtime) != 0)\n        loop_error = -EIO;\n    dppd_runtime_stats_dump(&runtime);\n    /** 隔离期间即使由用户发信号结束，也不能把这次故障退出报告为正常运行成功 */\n    if (loop_error == 0 && !recovery_isolation)\n        rc = EXIT_SUCCESS;\n\n    /**\n     * 按资源依赖释放：查询与管理入口 → control 的规则管理对象和路由 → runtime 的协议与设备 → EAL\n     * 网口关闭后才能释放 mbuf 池，避免驱动仍持有接收或发送缓冲\n     * cleanup_* 是跳转标签，执行后会继续向下清理；启动失败只跳到已完成初始化的那一层\n     */\ncleanup_telemetry:\n    dppd_telemetry_unregister_runtime();\ncleanup_management:\n    /** stop 可重复调用，启动失败和正常退出都先停止接收新管理请求 */\n    dppd_management_stop(&management);\ncleanup_control:\n    /** 退出窗口也可能收到复位事件，未知句柄不能落入普通 fini 的逐项删除 */\n    (void)dppd_runtime_device_poll(&runtime);\n    if (dppd_control_fini(&control) != 0 && rc == EXIT_SUCCESS)//清理路由、软件表与网卡规则、控制面记录\n        rc = EXIT_FAILURE;\n    /** backend 真正释放才证明已删除所有本进程 handle，失败时保留磁盘标记等待下次核对 */\n    if (recovery_guard.fd >= 0 && control.rte_flow.objects == NULL && dppd_recovery_guard_clean(&recovery_guard) != 0) {\n        fprintf(stderr, \"[dppd] recovery guard could not record completed cleanup\\n\");\n        rc = EXIT_FAILURE;\n    }\ncleanup_runtime:\n    /** 关闭抓包服务，释放邻居等待报文、连接会话及设备资源 */\n    if (dppd_runtime_destroy(&runtime) != 0 || dppd_devices_io_quiesced(&runtime.devices))\n        rc = EXIT_FAILURE;\ncleanup_eal:\n    dppd_monitor_client_close(&monitor_client);\n    /** 启动被旧标记阻断时同样只解锁，绝不能自动清除上一进程的线索 */\n    dppd_recovery_guard_close(&recovery_guard);\n    if (rte_eal_cleanup() != 0 && rc == EXIT_SUCCESS)\n        rc = EXIT_FAILURE;\n    return rc;\n}",
-      "sourceHref": "sources/app__dppd__main.c.html#L354"
+      "file": "lib/offload/rte_flow.c",
+      "fn": "dppd_compile_flow",
+      "line": 134,
+      "endLine": 174,
+      "code": "int dppd_compile_flow(const struct dppd_rule *rule, const struct dppd_flow_binding *binding,\n    struct dppd_compiled_flow *compiled)\n{\n    uint16_t i;\n    int rc;\n\n    memset(compiled, 0, sizeof(*compiled));\n    if (binding != NULL)\n        for (i = 0; i < DPPD_RULE_MAX_ACTIONS; ++i)\n            if ((i >= rule->nb_actions || rule->actions[i].type != DPPD_ACTION_SHARED_COUNT) &&\n                binding->actions[i] != NULL)\n                return -EINVAL;\n    compiled->attr.group = rule->group;\n    compiled->attr.priority = rule->priority;\n    if (rule->domain == DPPD_RULE_DOMAIN_INGRESS)\n        compiled->attr.ingress = 1;\n    else if (rule->domain == DPPD_RULE_DOMAIN_EGRESS)\n        compiled->attr.egress = 1;\n    else {\n#if RTE_VERSION < RTE_VERSION_NUM(22, 11, 0, 0)\n        /** 21.11 保留入方向兼容，22.11 起 transfer 必须与 ingress 和 egress 分开设置 */\n        compiled->attr.ingress = 1;\n#endif\n        compiled->attr.transfer = 1;\n    }\n\n    for (i = 0; i < rule->nb_matches; ++i) {\n        rc = compile_match(&rule->matches[i], i, compiled);\n        if (rc != 0)\n            return rc;\n    }\n    compiled->pattern[rule->nb_matches].type = RTE_FLOW_ITEM_TYPE_END;\n\n    for (i = 0; i < rule->nb_actions; ++i) {\n        rc = compile_action(&rule->actions[i], i, rule->id, binding, compiled);\n        if (rc != 0)\n            return rc;\n    }\n    compiled->actions[rule->nb_actions].type = RTE_FLOW_ACTION_TYPE_END;\n    return 0;\n}",
+      "sourceHref": "sources/lib__offload__rte_flow.c.html#L134"
     },
     {
-      "file": "app/dppd/main.c",
-      "fn": "main",
-      "line": 638,
-      "endLine": 638,
-      "code": "    timer_hz = rte_get_timer_hz();",
-      "sourceHref": "sources/app__dppd__main.c.html#L638"
+      "file": "lib/offload/rte_flow.c",
+      "fn": "flow_create",
+      "line": 263,
+      "endLine": 263,
+      "code": "    rc = dppd_compile_flow(rule, binding, &compiled);",
+      "sourceHref": "sources/lib__offload__rte_flow.c.html#L263"
     }
   ],
   "source_files": [
+    "app/dppctl/conntrack_cli.c",
     "app/dppctl/main.c",
     "app/dppd/main.c",
     "lib/control/control.c",
+    "lib/control/flow_store.c",
+    "lib/control/reset.c",
     "lib/control/rule_repository.c",
     "lib/control/slot_index.c",
     "lib/control/snapshot.c",
     "lib/control/transaction.c",
     "lib/dataplane/acl.c",
+    "lib/dataplane/conntrack.c",
     "lib/dataplane/exact.c",
     "lib/dataplane/ipv4_rewrite.c",
     "lib/dataplane/ipv4_router.c",
@@ -1304,7 +1308,14 @@
     "lib/dataplane/pipeline.c",
     "lib/dataplane/software_backend.c",
     "lib/dataplane/worker.c",
+    "lib/device/device.c",
+    "lib/device/safety.c",
+    "lib/device/topology.c",
+    "lib/management/flow_management.c",
     "lib/management/server.c",
+    "lib/offload/rte_flow.c",
+    "lib/offload/rte_flow_backend.c",
+    "lib/runtime/device_recovery.c",
     "lib/runtime/runtime.c"
   ]
 }

@@ -66,6 +66,11 @@ static int routing_bindings(const struct dppd_config *config, struct dppd_routin
     return 0;
 }
 
+/**
+ * 在 main 完成 EAL 初始化后，负责统一配置模式的启动、运行和清理
+ * 恢复配置 → 准备收发资源 → 绑定规则表 → 开启管理入口并提交 worker
+ * 主循环用 scope 检查运行权限，返回 EXIT_SUCCESS 或 EXIT_FAILURE
+ */
 int dppd_managed_run(const struct dppd_config *config, struct dppd_recovery_scope *scope)
 {
     struct dppd_flow_state *state = NULL;
@@ -80,7 +85,7 @@ int dppd_managed_run(const struct dppd_config *config, struct dppd_recovery_scop
         rc = dppd_flow_state_load(config->flow_state_path, &state);
     if (rc != 0)
         goto finish;
-    /** 正式入口没有独立的硬件清空证明，原生配置必须明确拒绝，不能靠重启猜测 */
+    /** 先检查文件是否采用软件模式，以及文件指定的端口是否在 --ports 中 */
     bool port_present = false;
     for (uint16_t i = 0; i < config->nb_ports; ++i)
         port_present |= config->ports[i] == state->config.port_id;
@@ -89,6 +94,7 @@ int dppd_managed_run(const struct dppd_config *config, struct dppd_recovery_scop
         goto finish;
     }
     dppd_flow_state_free(&state);
+    /** 首次读取用于预检，正式打开时加锁重读，以下用锁内恢复的配置再次核对 */
     rc = dppd_flow_store_open(config->flow_state_path, NULL, &store);
     if (rc != 0)
         goto finish;
@@ -114,7 +120,7 @@ int dppd_managed_run(const struct dppd_config *config, struct dppd_recovery_scop
         if (rc != 0)
             goto finish;
     }
-    /** 取得独占写锁并完成恢复后再配置网卡，启动失败不会留下第二个控制面 */
+    /** 先拿到配置写锁并恢复规则，再由与普通路径相同的 runtime_init 准备网口和队列 */
     rc = dppd_runtime_init(&runtime, config);
     if (rc != 0)
         goto finish;
@@ -178,7 +184,9 @@ int dppd_managed_run(const struct dppd_config *config, struct dppd_recovery_scop
         rc = -EUCLEAN;
         goto destroy;
     }
+    /** store 持有 software，runtime 只保存它的地址，供 worker 查当前规则快照 */
     dppd_runtime_set_software_backend(&runtime, software);
+    /** 仍使用 Unix socket，请求交给统一配置的 flow 管理对象 */
     rc = dppd_management_start_flow(&server, flows, &runtime, config->control_socket);
     if (rc != 0)
         goto destroy;

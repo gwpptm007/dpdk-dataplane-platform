@@ -442,6 +442,11 @@ int dppd_control_probe_rule(struct dppd_control_service *service, uint16_t insta
     return rc;
 }
 
+/**
+ * 清理前须停止 worker，软件匹配表仍可能被它们引用
+ * 关闭路由服务 → 按状态补存配置 → 清理网卡规则 → 释放软件匹配表和规则记录
+ * 路由或网卡规则清理失败时提前返回，否则返回配置检查与保存的结果
+ */
 int dppd_control_fini(struct dppd_control_service *service)
 {
     int persistence_rc = 0;
@@ -744,6 +749,10 @@ void dppd_control_recovery_status(const struct dppd_control_service *service,
     status->last_error = service->recovery_last_error;
 }
 
+/**
+ * 重试清理遗留的网卡规则及共享对象，清理失败时保留记录供下次重试
+ * 全部清除后标记 RESTART_REQUIRED 并返回 0，不重装规则；失败返回负错误码
+ */
 static int control_reconcile_impl(struct dppd_control_service *service)
 {
     uint32_t residual_objects;
@@ -762,10 +771,7 @@ static int control_reconcile_impl(struct dppd_control_service *service)
     rc = dppd_rte_flow_backend_reconcile(&service->rte_flow, &residual_objects);
     if (rc != 0 || residual_objects != 0) {
         dppd_rule_observation_fault(&service->observation, rc != 0 ? rc : -EUCLEAN);
-        /*
-         * remove 失败时仍保留对象和其 handle，下一次 retry 可以继续调用同一个 PMD
-         * destroy。API 返回 EUCLEAN，具体底层 errno 通过 status.last_error 提供
-         */
+        /** 删除失败时保留对象及驱动句柄，具体错误通过恢复状态查询 */
         service->recovery_last_error = rc != 0 ? rc : -EUCLEAN;
         return -EUCLEAN;
     }

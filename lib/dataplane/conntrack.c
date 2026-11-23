@@ -374,7 +374,7 @@ void dppd_conntrack_destroy(struct dppd_conntrack *table)
     free(table);
 }
 
-/** TCP 先核对握手序号，已建立阶段只做状态与标志检查，不模拟端系统的完整窗口验证 */
+/** 按方向、标志和序号检查 TCP 包，更新候选 TCP 状态，非法报文返回负错误码 */
 static int tcp_transition(struct connection *entry, const struct dppd_packet *packet, bool reply)
 {
     uint8_t flags = packet->tcp_flags;
@@ -391,6 +391,11 @@ static int tcp_transition(struct connection *entry, const struct dppd_packet *pa
         entry->view.tcp_state = DPPD_TCP_CLOSED;
         return 0;
     }
+    /**
+     * 客户端 SYN      seq=100           → SYN，已记录客户端序号
+     * 服务端 SYN/ACK  seq=500 ack=101   → SYN_ACK，记录服务端序号
+     * 客户端 ACK      seq=101 ack=501   → OPEN，握手完成
+     */
     switch (entry->view.tcp_state) {
     case DPPD_TCP_SYN:
         if (!reply && (flags & 0x3fU) == 2 && sequence == entry->sequence[0])
@@ -415,6 +420,11 @@ static int tcp_transition(struct connection *entry, const struct dppd_packet *pa
     case DPPD_TCP_FIN:
         if ((flags & 2U) != 0 || (flags & 16U) == 0)
             return -EPROTO;
+        /**
+         * 正向 FIN → reply = 0 → 置第 0 位（01）
+         * 回包 FIN → reply = 1 → 置第 1 位（10）
+         * 只检查本包方向，已发 FIN 的方向不能再带数据
+         */
         if ((entry->fin_seen & (1U << reply)) != 0 && has_payload(packet))
             return -EPROTO;
         if ((flags & 1U) != 0) {
@@ -429,6 +439,10 @@ static int tcp_transition(struct connection *entry, const struct dppd_packet *pa
     }
 }
 
+/**
+ * 从对应地址族和协议的 SNAT 池预留端口，通过 port_be 写出网络字节序端口
+ * 成功返回 0，池满返回 -EADDRNOTAVAIL
+ */
 static int allocate_port(struct dppd_conntrack *table, bool ipv6, uint8_t protocol, uint16_t *port_be)
 {
     const struct dppd_snat_config *nat = source_nat(table, ipv6);
@@ -447,7 +461,11 @@ static int allocate_port(struct dppd_conntrack *table, bool ipv6, uint8_t protoc
     return -EADDRNOTAVAIL;
 }
 
-/** 只为显式外口的静态服务新建入站会话，旧内网服务器的回包不能被重新解释成动态出站连接 */
+/**
+ * 为新会话按地址族、协议、目的地址、端口和入口查找 DNAT 规则
+ * rule_id 由调用方置 0，命中后写入从 1 开始的规则编号
+ * 可以继续准备会话时返回 0，拒绝时返回负错误码
+ */
 static int new_destination(struct dppd_conntrack *table, const struct dppd_flow_tuple *key, uint16_t ingress,
     uint32_t *rule_id)
 {
@@ -486,6 +504,10 @@ static int new_destination(struct dppd_conntrack *table, const struct dppd_flow_
     return family_dnat ? -ENOENT : 0;
 }
 
+/**
+ * 按入口和五元组查会话，准备候选状态供策略判断，失败返回负错误码
+ * attempt->owner 非空时由 finish 提交或取消候选，再释放表锁
+ */
 int dppd_conntrack_begin(struct dppd_conntrack *table, uint16_t ingress, const struct dppd_packet *packet,
     uint64_t now_ms, struct dppd_connection_attempt *attempt)
 {
@@ -555,6 +577,12 @@ int dppd_conntrack_begin(struct dppd_conntrack *table, uint16_t ingress, const s
             rc = -EPROTO;
         if (rc == 0)
             rc = new_destination(table, &attempt->policy, ingress, &dnat_id);
+        /**
+         * 新 TCP 会话只接受无载荷的 SYN
+         * 低 6 位   URG ACK PSH RST SYN FIN
+         * SYN        0   0   0   0   1   0  → 0x02
+         * ACK        0   1   0   0   0   0  → 0x10，返回 -EPROTO
+         */
         if (rc == 0 && packet->l4_type == DPPD_L4_TCP && ((packet->tcp_flags & 0x3fU) != 2 || has_payload(packet)))
             rc = -EPROTO;
         if (rc == 0 && table->free_count == 0) {
@@ -580,6 +608,10 @@ int dppd_conntrack_begin(struct dppd_conntrack *table, uint16_t ingress, const s
             .tcp_state = packet->l4_type == DPPD_L4_TCP ? DPPD_TCP_SYN : DPPD_TCP_NONE};
         table->pending.sequence[0] = ntohl(packet->tcp_sequence_be);
         if (rc == 0 && dnat_id != 0) {
+            /**
+             * 对外 40000 → 内网 8080
+             * 对外 40001 → 内网 8080 + (40001 - 40000) = 8081
+             */
             const struct dppd_dnat_rule *rule = &table->dnat[dnat_id - 1];
             table->pending.view.egress = rule->inside_port;
             table->pending.view.translated.destination_be = rule->private_address_be;
@@ -587,6 +619,10 @@ int dppd_conntrack_begin(struct dppd_conntrack *table, uint16_t ingress, const s
             table->pending.view.translated.destination_port_be =
                 htons((uint16_t)(rule->private_first + ntohs(packet->l4_dst_port_be) - rule->public_first));
         } else if (rc == 0 && nat->enabled) {
+            /**
+             * 正向源地址和端口：10.0.0.2:53000 → 203.0.113.1:40000
+             * 回包用反向 translated 查会话，再按反向 original 还原目的地址和端口
+             */
             table->pending.view.translated.source_be = nat->address_be;
             memcpy(table->pending.view.translated.source6, nat->address6, 16);
             rc = allocate_port(table, ipv6, packet->ip_protocol, &table->pending.view.translated.source_port_be);
@@ -601,6 +637,11 @@ int dppd_conntrack_begin(struct dppd_conntrack *table, uint16_t ingress, const s
         return rc;
     }
     attempt->owner = table;
+    /**
+     * 尚未见回包 + 正向包 → NEW
+     * 首次匹配到回包 → 候选 seen_reply = 1，校验通过后按 ESTABLISHED 匹配规则
+     * 回包放行后由 finish 提交，后续两个方向都按 ESTABLISHED 匹配
+     */
     table->pending.view.seen_reply |= attempt->reply;
     attempt->state = table->pending.view.seen_reply ? DPPD_CT_ESTABLISHED : DPPD_CT_NEW;
     attempt->nat = table->pending.view.nat;
@@ -612,7 +653,11 @@ int dppd_conntrack_begin(struct dppd_conntrack *table, uint16_t ingress, const s
     return 0;
 }
 
-/** 只有策略、路由和报文改写成功才提交候选状态，失败的新连接立即归还临时端口 */
+/**
+ * 提交或取消 begin 准备的候选会话，并释放表锁
+ * egress 是选出的出口，仅在 accept 为真时使用
+ * 提交成功或主动取消返回 0，提交失败返回负错误码
+ */
 int dppd_conntrack_finish(struct dppd_connection_attempt *attempt, uint16_t egress, bool accept)
 {
     if (attempt == NULL || attempt->owner == NULL)
@@ -635,6 +680,11 @@ int dppd_conntrack_finish(struct dppd_connection_attempt *attempt, uint16_t egre
         if (table->status.revision == UINT64_MAX)
             rc = -EOVERFLOW;
     }
+    /**
+     * 接受且检查通过 → 更新超时和计数 → 写入正式槽位
+     * 新会话额外插入正向和回包索引，已有会话沿用两个索引
+     * 拒绝或检查失败 → 保留正式状态，归还新会话临时占用的 SNAT 端口
+     */
     if (accept && rc == 0) {
         uint32_t seconds = table->status.timeout_s;
         if ((!view->seen_reply || view->tcp_state == DPPD_TCP_SYN || view->tcp_state == DPPD_TCP_SYN_ACK) &&
@@ -692,7 +742,10 @@ void dppd_conntrack_status(struct dppd_conntrack *table, uint64_t now_ms, struct
     pthread_mutex_unlock(&table->lock);
 }
 
-/** 页内按不会复用的会话 ID 排序，修订号只保护成员集合，流量计数和状态允许继续前进 */
+/**
+ * 取 ID 大于 after_id 的最早几条会话，按 ID 升序复制到 page
+ * 传入版本时先核对会话表身份和修订号，成功返回 0，版本已变化返回 -ESTALE
+ */
 static int list_connections(struct dppd_conntrack *table, uint64_t now_ms, uint64_t after_id,
     uint64_t expected_epoch, uint64_t expected_revision, bool guarded, struct dppd_connection_page *page)
 {
@@ -701,6 +754,7 @@ static int list_connections(struct dppd_conntrack *table, uint64_t now_ms, uint6
     if (guarded && ((expected_epoch == 0) != (expected_revision == 0) || (after_id != 0 && expected_epoch == 0)))
         return -EINVAL;
     pthread_mutex_lock(&table->lock);
+    /** 先清理过期会话，续页校验使用清理后的修订号 */
     collect(table, now_ms, table->status.capacity);
     int rc = (expected_revision != 0 && expected_revision != table->status.revision) ||
             (guarded && expected_epoch != 0 && expected_epoch != table->status.epoch)

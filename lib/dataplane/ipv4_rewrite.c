@@ -41,6 +41,11 @@ static void write_header(struct rte_mbuf *mbuf, const uint8_t *header, uint16_t 
     }
 }
 
+/**
+ * 校验 IPv4 报文并改写 MAC、TTL 和校验和，成功返回 0，失败返回负错误码
+ * translation 非空时同时更新地址、端口和传输层校验和
+ * 原 mbuf 需要复制时，通过 mbuf 交回新指针
+ */
 int dppd_ipv4_rewrite_flow(struct rte_mbuf **mbuf, const struct dppd_packet *packet,
     const struct dppd_ipv4_forward *forward, const uint8_t source_mac[6], const struct dppd_flow_tuple *translation)
 {
@@ -83,7 +88,7 @@ int dppd_ipv4_rewrite_flow(struct rte_mbuf **mbuf, const struct dppd_packet *pac
         else if (ended || ipv4[i] != 1)
             return -ENOTSUP;
     }
-    /* 所有校验都已通过，先在局部头部完成改写，再取得独占报文副本 */
+    /** 先改局部 header，准备好可写的 mbuf 后再写回报文 */
     memcpy(header, forward->destination_mac, 6);
     memcpy(header + 6, source_mac, 6);
     if (translation != NULL) {
@@ -93,13 +98,19 @@ int dppd_ipv4_rewrite_flow(struct rte_mbuf **mbuf, const struct dppd_packet *pac
         uint8_t old[12], updated[12];
         memcpy(old, ipv4 + 12, 8);
         memcpy(old + 8, l4, 4);
+        /**
+         * ipv4 + 12 → 源 IPv4 地址（4 字节）
+         * ipv4 + 16 → 目的 IPv4 地址（4 字节）
+         * l4   +  0 → 源端口（2 字节）
+         * l4   +  2 → 目的端口（2 字节）
+         */
         memcpy(ipv4 + 12, &translation->source_be, 4);
         memcpy(ipv4 + 16, &translation->destination_be, 4);
         memcpy(l4, &translation->source_port_be, 2);
         memcpy(l4 + 2, &translation->destination_port_be, 2);
         memcpy(updated, ipv4 + 12, 8);
         memcpy(updated + 8, l4, 4);
-        /** 按一补数增量更新地址与端口，UDP 原校验和为零时继续保留禁用校验的语义 */
+        /** 用地址和端口的新旧差值更新校验和，IPv4 UDP 原校验和为 0 时保留 0 */
         if (packet->l4_type == DPPD_L4_TCP || old_checksum != 0) {
             uint32_t sum = (uint16_t)~old_checksum;
             for (unsigned int i = 0; i < sizeof(old); i += 2) {

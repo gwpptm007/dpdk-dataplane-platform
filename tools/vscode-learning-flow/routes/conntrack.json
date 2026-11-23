@@ -1,0 +1,112 @@
+[
+  {
+    "id": "enter",
+    "title": "从收包进入连接跟踪",
+    "summary": "process_batch() 根据 runtime 的配置选择是否跟踪",
+    "symbol": "stateful_decide()",
+    "detail": "如果会话表存在，先尝试连接跟踪。跟踪关闭时 stateful_decide() 返回 false，接着走原来的 routed_decide()。",
+    "file": "lib/dataplane/worker.c",
+    "start": "bool tracked = runtime->conntrack != NULL &&",
+    "end": "routed_decide(runtime, ingress->port_id, parsed, &packet, &decision, &rule_counts);"
+  },
+  {
+    "id": "lookup",
+    "title": "用入口和五元组查会话",
+    "summary": "原始五元组查正向，反向五元组查回包",
+    "symbol": "find()",
+    "detail": "无 NAT 时，网口 0 上的客户端请求和网口 1 上交换了源、目的地址与端口的回复，可以找到同一个会话槽位。",
+    "file": "lib/dataplane/conntrack.c",
+    "start": "static uint32_t find(struct dppd_conntrack *table, const struct dppd_flow_tuple *key, uint16_t ingress)",
+    "end": "link = entry->next[direction];"
+  },
+  {
+    "id": "udp-state",
+    "title": "首个回包怎样得到 ESTABLISHED",
+    "summary": "先把 seen_reply 写入候选状态",
+    "symbol": "dppd_conntrack_begin()",
+    "detail": "校验通过的回包按 ESTABLISHED 匹配 ACL。如果这个回包被丢弃，候选不会提交，下个正向包仍按 NEW 匹配。",
+    "file": "lib/dataplane/conntrack.c",
+    "start": "table->pending.view.seen_reply |= attempt->reply;",
+    "end": "attempt->state = table->pending.view.seen_reply ? DPPD_CT_ESTABLISHED : DPPD_CT_NEW;"
+  },
+  {
+    "id": "finish-decision",
+    "title": "策略拒绝就取消候选",
+    "summary": "当前包不能转发时，finish 接收 accept = false",
+    "symbol": "dppd_conntrack_finish()",
+    "detail": "routed_decide() 给出转发决定。只要不能转发，候选就被取消。这里传入的出口 0 是占位。",
+    "file": "lib/dataplane/worker.c",
+    "start": "routed_decide(runtime, ingress->port_id, parsed, &policy, decision, counts);",
+    "end": "dppd_conntrack_finish(&attempt, 0, false);"
+  },
+  {
+    "id": "commit",
+    "title": "把候选写入正式槽位",
+    "summary": "更新计数和超时，新会话还要插入两个索引",
+    "symbol": "table->entries[table->pending_slot]",
+    "detail": "finish 确认允许提交且出口检查通过后，才把 pending 写进正式槽位。回包更新已有槽位，沿用原本的查找索引。",
+    "file": "lib/dataplane/conntrack.c",
+    "start": "view->last_seen_ms = table->clock_ms;",
+    "end": "table->entries[table->pending_slot] = table->pending;"
+  },
+  {
+    "id": "tcp-first",
+    "title": "检查 TCP 首包是不是无载荷 SYN",
+    "summary": "没有会话时，取标志低 6 位并检查载荷",
+    "symbol": "(packet->tcp_flags & 0x3fU) != 2",
+    "detail": "SYN 是 0x02，普通 ACK 是 0x10，SYN/ACK 是 0x12。低六位只有 SYN 且没有载荷，才通过这项检查。其他情况返回 -EPROTO。",
+    "file": "lib/dataplane/conntrack.c",
+    "start": "if (rc == 0 && packet->l4_type == DPPD_L4_TCP && ((packet->tcp_flags & 0x3fU) != 2 || has_payload(packet)))",
+    "end": "rc = -EPROTO;"
+  },
+  {
+    "id": "tcp-sequence",
+    "title": "记下客户端的初始序号",
+    "summary": "候选 TCP 状态设为 SYN，序号存入 sequence[0]",
+    "symbol": "table->pending.sequence[0]",
+    "detail": "客户端的 seq 如果是 100，这里先记下 100。候选提交后，服务端 SYN/ACK 要用 ack = 101 来确认这个 SYN。",
+    "file": "lib/dataplane/conntrack.c",
+    "start": ".tcp_state = packet->l4_type == DPPD_L4_TCP ? DPPD_TCP_SYN : DPPD_TCP_NONE};",
+    "end": "table->pending.sequence[0] = ntohl(packet->tcp_sequence_be);"
+  },
+  {
+    "id": "tcp-existing",
+    "title": "已有会话时检查 TCP 状态",
+    "summary": "复制正式记录到 pending，再检查本包是否合法",
+    "symbol": "tcp_transition()",
+    "detail": "查到同一会话后，先复制到候选槽位。根据本包的方向、标志和序号检查状态，再由 finish 决定是否保存本次变化。",
+    "file": "lib/dataplane/conntrack.c",
+    "start": "table->pending = table->entries[table->pending_slot];",
+    "end": "rc = tcp_transition(&table->pending, packet, attempt->reply);"
+  },
+  {
+    "id": "tcp-synack",
+    "title": "检查服务端 SYN/ACK 的确认号",
+    "summary": "回包的 ACK 应等于客户端初始序号加 1",
+    "symbol": "case DPPD_TCP_SYN",
+    "detail": "SYN 占用一个序号，所以确认 100 后期望 101。若回包 seq = 500、ack = 101，把 500 存进 sequence[1]，候选 TCP 状态推进到 SYN_ACK。ACL 此时可见 ESTABLISHED，TCP 还在等第三个包。",
+    "file": "lib/dataplane/conntrack.c",
+    "start": "case DPPD_TCP_SYN:",
+    "end": "entry->view.tcp_state = DPPD_TCP_SYN_ACK;"
+  },
+  {
+    "id": "tcp-ack",
+    "title": "校验客户端最后一个 ACK",
+    "summary": "正向 seq = 101、ack = 501，候选 TCP 状态进入 OPEN",
+    "symbol": "case DPPD_TCP_SYN_ACK",
+    "detail": "seq = 101 接在客户端的 SYN 之后，ack = 501 确认服务端的 SYN。命中这条分支后，finish 提交才会把 OPEN 保存到会话表。",
+    "file": "lib/dataplane/conntrack.c",
+    "start": "case DPPD_TCP_SYN_ACK:",
+    "end": "entry->view.tcp_state = DPPD_TCP_OPEN;"
+  },
+  {
+    "id": "tcp-fin",
+    "title": "连接收到 FIN 后怎样处理",
+    "summary": "记录哪个方向发过 FIN，限制该方向的后续数据",
+    "symbol": "case DPPD_TCP_OPEN / DPPD_TCP_FIN",
+    "detail": "收到 FIN 时记下当前方向。该方向后续带载荷的包会被拒绝，另一方向仍按它自己的状态检查。",
+    "file": "lib/dataplane/conntrack.c",
+    "start": "case DPPD_TCP_OPEN:",
+    "end": "entry->view.tcp_state = DPPD_TCP_FIN;"
+  }
+]

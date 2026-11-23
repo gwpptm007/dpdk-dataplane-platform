@@ -145,7 +145,7 @@ static int writable(struct dppd_flow_store *s)
     return rc != 0 ? rc : s->requests_dirty ? -EUCLEAN : 0;
 }
 
-/** 创建和删除都要收齐实际完成，超时只保留任务，不能据此推断驱动没有留下对象 */
+/** 推进内部任务并取回结果，取到结果返回 0，超时保留任务供后续清理 */
 static int wait_internal(struct dppd_flow_store *s, bool retry, struct dppd_flow_job_result *result)
 {
     uint64_t start = now_ns();
@@ -336,6 +336,7 @@ static int software_unbind(void *context, const struct dppd_flow_shared_count_le
     return lease->owner == 0 ? 0 : dppd_flow_shared_counts_unbind(context, lease);
 }
 
+/** 恢复计数器、表和规则，完成重放后返回 0 */
 static int build(struct dppd_flow_store *s, const struct dppd_flow_store_runtime *runtime)
 {
     const struct dppd_flow_state_config *c = &s->state->config;
@@ -442,6 +443,7 @@ static int build(struct dppd_flow_store *s, const struct dppd_flow_store_runtime
         rc = dppd_flow_service_replay_begin(s->service, s->state->revision);
     if (rc != 0)
         return rc;
+    /** 按规则安装队列分批，每批最多 64 条且不超过队列深度 */
     for (uint32_t q = 0; q < c->queue_count; ++q) {
         uint32_t offset = 0;
         while (offset < s->state->rule_count) {
@@ -451,11 +453,16 @@ static int build(struct dppd_flow_store *s, const struct dppd_flow_store_runtime
                 const struct dppd_flow_state_rule *entry = &s->state->rules[offset];
                 if (entry->queue != q)
                     continue;
+                /** 用文件中的表标识找到本次启动创建的表 */
                 int t = table_slot(s, entry->table_key);
                 requests[count++] = (struct dppd_async_flow_create_request){s->tables[t], entry->rule};
             }
             if (count == 0)
                 continue;
+            /**
+             * 提交成功 → 拿到任务编号 → 等待本批结果
+             * 等待成功且 applied 为真 → 继续下一批
+             */
             rc = dppd_flow_service_replay_submit(s->service, q, requests, count, now_ns(), &s->internal_job);
             if (rc != 0)
                 return rc;
@@ -466,6 +473,7 @@ static int build(struct dppd_flow_store *s, const struct dppd_flow_store_runtime
                 return rc != 0 ? rc : result.status;
         }
     }
+    /** 软件模式在所有批次重放完成后统一构建并发布匹配表 */
     return dppd_flow_service_replay_end(s->service);
 }
 

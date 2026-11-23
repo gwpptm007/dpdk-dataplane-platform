@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>学习笔记 · DPDK</title>
+<style>
+:root { color-scheme: light; --text:#16283a; --muted:#536579; --blue:#185cab; --border:#d9e4ef; }
+* { box-sizing:border-box; }
+body { margin:0; background:#f0f5fa; color:var(--text); font:16px/1.75 "Segoe UI","Microsoft YaHei",sans-serif; }
+a { color:var(--blue); text-underline-offset:3px; }
+header { background:#142e47; color:#fff; }
+.bar { max-width:1120px; margin:auto; padding:14px 24px; display:flex; flex-wrap:wrap; gap:8px 20px; align-items:center; }
+.bar a { color:#e6f0fc; }
+.bar strong { margin-left:auto; }
+nav { background:#fff; border-bottom:1px solid var(--border); }
+.tabs { max-width:1120px; margin:auto; display:flex; gap:5px; padding:0 18px; overflow:auto; }
+.tabs a { white-space:nowrap; padding:11px 12px 9px; text-decoration:none; border-bottom:3px solid transparent; }
+.tabs a[aria-current="page"] { color:#123a68; font-weight:700; border-color:var(--blue); }
+main { max-width:1120px; margin:22px auto 52px; padding:0 16px; }
+.note { padding:clamp(18px,5vw,48px); background:white; border:1px solid var(--border); border-radius:12px; }
+.contents { margin-bottom:18px; padding:8px 14px; border:1px solid var(--border); border-radius:7px; color:var(--muted); }
+summary { cursor:pointer; }
+.contents ul { margin:4px 0; padding-left:22px; }
+h1,h2,h3,h4 { line-height:1.4; scroll-margin-top:14px; }
+h1 { font-size:clamp(24px,4vw,34px); margin:0 0 16px; }
+h2 { margin:34px 0 12px; border-bottom:1px solid var(--border); padding-bottom:8px; }
+h3,h4 { margin:24px 0 8px; }
+h1:target,h2:target,h3:target,h4:target { color:var(--blue); }
+code { font-family:Consolas,monospace; font-size:.9em; }
+p code,li code,td code { padding:2px 4px; background:#edf3fa; border-radius:4px; overflow-wrap:anywhere; }
+pre { margin:14px 0; overflow:auto; background:#152b40; color:#ecf5ff; padding:14px 16px; border-radius:8px; font-size:14px; line-height:1.6; }
+table { display:block; max-width:100%; overflow:auto; border-collapse:collapse; margin:16px 0; }
+th,td { padding:8px 12px; border:1px solid var(--border); text-align:left; vertical-align:top; }
+th { background:#eaf2fb; }
+.note-body img { display:block; max-width:100%; height:auto; border:1px solid var(--border); border-radius:8px; }
+</style>
+</head>
+<body>
+<header><div class="bar"><a href="index.html">← 学习目录</a><strong>DPDK 学习笔记</strong></div></header>
+<nav aria-label="笔记主题"><div class="tabs">__NOTE_TABS__</div></nav>
+<main>__NOTE_ARTICLES__</main>
+<script>
+const notes = [...document.querySelectorAll('.note')];
+const tabs = [...document.querySelectorAll('.tabs a')];
+function showNote() {
+  const hash = decodeURIComponent(location.hash.slice(1));
+  const note = notes.find(item => item.id === hash.split('--')[0]) ?? notes[0];
+  for (const item of notes) item.hidden = item !== note;
+  for (const tab of tabs) {
+    if (tab.hash === '#' + note.id) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
+  }
+  const target = document.getElementById(hash);
+  if (target && target !== note) target.scrollIntoView();
+  else window.scrollTo(0, 0);
+}
+window.addEventListener('hashchange', showNote);
+window.addEventListener('load', showNote);
+showNote();
+</script>
+</body>
+</html>

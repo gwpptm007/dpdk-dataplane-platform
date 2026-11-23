@@ -329,8 +329,8 @@ int dppd_runtime_start(struct dppd_runtime *runtime)
 }
 
 /**
- * 此检查不等待线程，也不调用网卡接口，因此可放在主线程的周期循环中
- * STARTING 是正常短暂阶段；在没有停止或移除请求时结束的线程必须按故障处理
+ * 检查各 worker 的状态和心跳，供主线程发现收包任务异常，不等待任务结束
+ * 正常或正在停止返回 0，意外结束返回 -EIO，心跳超时返回 -ETIMEDOUT
  */
 int dppd_runtime_check_workers(const struct dppd_runtime *runtime)
 {
@@ -342,6 +342,10 @@ int dppd_runtime_check_workers(const struct dppd_runtime *runtime)
     for (uint16_t i = 0; i < runtime->nb_workers; ++i) {
         const unsigned int state = atomic_load_explicit(&runtime->workers[i].state, memory_order_acquire);
 
+        /**
+         * STARTING 或 RUNNING → 继续检查心跳
+         * 其他状态 → 再核对停止请求和设备状态 → 正常停机则通过，否则报错
+         */
         if (state != DPPD_WORKER_STARTING && state != DPPD_WORKER_RUNNING) {
             /**
              * 初次检查后可能才收到停止或移除请求，线程会先看到请求并发布结束状态
@@ -476,8 +480,8 @@ void dppd_runtime_stats_dump(const struct dppd_runtime *runtime)
 
 /**
  * 释放 runtime 拥有的资源，成功返回 0，失败返回负错误码
- * 确认 worker 已退出 → 关闭抓包服务 → 释放邻居等待报文和连接会话 → 关闭设备、释放 mbuf 池
- * 软件规则表和路由由调用方清理，runtime 只通过指针使用它们
+ * 确认 worker 已退出 → 关闭抓包服务 → 销毁自己持有的邻居表和会话表 → 清理网口与 mbuf 池
+ * 软件匹配表和路由由 control 清理，runtime 只借用
  */
 int dppd_runtime_destroy(struct dppd_runtime *runtime)
 {
@@ -487,7 +491,7 @@ int dppd_runtime_destroy(struct dppd_runtime *runtime)
     if (runtime->workers_started) {
         dppd_runtime_request_stop(runtime);
         int waited = dppd_runtime_wait(runtime);
-        /** 未返回的线程仍借用设备和规则，拒绝清理，让正式入口走失败退出 */
+        /** 还有任务未返回时，保留它可能使用的 runtime 资源 */
         if (runtime->workers_started)
             return waited != 0 ? waited : -EBUSY;
     }

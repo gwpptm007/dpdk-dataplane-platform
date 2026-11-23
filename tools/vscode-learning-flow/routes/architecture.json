@@ -1,0 +1,92 @@
+[
+  {
+    "id": "socket",
+    "title": "管理面接收请求",
+    "summary": "主线程在已监听的 Unix socket 上读取一份请求",
+    "symbol": "dppd_management_poll()",
+    "detail": "server->flows 为空时交给普通控制服务，非空时交给统一配置的 flow 管理。这是两种模式的请求分流。",
+    "file": "lib/management/server.c",
+    "start": "received = recv(client, &request, sizeof(request), MSG_TRUNC);",
+    "end": "handled_rc = dppd_management_handle(server->control, server->devices, server->runtime, &request, &response);"
+  },
+  {
+    "id": "apply",
+    "title": "交给控制面处理规则",
+    "summary": "RULE_APPLY 分支把规则和版本条件交给控制服务",
+    "symbol": "dppd_control_apply()",
+    "detail": "以普通模式下一条软件 ACL 为例，入口端口、候选规则和预期旧版本一起传过去。",
+    "file": "lib/management/server.c",
+    "start": "rc = dppd_control_apply(control, request->payload.apply.install_port_id, &request->payload.apply.rule,",
+    "end": "request->payload.apply.expected_generation, &response->payload.apply);"
+  },
+  {
+    "id": "plan",
+    "title": "规划并选择执行位置",
+    "summary": "根据规则、能力和配置选择软件或网卡路径",
+    "symbol": "dppd_plan_rule()",
+    "detail": "软件路径会交给 CPU 匹配表执行。规划器给出执行方案，接着由事务完成实际安装。",
+    "file": "lib/control/control.c",
+    "start": "observe_rule(service, DPPD_RULE_STAGE_PLAN, &candidate, install_port_id, NULL);",
+    "end": "rc = dppd_plan_rule(&planner_context, &candidate, &result->plan);"
+  },
+  {
+    "id": "publish",
+    "title": "发布规则快照",
+    "summary": "把 active 从旧表 A 原子切换到新表 B",
+    "symbol": "atomic_exchange_explicit()",
+    "detail": "软件表在发布前已经构建。之后新查表可以拿到 B，旧表 A 留待读者安全后回收。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "previous = atomic_exchange_explicit(&backend->active, next, memory_order_release);",
+    "end": "previous = atomic_exchange_explicit(&backend->active, next, memory_order_release);"
+  },
+  {
+    "id": "lookup",
+    "title": "worker 用当前的软件表查包",
+    "summary": "读取 active 后，用报文和入口查 ACL 与精确匹配",
+    "symbol": "dppd_acl_classify()",
+    "detail": "这个查表路径读取已发布的快照。规则安装线程同时可以准备下一份，不原地改 worker 正在读的表。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "uint32_t tag = dppd_acl_classify(snapshot_acl(active, backend->capacity), ingress_port, packet);",
+    "end": "uint32_t exact_tag = dppd_exact_classify(snapshot_exact(active, backend->capacity), ingress_port, packet);"
+  },
+  {
+    "id": "quiescence",
+    "title": "worker 报告已用完本轮快照",
+    "summary": "扫完一轮网口后，报告 QSBR 安全点并按间隔更新心跳",
+    "symbol": "dppd_software_backend_worker_quiescent()",
+    "detail": "安全点告诉回收者旧表何时可以回收。心跳告诉主线程 worker 有没有继续跑，两者回答的问题不同。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_software_backend_worker_quiescent(runtime->software_backend, worker->queue_id);",
+    "end": "atomic_store_explicit(&worker->heartbeat_ms, dppd_monotonic_ms(), memory_order_release);"
+  },
+  {
+    "id": "reclaim",
+    "title": "安全后回收旧表",
+    "summary": "QSBR 检查未通过就暂留，通过后才销毁",
+    "symbol": "rte_rcu_qsbr_check()",
+    "detail": "这里由控制侧检查退役快照，可以先处理别的事，后续再重试仍有人读的旧表。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "if (rte_rcu_qsbr_check(backend->qsbr, retired->token, false) == 0) {",
+    "end": "snapshot_destroy(retired->snapshot, backend->capacity);"
+  },
+  {
+    "id": "health",
+    "title": "管理端读取就绪状态",
+    "summary": "HEALTH_GET 汇总 runtime 和控制面的状态",
+    "symbol": "build_health()",
+    "detail": "响应成功只说明拿到了健康信息。是否允许正常运行，还要看健康结果里的 ready 和阻塞原因。",
+    "file": "lib/management/server.c",
+    "start": "case DPPD_MANAGEMENT_HEALTH_GET:",
+    "end": "build_health(control, runtime, &response->payload.health);"
+  },
+  {
+    "id": "telemetry",
+    "title": "更新诊断查询副本",
+    "summary": "复制规则记录与指标，交换供查询线程读取的副本",
+    "symbol": "dppd_telemetry_publish_rules()",
+    "detail": "这一份快照服务于诊断查询。worker 逐包匹配用的是前面发布的 active。",
+    "file": "lib/observability/telemetry.c",
+    "start": "rc = build_snapshot(control, work, capacity, &summary);",
+    "end": "active.publication++;"
+  }
+]

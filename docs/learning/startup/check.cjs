@@ -51,10 +51,33 @@ async function main() {
     async function open(file,fragment='') {const url=pathToFileURL(file).href+fragment;await cdp('Page.navigate',{url});await ready(url);}
     await cdp('Page.enable');await cdp('Runtime.enable');
     await open(directory);
-    check('Directory continuation matches recorded progress',await js(`document.querySelector('#resume-learning').getAttribute('href')===${JSON.stringify(progress.next.href)}`));
+    check('Learning directory links use browser reading pages',await js("[...document.links].every(link=>!new URL(link.href).pathname.endsWith('.md'))"));
+    const notesLink=await js("document.querySelector('.entry[href^=\"notes.html#conntrack--42\"]').href");
+    const reviewLink=await js("document.querySelector('#review-learning').href");
+    if (reviewLink.includes('/notes.html#')) {
+      await js("document.querySelector('#review-learning').click()");await ready(reviewLink);
+      check('Review opens its heading in the visible note',await js("!!document.querySelector('.note:not([hidden]) .note-body :target')"));
+    }
+    await cdp('Page.navigate',{url:notesLink});await ready(notesLink);
+    check('Connection-tracking notes render code and tables',await js("!!document.querySelector('#conntrack:not([hidden]) pre code')&&!!document.querySelector('#conntrack table th')"));
+    await cdp('Emulation.setDeviceMetricsOverride',{width:390,height:900,deviceScaleFactor:1,mobile:false});
+    check('Notes fit a narrow editor group',await js('document.documentElement.scrollWidth<=innerWidth'));
+    for (const id of ['startup','mbuf','rules']) {
+      await js(`document.querySelector('.tabs a[href="#${id}"]').click()`);await pause(60);
+      check(`Show ${id} note`,await js(`document.querySelector('.note:not([hidden])').id===${JSON.stringify(id)}`));
+      if(id!=='rules') check(`${id} diagram is loaded from a local file`,await js(`[...document.querySelectorAll('#${id} img')].some(img=>img.src.endsWith('.svg')&&img.complete&&img.naturalWidth>0)`));
+    }
+    await cdp('Emulation.clearDeviceMetricsOverride');
+    await open(directory);
+    const resumeHref = await js("document.querySelector('#resume-learning').getAttribute('href')");
+    check('Directory continuation matches recorded progress',progress.next.href ? resumeHref === progress.next.href : /^sources\/.+#L\d+$/.test(resumeHref));
     check('Directory does not claim mastery',await js("document.body.innerText.includes('尚未确认理解')"));
-    await js("document.querySelector('#resume-learning').click()");await ready(new URL(progress.next.href,pathToFileURL(directory)).href);
-    check('Directory button opens startup guide',await js("document.querySelectorAll('.step-card').length===6"));
+    await js("document.querySelector('#resume-learning').click()");await ready(new URL(resumeHref,pathToFileURL(directory)).href);
+    if (progress.next.href) {
+      check('Directory button opens the recorded section',await js("document.getElementById(decodeURIComponent(location.hash.slice(1))) !== null"));
+    } else {
+      check('Directory button opens the recorded source line',await js(`document.querySelector(':target code')?.textContent.includes(${JSON.stringify(progress.next.caller_anchor)}) === true`));
+    }
     await open(page);
     check('All six explanations visible without clicking',await js("[...document.querySelectorAll('.step-card')].every(e=>getComputedStyle(e).display!=='none'&&e.getBoundingClientRect().height>0)"));
     check('Only code is initially collapsed',await js("document.querySelectorAll('details').length===6&&[...document.querySelectorAll('details')].every(d=>!d.open)"));

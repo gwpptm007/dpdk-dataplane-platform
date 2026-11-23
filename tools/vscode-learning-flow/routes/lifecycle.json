@@ -1,0 +1,132 @@
+[
+  {
+    "id": "eal",
+    "title": "初始化 DPDK 环境",
+    "summary": "EAL 识别参数、准备逻辑核和设备访问",
+    "symbol": "rte_eal_init()",
+    "detail": "主机上需要的大页、驱动或权限由进程外准备。本次调用失败就退出。",
+    "file": "app/dppd/main.c",
+    "start": "eal_consumed = rte_eal_init(argc, argv);",
+    "end": "return EXIT_FAILURE;"
+  },
+  {
+    "id": "config",
+    "title": "解析本项目的运行参数",
+    "summary": "跳过 EAL 已消耗的参数，再读端口和队列等配置",
+    "symbol": "dppd_config_parse()",
+    "detail": "这时 config 只有用户的要求，真实的端口和队列还要在 runtime 初始化时准备。",
+    "file": "app/dppd/main.c",
+    "start": "argc -= eal_consumed;",
+    "end": "parse_result = dppd_config_parse(argc, argv, &config);"
+  },
+  {
+    "id": "runtime",
+    "title": "准备 runtime",
+    "summary": "把 config 交给运行时，准备 worker 布局与设备",
+    "symbol": "dppd_runtime_init()",
+    "detail": "这个调用会准备收发所需的资源，worker 的入口函数稍后才会提交。",
+    "file": "app/dppd/main.c",
+    "start": "if (dppd_runtime_init(&runtime, &config) != 0)",
+    "end": "goto cleanup_eal;"
+  },
+  {
+    "id": "device",
+    "title": "配置并启动网口",
+    "summary": "设备初始化准备队列、内存池和网口",
+    "symbol": "dppd_devices_init()",
+    "detail": "RX 队列和 mbuf 池在这里接起来。网口启动完成后，worker 的收包循环仍未提交。",
+    "file": "lib/runtime/runtime.c",
+    "start": "rc = dppd_devices_init(&runtime->devices, cfg);",
+    "end": "return rc;"
+  },
+  {
+    "id": "restore",
+    "title": "恢复保存的规则",
+    "summary": "指定状态文件时，在收包开始前重放",
+    "symbol": "dppd_control_persistence_restore()",
+    "detail": "规则恢复失败时，普通错误走清理，仍有对象需要重试清理的情况走恢复隔离。",
+    "file": "app/dppd/main.c",
+    "start": "int restore_rc = dppd_control_persistence_restore(&control, config.state_path);",
+    "end": "if (restore_rc != 0) {"
+  },
+  {
+    "id": "socket",
+    "title": "开管理入口",
+    "summary": "启动本机 socket，供 dppctl 连接",
+    "symbol": "dppd_management_start()",
+    "detail": "这里只准备监听入口，之后由主线程循环处理收到的请求。",
+    "file": "app/dppd/main.c",
+    "start": "if (dppd_management_start(&management, &control, &runtime.devices, &runtime, config.control_socket) != 0) {",
+    "end": "goto cleanup_control;"
+  },
+  {
+    "id": "start",
+    "title": "提交 worker 收包任务",
+    "summary": "各 worker 在选定逻辑核上执行",
+    "symbol": "dppd_runtime_start()",
+    "detail": "成功返回代表任务已提交。worker 完成自身的准备并进入 RUNNING 后才开始正常收发。",
+    "file": "app/dppd/main.c",
+    "start": "if (dppd_runtime_start(&runtime) != 0)",
+    "end": "goto cleanup_telemetry;"
+  },
+  {
+    "id": "loop",
+    "title": "主线程轮询管理请求",
+    "summary": "worker 同时在自己的循环里收发包",
+    "symbol": "dppd_management_poll()",
+    "detail": "管理命令由主线程处理。单条命令的业务结果在响应里，服务循环错误才会让这里跳出。",
+    "file": "app/dppd/main.c",
+    "start": "if (!recovery_isolation && now >= next_stats) {",
+    "end": "break;"
+  },
+  {
+    "id": "stop",
+    "title": "等待 worker 返回",
+    "summary": "发停止请求后必须等待线程结束",
+    "symbol": "dppd_runtime_wait()",
+    "detail": "退出信号先让主线程离开循环。主线程设置 worker 停止标记，再等待工作函数返回。",
+    "file": "app/dppd/main.c",
+    "start": "if (dppd_runtime_wait(&runtime) != 0)",
+    "end": "dppd_runtime_stats_dump(&runtime);"
+  },
+  {
+    "id": "control",
+    "title": "清理规则和路由",
+    "summary": "先释放 control 使用的管理资源",
+    "symbol": "dppd_control_fini()",
+    "detail": "网口这时还可供驱动清理规则。恢复标记的清除还要单独按状态判断。",
+    "file": "app/dppd/main.c",
+    "start": "cleanup_control:",
+    "end": "rc = EXIT_FAILURE;"
+  },
+  {
+    "id": "pools",
+    "title": "确认网口关闭后再释放池",
+    "summary": "还有端口未确认关闭时保留缓冲池",
+    "symbol": "rte_mempool_free()",
+    "detail": "多个网口可能共用一个池。关闭其中一个口后，其他口的驱动仍可能持有池中的 mbuf。",
+    "file": "lib/device/device.c",
+    "start": "if (!all_closed)",
+    "end": "rte_mempool_free(devices->pools[socket_id]);"
+  },
+  {
+    "id": "eal-exit",
+    "title": "最后清理 EAL",
+    "summary": "释放进程的 DPDK 环境并返回退出码",
+    "symbol": "rte_eal_cleanup()",
+    "detail": "cleanup 标签会一路执行到这里。清理失败可能把原先的成功退出改为失败。",
+    "file": "app/dppd/main.c",
+    "start": "if (rte_eal_cleanup() != 0 && rc == EXIT_SUCCESS)",
+    "end": "return rc;"
+  },
+  {
+    "id": "isolate",
+    "title": "需要恢复时先停止 worker",
+    "summary": "保留受限管理入口供查询和重试清理",
+    "symbol": "DPPD_CONTROL_RECOVERY_RESTART_REQUIRED",
+    "detail": "首次隔离时，主线程停止并等待 worker。普通规则残留清理成功后，进入 RESTART_REQUIRED 并结束进程，由外部重启。",
+    "file": "app/dppd/main.c",
+    "start": "if (!recovery_isolation) {",
+    "end": "if (control.recovery_state == DPPD_CONTROL_RECOVERY_RESTART_REQUIRED) {"
+  }
+]

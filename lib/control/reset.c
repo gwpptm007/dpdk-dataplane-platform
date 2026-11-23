@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/** 期望配置在复位前一次保存，规则和对象的版本不变，重试不从可能变化的磁盘重新取数 */
+/** 保存待重建的规则和共享计数定义、版本与拓扑，重试沿用同一份计划 */
 struct dppd_reset_plan {
     struct dppd_transaction_item *items;
     struct dppd_shared_count_spec shared[DPPD_SHARED_COUNT_MAX];
@@ -258,6 +258,10 @@ void dppd_control_device_isolate(struct dppd_control_service *service, int error
     service->recovery_last_error = error != 0 ? error : -EUCLEAN;
 }
 
+/**
+ * 按原计划核对规则和共享计数版本，再清理旧网卡对象
+ * 清理完成且无残留返回 0，失败保留计划和仍登记的对象
+ */
 int dppd_control_device_reset_cleanup(struct dppd_control_service *service)
 {
     if (!dppd_control_device_reset_pending(service))
@@ -274,7 +278,7 @@ int dppd_control_device_reset_cleanup(struct dppd_control_service *service)
     return rc == 0 && residual == 0 ? 0 : failed(service, rc != 0 ? rc : -EUCLEAN, rc != 0 ? rc : -EUCLEAN);
 }
 
-/** 只清理本次重建的有效句柄，正式复位已先删除旧对象，模拟复位则由专用回调使旧对象失效 */
+/** 清理本次重建留下的已登记对象，记录原错误和清理结果 */
 static int cleanup_failed_rebuild(struct dppd_control_service *service, int original)
 {
     uint32_t residual;
@@ -282,6 +286,10 @@ static int cleanup_failed_rebuild(struct dppd_control_service *service, int orig
     return failed(service, original, rc != 0 ? rc : residual != 0 ? -EUCLEAN : 0);
 }
 
+/**
+ * 核对恢复计划后重建硬件对象，成功返回 0，失败返回负错误码
+ * 先创建共享计数，再用规则事务安装引用它的规则
+ */
 static int recover_plan(struct dppd_control_service *service, bool device_reset)
 {
     if (service == NULL)
@@ -306,7 +314,7 @@ static int recover_plan(struct dppd_control_service *service, bool device_reset)
     rc = rebuild_preflight(service, plan);
     if (rc != 0)
         return failed(service, rc, 0);
-    /** 先把全部规则的本地规划做完，不让后面的拓扑或能力错误留下前面新建的共享对象 */
+    /** 全部规则先完成规划，避免规划失败时留下新建的共享计数对象 */
     for (uint32_t i = 0; i < plan->count; ++i) {
         struct dppd_transaction_item *item = &plan->items[i];
         struct dppd_planner_context context = {.topology = service->topology,
@@ -324,6 +332,7 @@ static int recover_plan(struct dppd_control_service *service, bool device_reset)
         if (rc != 0 || residual != 0)
             return failed(service, rc != 0 ? rc : -EUCLEAN, rc != 0 ? rc : -EUCLEAN);
     }
+    /** 规则事务会按原 ID 和版本绑定这里创建的新句柄 */
     for (uint32_t i = 0; i < plan->shared_count; ++i) {
         struct dppd_flow_error error;
         rc = dppd_rte_flow_backend_shared_count_create(&service->rte_flow, &plan->shared[i], &error);
@@ -346,7 +355,7 @@ static int recover_plan(struct dppd_control_service *service, bool device_reset)
         if (rc != 0)
             return cleanup_failed_rebuild(service, rc);
     }
-    /** 正式设备还要核对事件并等待 worker 就绪，重建完成不能提前发布 READY */
+    /** 正式复位先标记硬件对象已重建，等 worker 就绪后再提交恢复计划 */
     if (device_reset) {
         plan->rebuilt = true;
         return 0;
@@ -372,6 +381,7 @@ int dppd_control_device_reset_rebuild(struct dppd_control_service *service)
     return recover_plan(service, true);
 }
 
+/** 核对版本、对象数量和设备状态，通过后释放恢复计划并发布 READY */
 int dppd_control_device_reset_commit(struct dppd_control_service *service)
 {
     if (!dppd_control_device_reset_pending(service))

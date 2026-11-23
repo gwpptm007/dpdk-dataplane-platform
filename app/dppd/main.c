@@ -2,7 +2,7 @@
  * @Author: gwpptm007 wqgwpptm@gmail.com
  * @Date: 2026-10-19 16:38:52
  * @LastEditors: gwpptm007 wqgwpptm@gmail.com
- * @LastEditTime: 2026-11-03 20:11:41
+ * @LastEditTime: 2026-11-17 11:07:43
  * @FilePath: \dpdk-dataplane-platform\app\dppd\main.c
  * @Description: 这是默认设置,请设置`customMade`, 打开koroFileHeader查看配置 进行设置: https://github.com/OBKoro1/koro1FileHeader/wiki/%E9%85%8D%E7%BD%AE
  */
@@ -431,6 +431,10 @@ int main(int argc, char **argv)
         goto cleanup_eal;
     }
 
+    /**
+     * 有 --flow-state → dppd_managed_run 按统一文件恢复，返回后清理 EAL
+     * 无 --flow-state → 继续下面的普通启动，按各自的文件路径恢复规则和路由
+     */
     if (config.flow_state_path[0] != '\0') {
         char error[256];
         if (dppd_config_validate(&config, error, sizeof(error)) != 0) {
@@ -634,20 +638,19 @@ int main(int argc, char **argv)
     if (dppd_runtime_start(&runtime) != 0)
         goto cleanup_telemetry;
 
-    /** 使用 DPDK 单调计时器计算运行时长和统计周期，避免系统时间调整影响判断 */
+    /**
+     * 计数差 ÷ timer_hz = 经过的秒数，毫秒配置需先换算成计数
+     * started_at 记录开始时间，next_stats 记录下一次统计期限，二者都不是毫秒值
+     */
     timer_hz = rte_get_timer_hz();
     started_at = rte_get_timer_cycles();
     next_stats = started_at + (timer_hz * config.stats_period_ms) / 1000U;
     /**
-     * worker 启动后，主线程进入管理循环，与各 lcore 上的报文循环并行执行
-     *
-     * 主线程：检查设备和 worker → 输出统计、清理过期会话 → 处理 dppctl 请求
-     *           → 再查设备事件、轮询规则老化、发布查询快照 → 处理恢复状态 → 休眠
-     * worker：按 queue_id 收包 → process_batch → 报告安全点和心跳 → 下一轮
-     *
-     * 正常运行到达 duration 或收到信号时结束循环；无法继续运行的检查错误也会跳出
-     * 规则清理失败则先停止并等待 worker，保留管理入口供恢复查询和清理重试
-     * 跳出循环后，统一关闭管理入口、停止并等待 worker，再回收共享资源
+     * runtime_start 提交任务后，两条循环并行执行
+     * 主线程 → 检查运行状态 → 统计与维护 → 处理管理请求 → 短暂休眠 → 下一轮
+     * worker → 按自己的 queue_id 收包、处理、发送 → 报告安全点和心跳 → 下一轮
+     * 信号、运行时长到期或致命错误 → 主线程跳出循环 → 请求 worker 停止并等待返回
+     * 恢复隔离则先停止 worker，主线程保留受限管理入口
      */
     while (!stop_signal) {
         const uint64_t now = rte_get_timer_cycles();
@@ -672,10 +675,7 @@ int main(int argc, char **argv)
             break;
         }
 
-        /**
-         * 进入恢复隔离后，不再按普通运行时长退出，也不继续周期性输出转发统计
-         * 这样用户仍有机会查看残留对象并发起清理，避免定时退出丢失本进程的 handle
-         */
+        /** duration_s 为 0 时不限时；隔离期间保留管理入口，不按业务运行时长退出 */
         if (!recovery_isolation && config.duration_s != 0 && now - started_at >= timer_hz * config.duration_s)
             break;
         loop_error = dppd_devices_io_quiesced(&runtime.devices) ? 0 : dppd_devices_poll_links(&runtime.devices);
@@ -694,35 +694,41 @@ int main(int argc, char **argv)
         }
         if (!recovery_isolation && now >= next_stats) {
             dppd_runtime_stats_dump(&runtime);
+            /** 从本轮时间重新安排期限，主线程延迟后不连续补打错过的统计 */
             next_stats = now + (timer_hz * config.stats_period_ms) / 1000U;
         }
         /** 分批清理过期会话，限制本轮工作量，避免长时间占用主线程 */
         if (runtime.conntrack != NULL)
             dppd_conntrack_gc(runtime.conntrack, dppd_monotonic_ms(), 128);
         /**
-         * 普通管理入口在主线程串行处理请求，每轮连接数有预算，处理后继续设备检查
-         * 规则操作的业务错误通过响应交给 dppctl，不等同于本次 poll 的服务处理错误
+         * 主线程：接收 dppctl 请求 → 调用处理函数 → 返回响应，每轮最多接收 16 个连接
+         * 命令执行失败 → response.status 告诉客户端，主循环继续
+         * poll 返回错误 → 跳出主循环，停止并清理
          */
         loop_error = dppd_management_poll(&management);
         if (loop_error != 0) {
             fprintf(stderr, "[dppd] management request processing failed: %d\n", loop_error);
             break;
         }
+        /** 管理请求执行期间也可能发生设备事件，继续规则维护前重新检查 */
         loop_error = dppd_runtime_device_poll(&runtime);
         if (loop_error != 0)
             break;
-        /** AGE 查询失败只保留错误并重试，不把缺少驱动数据当作已经过期 */
+        /** 分批查询带 AGE 的规则，确认过期才删除；查询失败记录错误，留待后续重试 */
         (void)dppd_control_age_poll(&control, dppd_monotonic_ms() * UINT64_C(1000000), DPPD_AGE_POLL_BUDGET);
-        /** 整轮请求处理完再发布规则查询快照，独立查询线程读取这份完整结果 */
+        /** 本轮命令与规则老化处理后，更新 telemetry 查询副本；worker 的匹配表由规则操作另行发布 */
         if (dppd_telemetry_publish_rules(&control) != 0)
             fprintf(stderr, "[dppd] rule telemetry snapshot unavailable\n");
+        /**
+         * 规则状态非 READY
+         *   → 尚未隔离：请求 worker 停止 → 等待返回 → 标记 recovery_isolation
+         *   → 仍需清理：保留管理入口，后续循环处理查询和清理重试
+         *   → RESTART_REQUIRED：清理已完成，以失败状态退出，等待外部重启
+         * 等待失败 → 记录错误并跳出循环，不当作已完成隔离
+         */
         if (control.recovery_state != DPPD_CONTROL_RECOVERY_READY) {
             if (!recovery_isolation) {
-                /**
-                 * 启动之后发生的补偿失败，也要执行与启动恢复失败相同的隔离约束
-                 * 先发送停止请求，再等待已经启动的工作线程结束，之后才处理清理重试
-                 * 停止软件转发不代表硬件残留规则停止工作，硬件对象仍要单独清理
-                 */
+                /** 停止 worker 后，网卡中的残留规则仍需单独清理 */
                 dppd_runtime_request_stop(&runtime);
                 if (dppd_runtime_wait(&runtime) != 0) {
                     loop_error = -EIO;
@@ -732,10 +738,7 @@ int main(int argc, char **argv)
                 fprintf(stderr, "[dppd] rule recovery required; workers stopped\n");
             }
             if (control.recovery_state == DPPD_CONTROL_RECOVERY_RESTART_REQUIRED) {
-                /**
-                 * 残留对象已清理，不在原进程中直接恢复正常服务
-                 * 用失败码退出，让操作者或服务管理器重启并从旧快照重新建立完整状态
-                 */
+                /** 清理完成只表示可以重启，尚未重新安装完整规则 */
                 loop_error = -EUCLEAN;
                 break;
             }
@@ -763,21 +766,21 @@ int main(int argc, char **argv)
         rc = EXIT_SUCCESS;
 
     /**
-     * 按资源依赖释放：查询与管理入口 → control 的规则管理对象和路由 → runtime 的协议与设备 → EAL
-     * 网口关闭后才能释放 mbuf 池，避免驱动仍持有接收或发送缓冲
-     * cleanup_* 是跳转标签，执行后会继续向下清理；启动失败只跳到已完成初始化的那一层
+     * 正常退出 → 从 telemetry 开始清理
+     * 启动失败 → 跳到对应的 cleanup 标签，跳过尚未就绪的资源
+     * 两条路径都从起点向下执行：查询与管理入口 → 规则和路由 → 协议与设备 → EAL
      */
 cleanup_telemetry:
     dppd_telemetry_unregister_runtime();
 cleanup_management:
-    /** stop 可重复调用，启动失败和正常退出都先停止接收新管理请求 */
+    /** 正常退出已关闭管理入口，此处再次调用会直接返回 */
     dppd_management_stop(&management);
 cleanup_control:
     /** 退出窗口也可能收到复位事件，未知句柄不能落入普通 fini 的逐项删除 */
     (void)dppd_runtime_device_poll(&runtime);
-    if (dppd_control_fini(&control) != 0 && rc == EXIT_SUCCESS)//清理路由、软件表与网卡规则、控制面记录
+    if (dppd_control_fini(&control) != 0 && rc == EXIT_SUCCESS)
         rc = EXIT_FAILURE;
-    /** backend 真正释放才证明已删除所有本进程 handle，失败时保留磁盘标记等待下次核对 */
+    /** 网卡规则对象数组已释放才尝试清除恢复标记，旧标记仍由 guard 核对 */
     if (recovery_guard.fd >= 0 && control.rte_flow.objects == NULL && dppd_recovery_guard_clean(&recovery_guard) != 0) {
         fprintf(stderr, "[dppd] recovery guard could not record completed cleanup\n");
         rc = EXIT_FAILURE;

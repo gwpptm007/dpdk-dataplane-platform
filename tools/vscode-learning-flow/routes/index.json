@@ -1,0 +1,252 @@
+[
+  {
+    "id": "architecture",
+    "title": "三面架构总览",
+    "heading": "一条规则怎样从管理面走到网口？",
+    "example": "管理面接请求 → 控制面装规则 → 数据面处理报文",
+    "answer": "主线程既接管理命令，也负责更新规则。worker 循环收包并读取已发布的软件表，统计和就绪状态再通过查询入口返回。",
+    "phases": [
+      {
+        "title": "管理面 · 接收与分发",
+        "lead": "从 dppctl 到 dppd 的 Unix socket，两种启动模式在这里选择各自的处理函数",
+        "steps": ["socket", "apply"],
+        "handover": "请求中的规则与版本条件交给控制服务"
+      },
+      {
+        "title": "控制面 · 规划与发布",
+        "lead": "以普通模式下的软件 ACL 为例",
+        "steps": ["plan", "publish"],
+        "handover": "匹配表发布后，worker 可在下一次查表时读取"
+      },
+      {
+        "title": "数据面 · 查表与安全点",
+        "lead": "worker 独立收发，旧表等读者离开后再由控制侧回收",
+        "steps": ["lookup", "quiescence", "reclaim"],
+        "handover": "worker 状态和规则指标可通过查询入口读取"
+      },
+      {
+        "title": "查询与诊断",
+        "lead": "查看转发是否就绪，以及当前规则和安装指标",
+        "steps": ["health", "telemetry"]
+      }
+    ],
+    "related": ["acl", "packet", "online", "lifecycle", "conntrack"]
+  },
+  {
+    "id": "acl",
+    "title": "ACL 规则随启动恢复",
+    "heading": "重启后，这条 ACL 还会丢包吗？",
+    "example": "UDP 目的端口 9000 → DROP + COUNT",
+    "answer": "规则已保存且恢复成功，同样的包仍会被丢弃。新进程从零开始累计 COUNT。",
+    "phases": [
+      {
+        "title": "启动时恢复",
+        "lead": "主线程把磁盘里的规则重建为软件匹配表",
+        "steps": [
+          "mode",
+          "open",
+          "read",
+          "replay-input",
+          "replay"
+        ],
+        "handover": "重放成功，匹配表可用"
+      },
+      {
+        "title": "交给 worker",
+        "lead": "runtime 记下匹配表的地址，再提交 worker 任务",
+        "steps": [
+          "bind",
+          "start"
+        ],
+        "handover": "进入运行阶段，worker 收到报文"
+      },
+      {
+        "title": "逐包执行",
+        "lead": "查表得出处理决定，由 worker 执行",
+        "steps": [
+          "worker",
+          "match"
+        ]
+      }
+    ],
+    "branches": [
+      {
+        "label": "要求丢弃",
+        "step": "free",
+        "tone": "denied"
+      },
+      {
+        "label": "未要求丢弃",
+        "step": "egress",
+        "tone": "allowed"
+      }
+    ]
+  },
+  {
+    "id": "packet",
+    "title": "一个包怎样收发",
+    "heading": "从网口取出的包，最后归谁？",
+    "example": "同一出口准备发 3 个包，驱动接收了前 2 个",
+    "answer": "前 2 个 mbuf 交给驱动，worker 释放剩下的 1 个。",
+    "phases": [
+      {
+        "title": "取包和解析",
+        "lead": "worker 从自己的 RX 队列取一批 mbuf",
+        "steps": [
+          "rx",
+          "parse"
+        ],
+        "handover": "取出字段，开始决定每个包的去向"
+      },
+      {
+        "title": "逐包决定去向",
+        "lead": "查软件规则，再按配置选择出口",
+        "steps": [
+          "match",
+          "egress",
+          "rewrite"
+        ],
+        "handover": "有出口的包归入待发送批次"
+      },
+      {
+        "title": "按出口批量提交",
+        "lead": "同一出口的多个包只提交一次",
+        "steps": [
+          "queue",
+          "flush",
+          "send"
+        ]
+      }
+    ],
+    "branches": [
+      {
+        "label": "驱动接收的前 sent 个",
+        "step": "accepted",
+        "tone": "allowed"
+      },
+      {
+        "label": "剩下 count − sent 个",
+        "step": "unsent",
+        "tone": "denied"
+      }
+    ]
+  },
+  {
+    "id": "online",
+    "title": "在线安装一条 ACL",
+    "heading": "一条 acl-set 怎样变成生效的规则？",
+    "example": "普通管理入口 · 新建一条由 CPU 执行的 ACL",
+    "answer": "先通过事务发布匹配表，再更新规则记录。有状态文件时还会尝试写盘，保存结果和转发生效处在两个时刻。",
+    "phases": [
+      {
+        "title": "把命令送进 dppd",
+        "lead": "dppctl 构造请求，通过本机管理 socket 发送",
+        "steps": [
+          "request",
+          "send",
+          "dispatch"
+        ],
+        "handover": "主线程接到规则创建请求"
+      },
+      {
+        "title": "规划并安装",
+        "lead": "分配新版本，选择软件路径，依次准备和发布",
+        "steps": [
+          "plan",
+          "run",
+          "prepare",
+          "publish"
+        ],
+        "handover": "新匹配表已交给 worker"
+      },
+      {
+        "title": "记录与保存",
+        "lead": "更新查询用的规则记录，有状态文件时再保存",
+        "steps": [
+          "record",
+          "persist",
+          "reply"
+        ]
+      }
+    ],
+    "variants": [
+      { "label": "提交失败时", "step": "rollback" }
+    ]
+  },
+  {
+    "id": "lifecycle",
+    "title": "程序从启动到退出",
+    "heading": "dppd 从启动到退出做了什么？",
+    "example": "普通启动路径 · 主线程管理，worker 收发",
+    "answer": "看网口什么时候准备好、worker 什么时候启动、退出时资源为什么按顺序释放。",
+    "phases": [
+      {
+        "title": "准备环境与网口",
+        "lead": "先初始化 EAL，再解析本项目参数和准备收发资源",
+        "steps": [
+          "eal",
+          "config",
+          "runtime",
+          "device"
+        ],
+        "handover": "设备已配置，进入管理服务准备"
+      },
+      {
+        "title": "准备管理并启动收发",
+        "lead": "恢复已保存的规则，打开管理入口，提交 worker",
+        "steps": [
+          "restore",
+          "socket",
+          "start",
+          "loop"
+        ],
+        "handover": "退出信号、运行期限或故障让主线程结束循环"
+      },
+      {
+        "title": "停止并释放资源",
+        "lead": "先结束 worker 的工作，再释放它用过的资源",
+        "steps": [
+          "stop",
+          "control",
+          "pools",
+          "eal-exit"
+        ]
+      }
+    ],
+    "variants": [
+      { "label": "运行中进入恢复隔离时", "step": "isolate" }
+    ]
+  },
+  {
+    "id": "conntrack",
+    "title": "UDP 与 TCP 连接跟踪",
+    "heading": "程序怎样认出回包属于同一条会话？",
+    "example": "客户端 10.0.0.2:53000 ↔ 服务端 198.51.100.9:9000",
+    "answer": "入口网口和五元组定位会话。每个包先准备候选状态，处理通过后才更新正式记录。TCP 还要核对握手标志和序号。",
+    "phases": [
+      {
+        "title": "UDP 会话怎样查找",
+        "lead": "沿用不带 NAT 的双网口例子，正向从网口 0 进，回包从网口 1 进",
+        "steps": ["enter", "lookup", "udp-state"],
+        "handover": "候选状态交给 ACL 和路由判断"
+      },
+      {
+        "title": "UDP 会话何时写入",
+        "lead": "对照报文被丢弃和候选提交成功时，表中各自留下什么",
+        "steps": ["finish-decision", "commit"],
+        "handover": "换成 TCP，先看还没有会话时允许什么包进来"
+      },
+      {
+        "title": "TCP 首包与握手",
+        "lead": "沿同一个 begin 入口，从 SYN 检查接到已有会话的状态检查",
+        "steps": ["tcp-first", "tcp-sequence", "tcp-existing", "tcp-synack", "tcp-ack"],
+        "handover": "第三个包成功提交后进入 OPEN，随后可以跟踪连接结束"
+      },
+      {
+        "title": "连接怎样结束",
+        "lead": "沿已打开的会话看 FIN 如何影响两个方向",
+        "steps": ["tcp-fin"]
+      }
+    ]
+  }
+]

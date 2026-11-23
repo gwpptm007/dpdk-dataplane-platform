@@ -155,7 +155,7 @@
       "passed": true
     },
     {
-      "name": "Anchor exists: #L514",
+      "name": "Anchor exists: #L518",
       "passed": true
     },
     {
@@ -163,7 +163,7 @@
       "passed": true
     },
     {
-      "name": "Anchor exists: #L570",
+      "name": "Anchor exists: #L574",
       "passed": true
     },
     {
@@ -187,7 +187,7 @@
       "passed": true
     },
     {
-      "name": "Anchor exists: #L634",
+      "name": "Anchor exists: #L638",
       "passed": true
     },
     {
@@ -195,7 +195,7 @@
       "passed": true
     },
     {
-      "name": "Anchor exists: #L580",
+      "name": "Anchor exists: #L658",
       "passed": true
     },
     {
@@ -203,7 +203,7 @@
       "passed": true
     },
     {
-      "name": "Anchor exists: #L537",
+      "name": "Anchor exists: #L594",
       "passed": true
     },
     {
@@ -219,7 +219,7 @@
       "passed": true
     },
     {
-      "name": "Anchor exists: #L756",
+      "name": "Anchor exists: #L759",
       "passed": true
     },
     {
@@ -227,7 +227,7 @@
       "passed": true
     },
     {
-      "name": "Anchor exists: #L374",
+      "name": "Anchor exists: #L378",
       "passed": true
     },
     {
@@ -243,7 +243,7 @@
       "passed": true
     },
     {
-      "name": "Anchor exists: #L639",
+      "name": "Anchor exists: #L722",
       "passed": true
     },
     {
@@ -251,7 +251,7 @@
       "passed": true
     },
     {
-      "name": "Anchor exists: #L407",
+      "name": "Anchor exists: #L411",
       "passed": true
     },
     {
@@ -283,39 +283,95 @@
       "passed": true
     },
     {
-      "name": "Link exists: docs\\learning\\startup\\startup-stop.md",
+      "name": "Link exists: docs\\learning\\notes.html",
       "passed": true
     },
     {
-      "name": "Link exists: docs\\learning\\sources\\app__dppd__main.c.html",
+      "name": "Link exists: docs\\learning\\sources\\lib__runtime__device_recovery.c.html",
       "passed": true
     },
     {
-      "name": "Anchor exists: #L354",
+      "name": "Anchor exists: #L115",
       "passed": true
     },
     {
-      "name": "Link exists: docs\\learning\\startup\\index.html",
+      "name": "Link exists: docs\\learning\\sources\\lib__offload__rte_flow.c.html",
       "passed": true
     },
     {
-      "name": "Anchor exists: #stage-2",
+      "name": "Anchor exists: #L263",
       "passed": true
     },
     {
-      "name": "Link exists: docs\\learning\\sources\\app__dppd__main.c.html",
+      "name": "Link exists: docs\\learning\\sources\\lib__offload__rte_flow.c.html",
       "passed": true
     },
     {
-      "name": "Anchor exists: #L638",
+      "name": "Anchor exists: #L263",
       "passed": true
     },
     {
-      "name": "Link exists: docs\\learning\\sources\\app__dppd__main.c.html",
+      "name": "Link exists: docs\\learning\\sources\\lib__offload__rte_flow.c.html",
       "passed": true
     },
     {
-      "name": "Anchor exists: #L354",
+      "name": "Anchor exists: #L134",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
       "passed": true
     },
     {
@@ -327,15 +383,23 @@
       "passed": true
     },
     {
-      "name": "Link exists: docs\\learning\\startup\\startup-stop.md",
+      "name": "Link exists: docs\\learning\\notes.html",
       "passed": true
     },
     {
-      "name": "Link exists: docs\\learning\\rule-management-principles.md",
+      "name": "Link exists: docs\\learning\\notes.html",
       "passed": true
     },
     {
-      "name": "Link exists: docs\\learning\\startup\\mbuf-cycle.md",
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
       "passed": true
     },
     {
@@ -399,6 +463,106 @@
       "passed": true
     },
     {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
       "name": "Link exists: docs\\learning\\startup\\index.html",
       "passed": true
     },
@@ -407,23 +571,43 @@
       "passed": true
     },
     {
-      "name": "Link exists: docs\\learning\\startup\\index.html",
-      "passed": true
-    },
-    {
-      "name": "Anchor exists: #stage-0",
-      "passed": true
-    },
-    {
-      "name": "Link exists: docs\\learning\\startup\\index.html",
-      "passed": true
-    },
-    {
-      "name": "Anchor exists: #boundaries",
-      "passed": true
-    },
-    {
       "name": "Link exists: docs\\learning\\review.html",
+      "passed": true
+    },
+    {
+      "name": "Learning directory links use browser reading pages",
+      "passed": true
+    },
+    {
+      "name": "Review opens its heading in the visible note",
+      "passed": true
+    },
+    {
+      "name": "Connection-tracking notes render code and tables",
+      "passed": true
+    },
+    {
+      "name": "Notes fit a narrow editor group",
+      "passed": true
+    },
+    {
+      "name": "Show startup note",
+      "passed": true
+    },
+    {
+      "name": "startup diagram is loaded from a local file",
+      "passed": true
+    },
+    {
+      "name": "Show mbuf note",
+      "passed": true
+    },
+    {
+      "name": "mbuf diagram is loaded from a local file",
+      "passed": true
+    },
+    {
+      "name": "Show rules note",
       "passed": true
     },
     {
@@ -435,7 +619,7 @@
       "passed": true
     },
     {
-      "name": "Directory button opens startup guide",
+      "name": "Directory button opens the recorded source line",
       "passed": true
     },
     {

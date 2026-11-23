@@ -662,6 +662,11 @@ static int reset_failure(struct dppd_device_set *devices, struct dppd_device_res
     return error;
 }
 
+/**
+ * worker 退出后，按阶段停止、复位并重新配置整组网口
+ * expected_sequence 是进入复位的事件编号，result 记录阶段、端口位图和实际编号
+ * 全部通过返回 0，失败返回负错误码并保留已执行的驱动操作记录
+ */
 int dppd_devices_reset_reconfigure(struct dppd_device_set *devices, const struct dppd_config *cfg,
     uint64_t expected_sequence, struct dppd_device_reset_result *result)
 {
@@ -677,7 +682,7 @@ int dppd_devices_reset_reconfigure(struct dppd_device_set *devices, const struct
     if (rc != 0)
         return reset_failure(devices, result, rc);
     struct port_configuration plans[DPPD_MAX_PORTS];
-    /** 先核对全组证据，再执行任何 stop，不让第二口的缺失身份在第一口已停止后才暴露 */
+    /** 整组网口完成身份和配置预检后才进入 STOP */
     struct dppd_topology candidate;
     rc = dppd_topology_rediscover_verified(cfg, &devices->topology, &candidate);
     if (rc != 0)
@@ -698,7 +703,7 @@ int dppd_devices_reset_reconfigure(struct dppd_device_set *devices, const struct
         if (rc != 0)
             return reset_failure(devices, result, rc);
     }
-
+    /** 单口停止失败时记录首个错误，事件稳定时仍尝试停止其余网口 */
     result->phase = DPPD_DEVICE_RESET_STOP;
     int stop_error = 0;
     uint16_t stop_error_port = UINT16_MAX;
@@ -739,7 +744,7 @@ int dppd_devices_reset_reconfigure(struct dppd_device_set *devices, const struct
             return reset_failure(devices, result, rc);
         port->configured = false;
         result->reset_ports |= UINT32_C(1) << i;
-        /** 只有 reset 调用窗口内允许新 RESET 证据，记录序号但不确认事件已恢复 */
+        /** reset 返回后可接受新 RESET 事件，后续阶段用更新后的编号继续核对 */
         rc = reset_event_fence(devices, sequence, true, &sequence);
         result->sequence_after = sequence;
         if (rc != 0)
@@ -767,6 +772,7 @@ int dppd_devices_reset_reconfigure(struct dppd_device_set *devices, const struct
         rc = reset_event_fence(devices, sequence, false, NULL);
         if (rc == 0)
             rc = configure_port_queues(port, cfg, devices->pools[port->socket_id], &plans[i], devices, sequence);
+        /** 基础配置已提交时保留该位，供队列配置失败后的清理使用 */
         if (port->configured)
             result->configured_ports |= UINT32_C(1) << i;
         if (rc != 0)
@@ -780,6 +786,7 @@ int dppd_devices_reset_reconfigure(struct dppd_device_set *devices, const struct
         rc = reset_event_fence(devices, sequence, false, NULL);
         if (rc == 0)
             rc = start_configured_port(port, cfg, &plans[i], devices, sequence);
+        /** 驱动已启动网口时保留该位，即使后续 MAC 检查失败 */
         if (port->started)
             result->started_ports |= UINT32_C(1) << i;
         if (rc != 0)
@@ -1012,6 +1019,10 @@ static int verify_teardown_identity(const struct dppd_device_set *devices, uint1
         : -EXDEV;
 }
 
+/**
+ * 注销设备回调 → 核对网口身份并停止、关闭网口 → 释放 mbuf 池
+ * 全部网口关闭后才释放池，成功返回 0，失败返回负错误码
+ */
 int dppd_devices_stop(struct dppd_device_set *devices)
 {
     uint16_t i;
@@ -1100,7 +1111,10 @@ int dppd_devices_stop(struct dppd_device_set *devices)
         port->started = false;
         port->configured = false;
     }
-    /** 多个端口可能共用同一缓冲池，任一 close 失败就不能释放任何共享池 */
+    /**
+     * 全部网口已关闭 → 释放 mbuf 池
+     * 有网口无法确认已关闭 → 保留所有池，驱动可能仍持有其中的 mbuf
+     */
     if (!all_closed)
         return result;
     for (socket_id = 0; socket_id < RTE_MAX_NUMA_NODES; ++socket_id) {

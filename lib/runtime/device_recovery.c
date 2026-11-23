@@ -111,7 +111,7 @@ int dppd_runtime_device_poll(struct dppd_runtime *runtime)
     return rc;
 }
 
-/** 任何失败都保留计划和实际对象，只有事件证明句柄未知时才锁住整个驱动仓库 */
+/** 停止本次恢复并记录错误，返回原错误或 -EUCLEAN */
 static int failed(struct dppd_runtime *runtime, int error)
 {
     struct dppd_device_recovery *recovery = &runtime->device_recovery;
@@ -119,6 +119,10 @@ static int failed(struct dppd_runtime *runtime, int error)
     int stopped = dppd_runtime_wait(runtime);
     struct dppd_device_event_snapshot event;
     observe(runtime, &event);
+    /**
+     * 事件稳定 → 标记需要恢复，保留计划和剩余对象
+     * 设备事件异常 → 隔离网卡规则操作，保留句柄记录
+     */
     if (event.sequence != recovery->status.approved_sequence || event.callbacks_in_flight != 0 || event.overflowed ||
         event.removal_ports != 0 || event.destroy_ports != 0 || dppd_devices_removal_requested(&runtime->devices))
         dppd_control_device_isolate(recovery->control, error);
@@ -134,6 +138,7 @@ static int failed(struct dppd_runtime *runtime, int error)
     return stopped != 0 ? -EUCLEAN : error;
 }
 
+/** 核对设备事件快照与 expected_sequence，允许继续复位时返回 0，其他情况返回负错误码 */
 static int stable_event(struct dppd_runtime *runtime, uint64_t expected_sequence)
 {
     struct dppd_device_event_snapshot event;
@@ -147,7 +152,7 @@ static int stable_event(struct dppd_runtime *runtime, uint64_t expected_sequence
     return event.sequence == expected_sequence ? 0 : -ESTALE;
 }
 
-/** 启动请求成功还不够，等所有 worker 完成实际登记再发布控制面 READY */
+/** 等全部 worker 发布 RUNNING，任务失败、收发再次暂停或超时时返回负错误码 */
 static int wait_workers_ready(struct dppd_runtime *runtime)
 {
     uint64_t started = rte_get_timer_cycles(), budget = rte_get_timer_hz() * 2U;
@@ -169,7 +174,7 @@ static int wait_workers_ready(struct dppd_runtime *runtime)
     return -ETIMEDOUT;
 }
 
-/** 端口重新 start 不等于物理链路已恢复，只有可发送状态才继续重建业务对象 */
+/** 等所有网口达到可发送状态，期间持续核对复位后的设备事件 */
 static int wait_links_ready(struct dppd_runtime *runtime, uint64_t sequence)
 {
     uint64_t started = rte_get_timer_cycles(), budget = rte_get_timer_hz() * 2U;
@@ -192,6 +197,10 @@ static int wait_links_ready(struct dppd_runtime *runtime, uint64_t sequence)
     return -ETIMEDOUT;
 }
 
+/**
+ * 按 expected_sequence 核对本次设备事件，停收发后重建网口和硬件规则
+ * 完成恢复返回 0，检查或恢复失败返回负错误码
+ */
 int dppd_runtime_device_reset(struct dppd_runtime *runtime, uint64_t expected_sequence)
 {
     if (runtime == NULL || !runtime->device_recovery.status.bound)
@@ -201,12 +210,13 @@ int dppd_runtime_device_reset(struct dppd_runtime *runtime, uint64_t expected_se
     int rc = stable_event(runtime, expected_sequence);
     if (rc != 0)
         return rc;
-    /** 未确认旧对象的异常复位没有可移植清理手段，禁止靠再次 reset 或遗忘指针解除 */
+    /** 网卡规则已隔离时，只允许沿已清空旧对象的原计划继续 */
     if (dppd_rte_flow_backend_is_quarantined(&control->rte_flow) &&
         (!recovery->status.planned || !recovery->cleanup_complete ||
             dppd_rte_flow_backend_count(&control->rte_flow) != 0 ||
             dppd_rte_flow_backend_shared_count_count(&control->rte_flow) != 0))
         return -EUCLEAN;
+    /** 先检查管理链路，再核对保存的网口身份和当前拓扑 */
     rc = dppd_devices_check_reset_safety(&runtime->devices);
     if (rc != 0)
         return rc;
@@ -226,6 +236,11 @@ int dppd_runtime_device_reset(struct dppd_runtime *runtime, uint64_t expected_se
         return -EUCLEAN;
     increment(&recovery->status.attempts);
     recovery->status.state = DPPD_DEVICE_RECOVERY_QUIESCING;
+    /**
+     * pause_io → 各收发检查点暂停提交
+     * request_stop → 请求 worker 退出
+     * wait → 确认工作函数已返回，再复查事件编号
+     */
     rc = dppd_devices_pause_io(&runtime->devices, expected_sequence);
     if (rc != 0)
         return failed(runtime, rc);
@@ -244,7 +259,7 @@ int dppd_runtime_device_reset(struct dppd_runtime *runtime, uint64_t expected_se
             return failed(runtime, rc);
         recovery->cleanup_complete = true;
     }
-    /** 仓库清空后再隔离，复位失败也不会出现拿未知旧句柄清理的窗口 */
+    /** 旧句柄清空后隔离驱动操作，网口重建并核对事件后再恢复 */
     dppd_rte_flow_backend_quarantine(&control->rte_flow);
     recovery->status.state = DPPD_DEVICE_RECOVERY_RESETTING;
     struct dppd_device_reset_result result = {0};
@@ -274,6 +289,7 @@ int dppd_runtime_device_reset(struct dppd_runtime *runtime, uint64_t expected_se
     rc = dppd_control_device_reset_rebuild(control);
     if (rc != 0)
         return failed(runtime, rc);
+    /** 恢复 I/O → 提交 worker → 等全部 RUNNING → 提交恢复计划 */
     rc = dppd_devices_resume_after_event(&runtime->devices, result.sequence_after);
     if (rc == 0)
         rc = dppd_runtime_start(runtime);

@@ -1,0 +1,112 @@
+[
+  {
+    "id": "mode",
+    "title": "进入统一配置模式",
+    "summary": "有 --flow-state 时，main 把启动交给 dppd_managed_run()",
+    "symbol": "dppd_managed_run()",
+    "detail": "把启动参数和运行权限检查所需的 scope 一起交进去。这个分支返回后接 EAL 清理。",
+    "file": "app/dppd/main.c",
+    "start": "rc = dppd_managed_run(&config, &managed_scope);",
+    "end": "goto cleanup_eal;"
+  },
+  {
+    "id": "open",
+    "title": "正式打开配置文件",
+    "summary": "预检结束后打开 store，用正式加载的配置继续",
+    "symbol": "dppd_flow_store_open()",
+    "detail": "预检后的临时 state 已释放。这里用 &store 接收持有文件锁和恢复结果的对象。",
+    "file": "lib/runtime/managed.c",
+    "start": "rc = dppd_flow_store_open(config->flow_state_path, NULL, &store);",
+    "end": "dppd_flow_store_config(store, &restored);"
+  },
+  {
+    "id": "read",
+    "title": "加锁重读",
+    "summary": "先拿独占锁，再把文件读成 state",
+    "symbol": "dppd_flow_state_load()",
+    "detail": "预检到拿锁之间，文件可能变化。真正用于恢复的是锁内读到的内容，锁失败会直接返回。",
+    "file": "lib/control/flow_store.c",
+    "start": "int guard = dppd_flow_state_lock(canonical);",
+    "end": "rc = dppd_flow_state_load(canonical, &state);"
+  },
+  {
+    "id": "replay-input",
+    "title": "按队列组织要重放的规则",
+    "summary": "从 state 中取出规则和所属表，装成一批创建请求",
+    "symbol": "dppd_async_flow_create_request",
+    "detail": "文件中保存的是规则内容和表标识。重放时先找到本次启动恢复的表，再构造运行时请求，按队列容量分批。",
+    "file": "lib/control/flow_store.c",
+    "start": "const struct dppd_flow_state_rule *entry = &s->state->rules[offset];",
+    "end": "requests[count++] = (struct dppd_async_flow_create_request){s->tables[t], entry->rule};"
+  },
+  {
+    "id": "replay",
+    "title": "分批重放规则",
+    "summary": "提交文件中的规则，等待这一批实际应用",
+    "symbol": "dppd_flow_service_replay_submit()",
+    "detail": "提交成功只表示任务已受理。wait_internal() 返回成功且 result.applied 为真，才能继续下一批。",
+    "file": "lib/control/flow_store.c",
+    "start": "rc = dppd_flow_service_replay_submit(s->service, q, requests, count, now_ns(), &s->internal_job);",
+    "end": "return rc != 0 ? rc : result.status;"
+  },
+  {
+    "id": "bind",
+    "title": "把匹配表交给 runtime",
+    "summary": "表由 store 持有，runtime 借用同一个地址",
+    "symbol": "dppd_runtime_set_software_backend()",
+    "detail": "这里保存的是指针。后面的 worker 从 runtime 取表，看到的就是重放出来的规则。",
+    "file": "lib/runtime/managed.c",
+    "start": "struct dppd_software_backend *software = dppd_flow_store_software(store);",
+    "end": "dppd_runtime_set_software_backend(&runtime, software);"
+  },
+  {
+    "id": "start",
+    "title": "提交 worker 任务",
+    "summary": "装好匹配表和管理入口后，才提交收包任务",
+    "symbol": "dppd_runtime_start()",
+    "detail": "规则先恢复，worker 后启动。任务提交成功之后，worker 仍要完成自己的准备才能进入收包循环。",
+    "file": "lib/runtime/managed.c",
+    "start": "signal(SIGTERM, stop);",
+    "end": "timeout_exit(rc, store);"
+  },
+  {
+    "id": "worker",
+    "title": "worker 拿匹配表处理当前包",
+    "summary": "routed_decide() 把表、报文字段和结果指针交给决策函数",
+    "symbol": "dppd_pipeline_decide_counted()",
+    "detail": "软件表来自启动时保存的地址。决策函数读取本包的字段，并通过 decision 告诉 worker 怎么处理。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_pipeline_decide_counted(&runtime->snapshot, runtime->software_backend, runtime->ipv4_router, ingress, parsed,",
+    "end": "packet, decision, counts);"
+  },
+  {
+    "id": "match",
+    "title": "规则是否要求丢弃？",
+    "summary": "查表得出 DROP、COUNT 等动作，命中计数在匹配时累计",
+    "symbol": "dppd_software_backend_decide_counted()",
+    "detail": "示例 UDP 包若命中 DROP + COUNT，决策函数写入 DROP / POLICY 并返回。worker 随后执行丢弃。",
+    "file": "lib/dataplane/pipeline.c",
+    "start": "dppd_software_backend_decide_counted(software_backend, ingress_port, packet, &software_decision, counts);",
+    "end": "decision->mark_id = software_decision.mark_id;"
+  },
+  {
+    "id": "free",
+    "title": "释放当前 mbuf",
+    "summary": "worker 更新丢弃统计，继续处理下一包",
+    "symbol": "rte_pktmbuf_free()",
+    "detail": "决策函数只填写结果。真正释放 rx[i] 的位置在 worker，因此同一批的其他包还能继续处理。",
+    "file": "lib/dataplane/worker.c",
+    "start": "} else if (decision.drop_reason == DPPD_DROP_EGRESS)",
+    "end": "continue;"
+  },
+  {
+    "id": "egress",
+    "title": "继续选择出口",
+    "summary": "检查配置的出口选择方式，再决定是否转发",
+    "symbol": "dppd_ipv4_router_lookup()",
+    "detail": "配置了路由就查目的地址和下一跳，否则走静态端口配对。ACL 没要求丢弃，包仍可能因无法选出出口被丢弃。",
+    "file": "lib/dataplane/pipeline.c",
+    "start": "if (router != NULL) {",
+    "end": ": dppd_ipv4_router_lookup(router, packet->ipv4_dst_be, &decision->ipv4);"
+  }
+]

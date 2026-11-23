@@ -75,8 +75,8 @@ PMD 要提前准备接收缓冲，并在收包过程中补充可用缓冲。work
 | --- | --- | --- |
 | 创建池 | [lib/device/device.c:268](../../../lib/device/device.c#L268) · `create_socket_pools()` | 按端口使用的 NUMA 节点创建池，保存到 `devices->pools[]` |
 | RX 关联池 | [lib/device/device.c:512](../../../lib/device/device.c#L512) · `configure_port_queues()` | 将 `pool` 传入 RX queue setup；TX queue setup 不需要这个池参数 |
-| 收到 mbuf 指针 | [lib/dataplane/worker.c:512](../../../lib/dataplane/worker.c#L512) · `process_ingress()` | RX burst 填写指针数组，返回实际收包数 |
-| 逐包处理 | [lib/dataplane/worker.c:272](../../../lib/dataplane/worker.c#L272) · `process_batch()` | 根据结果释放包，或放入出口的待发送数组 |
+| 收到 mbuf 指针 | [lib/dataplane/worker.c:588](../../../lib/dataplane/worker.c#L588) · `process_ingress()` | RX burst 填写指针数组，返回实际收包数 |
+| 逐包处理 | [lib/dataplane/worker.c:314](../../../lib/dataplane/worker.c#L314) · `process_batch()` | 根据结果释放包，或放入出口的待发送数组 |
 | TX 交接与短发送 | [lib/dataplane/worker.c:37](../../../lib/dataplane/worker.c#L37) · `flush_egress()` | 用 `sent` 区分驱动已接收部分和 worker 仍持有的尾部 |
 | 释放仍由 worker 持有的包 | [lib/dataplane/worker.c:13](../../../lib/dataplane/worker.c#L13) · `free_packets()` | 逐个调用 `rte_pktmbuf_free()` |
 | PMD 原理对照 | [队列描述符与 burst 收发](../../dpdk/chapters/04-queues-io.md) | RX 缓冲补充、ethdev 到 PMD 的调用，以及发送完成和回收 |

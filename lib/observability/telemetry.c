@@ -652,7 +652,10 @@ int dppd_telemetry_register(const struct dppd_runtime *runtime, const struct dpp
     return 0;
 }
 
-/** 静态表和指标没有变化时不重建，变化时在锁外复制，最后短锁交换整份副本 */
+/**
+ * 更新 telemetry 使用的规则与指标副本，未变化时跳过，变化时先构建再加锁交换
+ * 供查询线程读取，不改变 worker 使用的匹配表；成功返回 0，失败返回负错误码
+ */
 int dppd_telemetry_publish_rules(const struct dppd_control_service *control)
 {
     struct telemetry_rules summary, previous;
@@ -672,7 +675,7 @@ int dppd_telemetry_publish_rules(const struct dppd_control_service *control)
     capacity = active.capacity;
     previous = active.summary;
     pthread_mutex_unlock(&active.lock);
-    /** 规则安装操作的成功提交也可能没有改变账本，显式对比历史，避免副本漏掉这类变化 */
+    /** 规则版本未变时，操作历史和耗时也可能变化，仍需更新查询副本 */
     dppd_control_rule_latency(control, &latency);
     if (previous.metrics.operations == control->observation.metrics.operations &&
         previous.history.revision == control->observation.history.revision &&

@@ -1,0 +1,102 @@
+[
+  {
+    "id": "rx",
+    "title": "从 RX 队列取一批包",
+    "summary": "用 worker 的 queue_id 取本队列中的包",
+    "symbol": "rte_eth_rx_burst()",
+    "detail": "返回实际收到的 mbuf 指针数。哪怕申请一个批次，也可能只收到 1 个或 0 个。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t count = rte_eth_rx_burst(ingress->port_id, worker->queue_id, packets, worker->runtime->config.burst_size);",
+    "end": "process_batch(worker, ingress, packets, count, false, 0);"
+  },
+  {
+    "id": "parse",
+    "title": "解析当前 mbuf",
+    "summary": "把报文字段读到 packet 中",
+    "symbol": "dppd_packet_parse_mbuf()",
+    "detail": "rx[i] 仍指向原包。packet 保存供规则和路由使用的字段，畸形状态也会交给后续决策。",
+    "file": "lib/dataplane/worker.c",
+    "start": "int parsed = dppd_packet_parse_mbuf(rx[i], &packet);",
+    "end": "packet.neighbor_retry = retry;"
+  },
+  {
+    "id": "match",
+    "title": "查软件规则",
+    "summary": "判断是否丢弃，记录命中及 MARK 等结果",
+    "symbol": "dppd_software_backend_decide_counted()",
+    "detail": "软件规则要求丢弃时会提前返回。这里只写 decision，释放当前包由 worker 完成。",
+    "file": "lib/dataplane/pipeline.c",
+    "start": "dppd_software_backend_decide_counted(software_backend, ingress_port, packet, &software_decision, counts);",
+    "end": "decision->mark_id = software_decision.mark_id;"
+  },
+  {
+    "id": "egress",
+    "title": "选择出口和下一跳",
+    "summary": "配置路由时查询目的地址对应的出口",
+    "symbol": "dppd_ipv4_router_lookup()",
+    "detail": "有路由器时按目的 IP 查路由和邻居，没有时才按入口查静态端口配对。出口选择失败仍可能丢包。",
+    "file": "lib/dataplane/pipeline.c",
+    "start": "if (router != NULL) {",
+    "end": ": dppd_ipv4_router_lookup(router, packet->ipv4_dst_be, &decision->ipv4);"
+  },
+  {
+    "id": "rewrite",
+    "title": "三层路由时改写报文",
+    "summary": "本例走普通路由，按出口和邻居结果改写后才送入发送数组",
+    "symbol": "dppd_ipv4_rewrite() / dppd_ipv6_rewrite()",
+    "detail": "二层 MAC 按出口和下一跳更新。三层递减 TTL 或 Hop Limit，IPv4 还要更新头部校验和。端口配对转发跳过这一步。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (decision.routed && !tracked) {",
+    "end": ": dppd_ipv4_rewrite(&rx[i], &packet, &decision.ipv4, egress->mac.addr_bytes);"
+  },
+  {
+    "id": "queue",
+    "title": "暂存要发往同一出口的包",
+    "summary": "把 mbuf 指针和包长记录在本轮数组中",
+    "symbol": "tx[index]",
+    "detail": "index 对应出口，counts[index] 是该出口当前累计的待发送包数。",
+    "file": "lib/dataplane/worker.c",
+    "start": "tx_lengths[index][counts[index]] = length;",
+    "end": "tx[index][counts[index]++] = rx[i];"
+  },
+  {
+    "id": "flush",
+    "title": "按出口依次提交",
+    "summary": "每个出口单独调用 flush_egress()",
+    "symbol": "flush_egress()",
+    "detail": "不同出口不会混到同一次发送。若某个出口没有待发送包，flush_egress() 会直接返回。",
+    "file": "lib/dataplane/worker.c",
+    "start": "for (uint16_t index = 0; index < runtime->devices.nb_ports; ++index)",
+    "end": "&outputs[index]);"
+  },
+  {
+    "id": "send",
+    "title": "调用 TX burst",
+    "summary": "sent 是驱动实际接收的包数",
+    "symbol": "rte_eth_tx_burst()",
+    "detail": "count 为 3、sent 为 2 时，驱动只接收数组开头的两个 mbuf。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t sent = rte_eth_tx_burst(egress->port_id, worker->queue_id, packets, count);",
+    "end": "output->tx_packets += sent;"
+  },
+  {
+    "id": "accepted",
+    "title": "前两个交给驱动",
+    "summary": "使用事先保存的包长更新发送统计",
+    "symbol": "output->tx_bytes",
+    "detail": "原 mbuf 已交给驱动，worker 只读取独立的 lengths 数组更新字节数。",
+    "file": "lib/dataplane/worker.c",
+    "start": "for (uint16_t i = 0; i < sent; ++i)",
+    "end": "output->tx_bytes += lengths[i];"
+  },
+  {
+    "id": "unsent",
+    "title": "释放未接收的尾部",
+    "summary": "从 packets[sent] 开始归还剩余 mbuf",
+    "symbol": "free_packets()",
+    "detail": "未被驱动接收的包仍由 worker 持有。这一轮把它们计为 TX 丢包并释放。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (sent < count) {",
+    "end": "free_packets(packets + sent, (uint16_t)(count - sent));"
+  }
+]

@@ -847,7 +847,8 @@ int dppd_management_start_flow(struct dppd_management_server *server, struct dpp
 /**
  * 由 dppd 主循环调用，接收一个个管理请求并发送处理结果
  * server 持有监听 socket 和 control/runtime 等服务对象
- * 一轮最多处理 DPPD_MANAGEMENT_POLL_BUDGET 个连接，成功返回 0，服务级错误返回负错误码
+ * 一轮最多接收 16 个连接，无待接收连接或本轮处理结束返回 0，服务处理失败返回负错误码
+ * 命令结果写入 response.status，返回 0 不表示本轮每条命令都成功
  *
  * dppctl exchange：connect → send(request) ──────────────────┐
  *                                                           ▼
@@ -864,7 +865,7 @@ int dppd_management_poll(struct dppd_management_server *server)
     if (server == NULL || !server->started)
         return -EINVAL;
 
-    /* 每轮设置预算，避免持续连接让统计、信号和退出处理长期得不到调度 */
+    /** 限制每轮连接数，让主线程有机会继续设备检查、统计和退出处理 */
     while (handled < DPPD_MANAGEMENT_POLL_BUDGET) {
         struct dppd_management_request request;
         struct dppd_management_response response;
@@ -885,10 +886,7 @@ int dppd_management_poll(struct dppd_management_server *server)
         }
         handled++;
 
-        /*
-         * 监听 socket 可读只表示连接已排队，不保证请求数据已经到达。这里最多等待
-         * 20ms，既消除 connect/send 竞态，也避免异常客户端卡住 daemon 主循环
-         */
+        /** 连接建立后，请求可能尚未发到；单次 poll 等待 20 ms，超时关闭该连接 */
         ready.fd = client;
         ready.events = POLLIN;
         ready.revents = 0;

@@ -15,11 +15,11 @@
 #define DPPD_CONTROL_BATCH_UPDATE_MAX 4U
 
 enum dppd_control_recovery_state {
-    /* 正常运行：desired repository 与 backend 的控制面不变量成立 */
+    /** 规则恢复状态正常 */
     DPPD_CONTROL_RECOVERY_READY = 0,
-    /* 启动重放或在线事务补偿失败，backend 可能仍留有本进程可定位的 flow handle */
+    /** 规则恢复或撤销失败，保留残留对象供清理重试 */
     DPPD_CONTROL_RECOVERY_RECONCILIATION_REQUIRED,
-    /* 残留对象已清除；必须重启后从 snapshot 重新建立完整 desired state */
+    /** 残留对象已清除，须退出重启，从已保存配置重新建立规则 */
     DPPD_CONTROL_RECOVERY_RESTART_REQUIRED,
 };
 

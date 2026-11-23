@@ -296,6 +296,7 @@ int dppctl_conntrack_build(int argc, char **argv, struct dppd_management_request
         return 0;
     }
     if (operation == DPPD_MANAGEMENT_CONNTRACK_LIST || operation == DPPD_MANAGEMENT_ND6_LIST || operation == DPPD_MANAGEMENT_ARP_LIST) {
+        /** 首页可省略参数，续页按 next-id、revision、epoch 的顺序传入上一页结果 */
         if (argc > 4 ||
             (argc >= 2 && number(argv[1], &request->payload.conntrack.after_id) != 0) ||
             (argc >= 3 &&
@@ -527,6 +528,7 @@ bool dppctl_conntrack_print(const struct dppd_management_response *response)
                     : entry->nat         ? "snat"
                                          : "none",
                 entry->dnat_rule_id);
+            /** 计数按正向和回包两列输出，时间值来自服务端的单调时钟 */
             printf(" packets=%" PRIu64 "/%" PRIu64 " bytes=%" PRIu64 "/%" PRIu64 " last-seen-ms=%" PRIu64
                    " expires-ms=%" PRIu64 "\n",
                 entry->packets[0], entry->packets[1], entry->bytes[0], entry->bytes[1], entry->last_seen_ms,

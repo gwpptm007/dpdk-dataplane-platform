@@ -1,0 +1,17 @@
+{
+  "name": "dpdk-learning-flow",
+  "displayName": "DPDK 源码流程",
+  "description": "在 VS Code 中对照 DPDK 流程图和真实源码",
+  "publisher": "dpdk-study-local",
+  "version": "0.5.1",
+  "files": ["extension.js", "steps.json", "routes", "media"],
+  "engines": { "vscode": "^1.85.0" },
+  "activationEvents": ["onUri"],
+  "categories": ["Other"],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "dpdkLearning.open", "title": "打开源码流程", "category": "DPDK" }
+    ]
+  }
+}

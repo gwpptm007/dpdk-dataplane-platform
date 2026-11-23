@@ -136,6 +136,11 @@ int dppd_ipv6_transport_validate(const struct rte_mbuf *mbuf, const struct dppd_
     return rc == 0 ? transport(mbuf, &actual) : rc;
 }
 
+/**
+ * 校验并改写 IPv6 转发报文，成功返回 0，失败返回负错误码
+ * 更新 MAC 和 Hop Limit，translation 非空时同时改写地址、端口和 TCP/UDP 校验和
+ * 需要复制报文时，成功后通过 mbuf 交回新指针
+ */
 int dppd_ipv6_rewrite_flow(struct rte_mbuf **mbuf, const struct dppd_packet *packet,
     const struct dppd_ipv4_forward *forward, const uint8_t source_mac[6], const struct dppd_flow_tuple *translation)
 {
@@ -155,16 +160,8 @@ int dppd_ipv6_rewrite_flow(struct rte_mbuf **mbuf, const struct dppd_packet *pac
             !dppd_ipv6_unicast(translation->destination6, false)))
         return -EINVAL;
     /**
-     * header 暂存将要改写的头部，512 是缓冲区容量，实际读取长度由 size 决定
-     * 普通路由只改 MAC 和 Hop Limit，读取二层头加 IPv6 基础头 40 字节即可
-     * 无 VLAN 时为 14 + 40 = 54 字节，即使带 IPv6 扩展头也无需在这里一并复制
-     * NAT 还要改地址、端口和校验和，因此读取到 TCP 基础头 20 字节或 UDP 头 8 字节末尾
-     * 
-     * 无 VLAN 时
-     * 整包偏移    0～13          14～53
-     *  内容        以太网头       IPv6 基础头
-     *  长度        14 字节        40 字节
-     *              └────── 共读取 54 字节 ──────┘
+     * 普通路由读到 IPv6 基础头末尾，NAT 再读扩展头和 TCP/UDP 基础头
+     * 无 VLAN、有 8 字节扩展头的 UDP：14 + 40 + 8 + 8 = 70 字节
      */
     uint8_t header[512];
     uint16_t size = actual.l2_len + (translation == NULL ? 40 : actual.l3_len + (actual.ip_protocol == 6 ? 20 : 8));
@@ -196,6 +193,10 @@ int dppd_ipv6_rewrite_flow(struct rte_mbuf **mbuf, const struct dppd_packet *pac
     /** Hop Limit 类似 IPv4 的 TTL，每次路由转发减 1，限制报文可经过的跳数 */
     header[actual.l2_len + 7]--;
     if (translation != NULL) {
+        /**
+         * IPv6 基础头：ip + 8 是源地址，ip + 24 是目的地址，各 16 字节
+         * l4 越过扩展头后指向 TCP/UDP 头，源端口和目的端口在 +0 和 +2
+         */
         uint8_t *ip = header + actual.l2_len, *l4 = ip + actual.l3_len;
         unsigned int checksum_offset = actual.ip_protocol == 6 ? 16 : 6;
         uint32_t value = (uint16_t) ~((uint16_t)l4[checksum_offset] << 8 | l4[checksum_offset + 1]);
@@ -208,7 +209,7 @@ int dppd_ipv6_rewrite_flow(struct rte_mbuf **mbuf, const struct dppd_packet *pac
         memcpy(l4 + 2, &translation->destination_port_be, 2);
         memcpy(updated, ip + 8, 32);
         memcpy(updated + 32, l4, 4);
-        /** 地址和端口作为同一组变化增量求和，IPv6 UDP 的结果为零时必须发送全一 */
+        /** 用地址和端口的新旧差值更新校验和，IPv6 UDP 算出 0 时写 0xffff */
         for (unsigned int i = 0; i < sizeof(old); i += 2) {
             value += (uint16_t) ~((uint16_t)old[i] << 8 | old[i + 1]);
             value += (uint16_t)((uint16_t)updated[i] << 8 | updated[i + 1]);

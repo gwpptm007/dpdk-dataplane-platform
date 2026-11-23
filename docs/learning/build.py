@@ -1,5 +1,6 @@
 import html, json, pathlib, re, subprocess, hashlib, os, sys
 from source_audit import ROOT, OUT
+from notes import build_notes, note_href
 H=html.escape
 LEGACY=[
  ("1.1","收发与归属",ROOT/"docs/learning/packet-path/software-packet-learning.html"),
@@ -137,7 +138,22 @@ startup_html=(OUT/"startup/template.html").read_text(encoding="utf-8").replace("
 current_ref=ref(progress["current"]["file"],progress["current"]["fn"])
 next_ref=ref(progress["next"]["file"],progress["next"]["fn"])
 caller_ref=ref(progress["next"]["file"],progress["next"]["caller_fn"],progress["next"]["caller_anchor"],1)
+resume_href=note_href(progress["next"].get("href", caller_ref["sourceHref"]))
 evidence.extend([current_ref,next_ref,caller_ref])
+# Source links shared by the notes stay available after the current section changes.
+files.update({
+    "app/dppctl/conntrack_cli.c",
+    "lib/control/flow_store.c",
+    "lib/control/reset.c",
+    "lib/dataplane/conntrack.c",
+    "lib/device/device.c",
+    "lib/device/safety.c",
+    "lib/device/topology.c",
+    "lib/management/flow_management.c",
+    "lib/offload/rte_flow.c",
+    "lib/offload/rte_flow_backend.c",
+    "lib/runtime/device_recovery.c",
+})
 # Source copies allow actual line anchors to work in an ordinary local browser
 (OUT/"sources").mkdir(exist_ok=True)
 for file in sorted(files):
@@ -145,25 +161,40 @@ for file in sorted(files):
     lines="".join('<div class="line" id="L'+str(i)+'"><a href="#L'+str(i)+'">'+str(i)+'</a><code>'+H(l)+'</code></div>' for i,l in enumerate(text.splitlines(),1))
     body='<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+H(file)+'</title><style>body{font:14px/1.7 Consolas,"Microsoft YaHei",monospace;margin:20px;color:#183047;background:#f7f9fc}.line{display:flex;gap:16px;scroll-margin-top:20px}.line a{min-width:4em;color:#526579;text-align:right}.line code{white-space:pre-wrap;overflow-wrap:anywhere}.line:target{background:#ffe3a4}header{position:sticky;top:0;padding:12px;background:#eef4fb}a{color:#215ba4}</style><header><a href="../index.html">学习目录</a> · '+H(file)+' · 当前源码副本，修改源码后需重新构建</header>'+lines+'</html>'
     (OUT/"sources"/fname(file)).write_text(body,encoding="utf-8")
+build_notes(OUT, {(ROOT/file).resolve(): "sources/"+fname(file) for file in files})
 # Directory keeps both complete chains visible without selecting a step
 cards=""
-for id,title,path in allpages:
+note_cards=[("4.1","连接跟踪怎样认出 UDP 回包","conntrack.md#41-连接跟踪怎样认出-udp-回包"),
+            ("4.2","TCP 首包与握手","conntrack.md#42-tcp-首包怎样建立候选会话"),
+            ("4.3","TCP 会话如何结束","conntrack.md#43-tcp-会话如何结束"),
+            ("4.4","SNAT 怎样建立映射","conntrack.md#44-snat-怎样建立映射"),
+            ("4.5","SNAT 怎样改写报文","conntrack.md#45-snat-怎样改写报文"),
+            ("4.6","DNAT 怎样把请求交给内网服务","conntrack.md#46-dnat-怎样把请求交给内网服务"),
+            ("4.7","IPv6 NAT 怎样改写报文","conntrack.md#47-ipv6-nat-怎样改写报文"),
+            ("4.8","怎样查询一条会话的 NAT 映射","conntrack.md#48-怎样查询一条会话的-nat-映射"),
+            ("5.1","设备复位前怎样确认事件并停止收发","device-recovery.md#51-设备复位前怎样确认事件并停止收发"),
+            ("5.2","为什么要在网口复位前清理旧对象","device-recovery.md#52-为什么要在网口复位前清理旧对象"),
+            ("5.3","网口怎样停止、复位和重新配置","device-recovery.md#53-网口怎样停止复位和重新配置"),
+            ("5.4","网口恢复后怎样重建硬件规则","device-recovery.md#54-网口恢复后怎样重建硬件规则"),
+            ("5.5","worker 恢复后怎样发布 READY","device-recovery.md#55-worker-恢复后怎样发布-ready"),
+            ("5.6","设备复位失败后怎样判断能否重试","device-recovery.md#56-设备复位失败后怎样判断能否重试")]
+for id,title,href in [(id,title,rel(path,OUT)) for id,title,path in allpages]+note_cards:
     status=progress["sections"][id]
-    cards+='<a class="card entry" href="'+H(rel(path,OUT))+'"><h2>'+H(id+" "+title)+'</h2><p class="study-status">'+H(status["status"])+'</p><p>'+H(status["detail"])+'</p></a>'
+    cards+='<a class="card entry" href="'+H(note_href(href))+'"><h2>'+H(id+" "+title)+'</h2><p class="study-status">'+H(status["status"])+'</p><p>'+H(status["detail"])+'</p></a>'
 material=progress.get("material_sync")
-material_links=('''<details id="material-sync"><summary>最近补齐的讲解 · '''+H(material["updated_at"])+'''</summary><p>'''+H(material["description"])+'''</p><ul>'''+''.join('<li><a href="'+H(t["href"])+'">'+H(t["title"])+'</a></li>' for t in material["topics"])+'''</ul></details>''') if material else ''
+material_links=('''<details id="material-sync"><summary>最近补齐的讲解 · '''+H(material["updated_at"])+'''</summary><p>'''+H(material["description"])+'''</p><ul>'''+''.join('<li><a href="'+H(note_href(t["href"]))+'">'+H(t["title"])+'</a></li>' for t in material["topics"])+'''</ul></details>''') if material else ''
 progress_panel='''<section class="card learning-progress" id="learning-progress" aria-labelledby="progress-title">
 <div class="eyebrow">学习进度 · 更新于 <time id="progress-date" datetime="'''+H(progress["updated_at"])+'''">'''+H(progress["updated_at"])+'''</time></div>
 <h2 id="progress-title">当前停在：'''+H(progress["current"]["title"])+'''</h2>
 <p>'''+H(progress["summary"])+'''</p>
 <div class="progress-grid"><div><h3>刚读到哪里</h3><p>'''+H(progress["current"]["description"])+'''</p>
-<p><a href="'''+H(progress["current"]["review_href"])+'''">'''+H(progress["current"].get("review_label","回顾当前内容"))+'''</a> · <a href="'''+H(current_ref["sourceHref"])+'''">'''+H(current_ref["fn"])+''' 源码</a></p></div>
+<p><a id="review-learning" href="'''+H(note_href(progress["current"]["review_href"]))+'''">'''+H(progress["current"].get("review_label","回顾当前内容"))+'''</a> · <a href="'''+H(current_ref["sourceHref"])+'''">'''+H(current_ref["fn"])+''' 源码</a></p></div>
 <div class="next-reading"><h3>下一步：'''+H(progress["next"]["title"])+'''</h3><p>'''+H(progress["next"]["description"])+'''</p>
-<a class="resume-link" id="resume-learning" href="'''+H(progress["next"]["href"])+'''">'''+H(progress["next"].get("link_label","继续学习"))+''' →</a>
+<a class="resume-link" id="resume-learning" href="'''+H(resume_href)+'''">'''+H(progress["next"].get("link_label","继续学习"))+''' →</a>
 <p class="progress-sources"><a href="'''+H(caller_ref["sourceHref"])+'''">'''+H(progress["next"].get("caller_label","查看调用位置"))+'''</a> · <a href="'''+H(next_ref["sourceHref"])+'''">'''+H(next_ref["fn"])+''' 源码</a></p></div></div>
 <p class="progress-note">'''+H(progress["next"]["note"])+'''</p><details><summary>最近这轮走读的调用链</summary><pre>'''+H(progress["recent_flow"])+'''</pre></details>
 '''+material_links+'''<p class="progress-note">'''+H(progress["basis"])+'''；页面点击只切换内容，进度由学习记录维护</p></section>'''
-follow_up=''.join('<li><a href="'+H(s["href"])+'">'+H(s["title"])+'</a>：'+H(s["detail"])+'</li>' for s in progress["follow_up"])
+follow_up=''.join('<li><a href="'+H(note_href(s["href"]))+'">'+H(s["title"])+'</a>：'+H(s["detail"])+'</li>' for s in progress["follow_up"])
 later='；'.join(H(s) for s in progress["later"])
 index='''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DPDK 源码学习目录</title><style>'''+style+'''
 .entries{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin:20px 0}.entry{text-decoration:none}.entry p{font-size:13px;color:var(--muted)}.entry .study-status{font-weight:700;color:var(--blue)}.flows{display:grid;grid-template-columns:1fr 1fr;gap:14px}.learning-progress{margin:20px 0;border-top:4px solid var(--blue)}.learning-progress h2{font-size:22px}.learning-progress h3{font-size:16px;margin:0 0 10px}.progress-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;margin:20px 0}.next-reading{padding:18px;background:#eef4fb;border-radius:8px}.resume-link{display:inline-block;background:var(--blue);color:white;padding:10px 16px;border-radius:6px;text-decoration:none;font-weight:700}.progress-note,.progress-sources{font-size:13px;color:var(--muted)}.progress-sources a{overflow-wrap:anywhere}.learning-progress summary{cursor:pointer;color:var(--blue)}.learning-progress pre{white-space:pre-wrap;overflow-wrap:anywhere}.follow-up li{margin:10px 0}@media(max-width:800px){.entries,.flows,.progress-grid{grid-template-columns:1fr}main{padding:18px}} </style><main>

@@ -775,9 +775,9 @@ int dppd_rte_flow_backend_remove_version(struct dppd_rte_flow_backend *backend, 
 }
 
 /**
- * 恢复隔离期间清理全部残留对象，单个失败时继续处理其余对象
- * residual_objects 返回剩余数量，函数返回首个错误或 0
- * 清空后还需重启并从配置恢复业务规则
+ * 驱动状态可确认时清理旧规则和共享计数对象，单个删除失败后继续扫描
+ * 删除规则 → 释放规则引用 → 清理无引用的共享计数对象
+ * 完成扫描后写出剩余对象数，返回首个错误或 0
  */
 int dppd_rte_flow_backend_reconcile(struct dppd_rte_flow_backend *backend, uint32_t *residual_objects)
 {
