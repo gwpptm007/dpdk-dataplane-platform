@@ -7,7 +7,7 @@
 #include <sys/random.h>
 #include <rte_mbuf.h>
 
-/** 本机 IPv4 地址的运行状态，通过重复地址检测后才能用于 ARP 收发 */
+/** 本机 IPv4 地址及其冲突检测进度 */
 struct local_address {
     /** 本机地址及其所属网口、VLAN 配置 */
     struct dppd_arp_local configuration;
@@ -17,7 +17,7 @@ struct local_address {
     uint8_t state;
     /** 已成功发送的冲突探测与地址通告次数，失败不推进检测进度 */
     uint8_t probes, announcements;
-    /** 毫秒时间点：首次检测的发送时间，发送后改为等待冲突响应的截止时间 */
+    /** 下次探测、通告或发送重试的时间点，单位为毫秒 */
     uint64_t due;
 };
 /** 等待下一跳 MAC 的一个槽位，将原始报文与动态邻居记录关联 */
@@ -271,7 +271,7 @@ int dppd_arp_create_policy(struct dppd_arp **result, const struct dppd_arp_polic
             dppd_arp_destroy(table);
             return -ENODEV;
         }
-        /** 首次检测安排在 now 到 now+1000 毫秒之间，实际发送要等 worker 驱动 tick */
+        /** 初始为 TENTATIVE，首次探测随机等 0～1000 毫秒 */
         owner->due = now + random_value(table) % 1001;
     }
     /** 全部本机地址和 MAC 准备成功，才将表交给 runtime 持有 */
@@ -354,7 +354,7 @@ void dppd_arp_discard_pending(struct dppd_arp *table)
             rte_pktmbuf_free(retired[i]);
 }
 
-/** 该网口配置的本机 IPv4 地址全部为 PREFERRED 才就绪；未启用 ARP 或该口无配置时不限制 */
+/** 启用 ARP 时，网口所有已配置的本机地址都为 PREFERRED 才允许 IPv4 转发 */
 bool dppd_arp_port_ready(struct dppd_arp *table, uint16_t port)
 {
     if (table == NULL)
@@ -368,8 +368,7 @@ bool dppd_arp_port_ready(struct dppd_arp *table, uint16_t port)
     return ready;
 }
 
-
-/** 先核对线缆格式与地址域，再处理冲突和学习，只回应明确配置的本机地址 */
+/** 校验 ARP 报文并检查地址冲突，随后为已就绪的本机地址处理学习和应答 */
 bool dppd_arp_input(struct dppd_arp *table, uint16_t port, const struct rte_mbuf *mbuf,
     const struct dppd_packet *packet, uint64_t now, dppd_arp_send send, void *context)
 {
@@ -398,6 +397,7 @@ bool dppd_arp_input(struct dppd_arp *table, uint16_t port, const struct rte_mbuf
     /** 自己的广播回环不能被当成另一台主机的冲突证据 */
     if (memcmp(arp + 8, owner->mac, 6) == 0)
         goto done;
+    /** 对方声称用了本机 IP，或探测本机仍在检测的 IP → 标记 DUPLICATE */
     bool conflict = false;
     for (uint32_t i = 0; i < table->status.local_count; ++i) {
         struct local_address *candidate = &table->locals[i];
@@ -420,7 +420,7 @@ bool dppd_arp_input(struct dppd_arp *table, uint16_t port, const struct rte_mbuf
         goto done;
     if (arp[7] == 2 && (equal(arp + 14, zero) || memcmp(arp + 18, target->mac, 6) != 0))
         goto invalid;
-    /** 只刷新已由转发请求创建的条目，未请求的广播不能凭空填满缓存或替换已确认 MAC */
+    /** 按入网口和发送方 IPv4 找邻居，解析或探测中的条目接受新 MAC 并重设可达期限 */
     struct dppd_arp_entry *entry = find(table, port, arp + 14);
     if (entry != NULL && (entry->state == DPPD_ARP_INCOMPLETE || entry->state == DPPD_ARP_PROBE)) {
         memcpy(entry->mac, arp + 8, 6);
@@ -436,6 +436,12 @@ done:
     pthread_mutex_unlock(&table->lock);
     return true;
 }
+/**
+ * 按出口和下一跳查动态邻居，缺记录时建立解析条目
+ * REACHABLE → 到期变 STALE → 流量再次查到时进入 DELAY，5 秒后由 tick 发起 PROBE
+ * 可用 MAC → 写入 mac，返回 0；INCOMPLETE → 返回 -EAGAIN，交给调用方暂存
+ * FAILED 冷却中 → 返回 -EHOSTUNREACH
+ */
 int dppd_arp_resolve(struct dppd_arp *table, uint16_t port, const uint8_t address[4], const struct dppd_packet *packet,
     uint64_t now, uint8_t mac[6])
 {
@@ -459,14 +465,14 @@ int dppd_arp_resolve(struct dppd_arp *table, uint16_t port, const uint8_t addres
         goto done;
     }
     entry->used_ms = table->clock;
-    /** 失败冷却 5 秒后，只有再次查询才重启解析；tick 不会自动把 FAILED 改回 INCOMPLETE */
+    /** 失败冷却到期后，由下一次业务查询把邻居重新置为 INCOMPLETE */
     if (entry->state == DPPD_ARP_FAILED && entry->due_ms <= table->clock) {
         entry->probes = 0;
         state(table, entry, DPPD_ARP_INCOMPLETE, table->clock);
     }
     if (entry->state == DPPD_ARP_REACHABLE && entry->due_ms <= table->clock)
         state(table, entry, DPPD_ARP_STALE, 0);
-    /** 实际使用 STALE 才安排 5 秒后的探测，当前包仍可沿用 MAC；无流量时不主动进入 DELAY */
+    /** 第一次用到 STALE 时才开始等 5 秒，DELAY 和 PROBE 期间照常返回旧 MAC */
     if (entry->state == DPPD_ARP_STALE)
         state(table, entry, DPPD_ARP_DELAY, table->clock + 5000);
     if (entry->state == DPPD_ARP_INCOMPLETE)
@@ -479,9 +485,9 @@ done:
     pthread_mutex_unlock(&table->lock);
     return rc;
 }
-
-
-/** 三次探测和两次通告分步执行，发送失败保持等待，检测出冲突后由管理员修正配置 */
+/** 定时推进本机地址检测与通告，并处理邻居老化、回收和探测
+ * TENTATIVE → 成功探测 3 次 → 等 2 秒 → 首次通告成功后进入 PREFERRED，再发一次通告
+ */
 void dppd_arp_tick(struct dppd_arp *table, uint64_t now, dppd_arp_send send, void *context)
 {
     if (table == NULL)
@@ -539,7 +545,7 @@ void dppd_arp_tick(struct dppd_arp *table, uint64_t now, dppd_arp_send send, voi
             table->status.failed++;
             continue;
         }
-        /** 刷新时重新广播，允许下一跳换网卡后返回新 MAC，重试次数仍然有限 */
+        /** 首次解析和旧 MAC 刷新都发广播请求，每隔 1 秒尝试一次，发送失败也计次 */
         (void)transmit(table, owner, 1, owner->configuration.address, entry->address, NULL, send, context);
         entry->probes++;
         entry->due_ms = table->clock + 1000;
@@ -547,6 +553,7 @@ void dppd_arp_tick(struct dppd_arp *table, uint64_t now, dppd_arp_send send, voi
 done:
     pthread_mutex_unlock(&table->lock);
 }
+/** 将原始 mbuf 放入有上限的等待队列，返回 0 时由队列接管，失败时交回调用方处理 */
 int dppd_arp_hold(struct dppd_arp *table, uint16_t port, const uint8_t address[4], struct dppd_arp_pending pending,
     uint64_t now)
 {
@@ -585,10 +592,10 @@ int dppd_arp_hold(struct dppd_arp *table, uint16_t port, const uint8_t address[4
     return rc;
 }
 /**
- * 按 queue 取出本队列一个可处理的等待包，now 用于判断重试和超时，pending 接收记录
- * 可取出：邻居已有 MAC、INCOMPLETE 重试到期、报文或邻居记录失效
- * true → 复制记录并清空槽位，mbuf 交回调用方，expired 表示须丢弃；不保证可直接转发
- * false → 当前没有可取记录，不等待，调用方不能使用 pending 中的内容
+ * 按 queue 取回一个等待包，用 now 检查重试时点和截止时间
+ * MAC 可用、到了重试时间或记录失效 → 取出并清空槽位
+ * 返回 true 时原 mbuf 交给调用方，expired 为真时由调用方释放
+ * 返回 false 表示本轮没有可取的包
  */
 bool dppd_arp_take(struct dppd_arp *table, uint16_t queue, uint64_t now, struct dppd_arp_pending *pending)
 {
@@ -607,7 +614,7 @@ bool dppd_arp_take(struct dppd_arp *table, uint16_t queue, uint64_t now, struct 
         for (uint32_t j = 0; j < DPPD_ARP_LIMIT; ++j)
             if (table->entries[j].id == waiting->neighbor_id)
                 entry = &table->entries[j];
-        /** 超时、邻居记录消失或解析已失败的包也要取出，标记 expired 后交给调用方释放 */
+        /** 包已到期、邻居记录消失或解析失败 → 标记 expired，交回原 worker 释放 */
         bool expired = waiting->packet.expires_ms <= table->clock || entry == NULL || entry->state == DPPD_ARP_FAILED;
         /** 仍在等待 MAC 且未到重试时间才继续留队；MAC 已可用或记录失效时可提前取出 */
         if (!expired && entry->state == DPPD_ARP_INCOMPLETE && waiting->retry_ms > table->clock)

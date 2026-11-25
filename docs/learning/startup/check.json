@@ -287,35 +287,95 @@
       "passed": true
     },
     {
-      "name": "Link exists: docs\\learning\\sources\\lib__runtime__device_recovery.c.html",
+      "name": "Link exists: docs\\learning\\sources\\lib__dataplane__arp.c.html",
       "passed": true
     },
     {
-      "name": "Anchor exists: #L115",
+      "name": "Anchor exists: #L491",
       "passed": true
     },
     {
-      "name": "Link exists: docs\\learning\\sources\\lib__offload__rte_flow.c.html",
+      "name": "Link exists: docs\\learning\\sources\\lib__control__flow_store.c.html",
       "passed": true
     },
     {
-      "name": "Anchor exists: #L263",
+      "name": "Anchor exists: #L1751",
       "passed": true
     },
     {
-      "name": "Link exists: docs\\learning\\sources\\lib__offload__rte_flow.c.html",
+      "name": "Link exists: docs\\learning\\sources\\lib__control__flow_store.c.html",
       "passed": true
     },
     {
-      "name": "Anchor exists: #L263",
+      "name": "Anchor exists: #L1751",
       "passed": true
     },
     {
-      "name": "Link exists: docs\\learning\\sources\\lib__offload__rte_flow.c.html",
+      "name": "Link exists: docs\\learning\\sources\\lib__control__flow_store.c.html",
       "passed": true
     },
     {
-      "name": "Anchor exists: #L134",
+      "name": "Anchor exists: #L1733",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
       "passed": true
     },
     {
@@ -460,6 +520,118 @@
     },
     {
       "name": "Link exists: docs\\learning\\startup\\index.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
       "passed": true
     },
     {

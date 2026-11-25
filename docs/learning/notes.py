@@ -14,6 +14,9 @@ NOTES = {
     "conntrack.md": ("conntrack", "连接跟踪"),
     "startup/startup-stop.md": ("startup", "启动、运行与停止"),
     "device-recovery.md": ("device-recovery", "设备复位与恢复"),
+    "hardware-rules.md": ("hardware-rules", "硬件规则"),
+    "project-review.md": ("project-review", "源码复盘"),
+    "ipv4-arp.md": ("ipv4-arp", "IPv4 动态 ARP"),
     "startup/mbuf-cycle.md": ("mbuf", "mbuf 内存池与收发"),
     "rule-management-principles.md": ("rules", "规则管理原理"),
 }

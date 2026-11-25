@@ -473,7 +473,7 @@ done:
     return rc;
 }
 
-/** 一个阶段只跟踪一组完成凭据，切换前保存另一组实际状态，不按规则 ID 猜测句柄 */
+/** 在新旧规则句柄之间切换，保留旧规则的队列和实际状态供删除或恢复使用 */
 static void select_update_flows(struct dppd_flow_service *service, struct flow_job *job, bool old)
 {
     if (!job->result.update || job->old_phase == old)
@@ -567,7 +567,7 @@ static int software_publish(struct dppd_flow_service *service, struct flow_job *
     return dppd_software_backend_change_batch(service->config.software, changes, job->result.count);
 }
 
-/** 实际结果齐全后先提交软件完整快照，再执行不分配内存的账本发布，失败前不产生成功回执 */
+/** 按模式发布匹配表，再更新可查询的规则和版本，成功后完成任务 */
 static int publish(struct dppd_flow_service *service, struct flow_job *job)
 {
     struct dppd_rule rules[64];
@@ -640,6 +640,7 @@ static int publish(struct dppd_flow_service *service, struct flow_job *job)
     return 0;
 }
 
+/** 切换到旧规则的句柄并提交异步删除，已提交的删除计入 waiting */
 static void delete_originals(struct dppd_flow_service *service, struct flow_job *job, uint64_t now_ns)
 {
     select_update_flows(service, job, true);
@@ -707,7 +708,7 @@ static void activate(struct dppd_flow_service *service, struct flow_job *job, ui
     job->state = JOB_CREATE_WAIT;
 }
 
-/** 下层已经核对完成标签，这里再次核对队列、规则、任务和 flow 凭据，防止串到其他批次 */
+/** 核对完成结果属于当前任务的哪一条规则，记下结果并将待完成数减一 */
 static void receive(struct dppd_flow_service *service, uint32_t queue, const struct dppd_async_flow_result *result)
 {
     uint32_t slot = dppd_slot_index_find(&service->owners, result->rule_id, 0);
@@ -743,7 +744,7 @@ static void receive(struct dppd_flow_service *service, uint32_t queue, const str
     }
 }
 
-/** 所有创建完成都收齐后才能清理句柄，清理失败继续保留任务、逻辑额度及模板保护 */
+/** 收齐创建结果后，删除仍需清理的规则句柄，清理失败时保留任务、句柄和关联资源 */
 static void cleanup(struct dppd_flow_service *service, struct flow_job *job, uint64_t now_ns)
 {
     uint32_t remaining = 0;
@@ -782,7 +783,7 @@ static void cleanup(struct dppd_flow_service *service, struct flow_job *job, uin
     }
 }
 
-/** 删除失败时按原队列和精确旧版本补回缺失流，硬件历史计数不承诺恢复 */
+/** 保留仍可用的旧规则，按原模板、队列和版本补建已删掉的旧规则 */
 static void restore(struct dppd_flow_service *service, struct flow_job *job, uint64_t now_ns)
 {
     struct dppd_async_flow_create_request requests[64];
@@ -830,7 +831,12 @@ static void restore(struct dppd_flow_service *service, struct flow_job *job, uin
     }
 }
 
-/** 每次只推进一个可执行阶段，不在控制线程里忙等硬件或无限重复失败的补偿 */
+/**
+ * 等待当前阶段的结果收齐，再推进任务
+ *
+ * 更新成功 → 新规则全部创建 → 旧规则全部删除 → 发布新版本
+ * 更新失败 → 清理新句柄 → 补建缺失的旧规则
+ */
 static void advance(struct dppd_flow_service *service, struct flow_job *job, uint64_t now_ns)
 {
     if (job->waiting != 0)
@@ -972,7 +978,7 @@ int dppd_flow_service_cancel(struct dppd_flow_service *service, const struct dpp
     return rc;
 }
 
-/** 只重试仍能精确定位的清理，账本发布异常或陌生完成不能靠普通重试清除 */
+/** 让可定位的残留任务回到清理阶段，规则记录发布状态未知时返回 -EUCLEAN */
 int dppd_flow_service_retry(struct dppd_flow_service *service)
 {
     int rc = 0;

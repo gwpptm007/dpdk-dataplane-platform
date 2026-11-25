@@ -30,7 +30,46 @@
         "steps": ["health", "telemetry"]
       }
     ],
-    "related": ["acl", "packet", "online", "lifecycle", "conntrack"]
+    "related": ["project-review", "acl", "packet", "online", "lifecycle", "conntrack", "hardware-rules", "ipv4-arp"]
+  },
+  {
+    "id": "project-review",
+    "title": "UDP 9000 规则全流程复盘",
+    "heading": "收到 UDP 9000 就丢弃，这条规则是怎样生效的？",
+    "example": "7.1 · 网口 0 · 规则 20 · 对照软件查表和驱动安装",
+    "answer": "从命令跟到安装，再找报文在哪里丢弃。最后沿设备复位路径查看已安装的驱动规则怎样重建。",
+    "phases": [
+      {
+        "title": "命令进入 dppd",
+        "lead": "两条独立示例使用相同的匹配条件和 DROP 动作",
+        "steps": ["review-acl", "review-filter", "review-send", "review-dispatch"],
+        "handover": "规则定义和安装策略一起交给控制面"
+      },
+      {
+        "title": "确定安装位置",
+        "lead": "从计划选择到实际安装记录",
+        "steps": ["review-plan", "review-fallback", "review-status"],
+        "handover": "先跟软件路径，看 worker 在哪一步丢包"
+      },
+      {
+        "title": "软件查表与丢包",
+        "lead": "控制面发布 active，worker 逐包读取",
+        "steps": ["review-publish", "review-classify", "review-drop", "review-free"],
+        "handover": "换到驱动安装的对照场景"
+      },
+      {
+        "title": "驱动规则的校验和创建",
+        "lead": "网口、匹配条件和动作交给驱动",
+        "steps": ["review-driver-validate", "review-driver-create"],
+        "handover": "如果已安装的驱动规则遇到设备复位，沿保存的定义重建"
+      },
+      {
+        "title": "复位后恢复驱动规则",
+        "lead": "保存原定义，重新取得句柄，等 worker 就绪",
+        "steps": ["review-capture", "review-rebuild", "review-resume"]
+      }
+    ],
+    "related": ["architecture", "online", "packet", "hardware-rules"]
   },
   {
     "id": "acl",
@@ -171,7 +210,8 @@
     ],
     "variants": [
       { "label": "提交失败时", "step": "rollback" }
-    ]
+    ],
+    "related": ["hardware-rules"]
   },
   {
     "id": "lifecycle",
@@ -248,5 +288,113 @@
         "steps": ["tcp-fin"]
       }
     ]
+  },
+  {
+    "id": "ipv4-arp",
+    "title": "IPv4 动态 ARP",
+    "heading": "下一跳的 MAC 怎样学到，又怎样刷新？",
+    "example": "8.1～8.5 · 出口 1，本机地址 198.51.100.1，下一跳 198.51.100.2",
+    "answer": "首次解析时原队列可以暂存业务包。已有 MAC 老化时，业务包可以沿用旧地址，定时轮询负责重新探测。",
+    "phases": [
+      {
+        "title": "根据路由结果查 ARP",
+        "lead": "出口和下一跳已经选出，接下来补齐目的 MAC",
+        "steps": ["arp-route", "arp-resolve", "arp-state"],
+        "handover": "邻居尚在解析时，当前包进入等待路径"
+      },
+      {
+        "title": "暂存原业务包",
+        "lead": "保存原入口、队列号和 mbuf 指针",
+        "steps": ["arp-hold", "arp-limit"],
+        "handover": "收包循环继续，定时逻辑推进 ARP 请求"
+      },
+      {
+        "title": "另外发送 ARP 请求",
+        "lead": "对下一跳发请求，等待中的业务包保留在原队列",
+        "steps": ["arp-request", "arp-send"],
+        "handover": "应答到达时先更新邻居，再由原 worker 取回业务包"
+      },
+      {
+        "title": "8.2 收到应答后继续处理",
+        "lead": "应答更新共享邻居表，业务包由原队列取回",
+        "steps": ["arp-receive", "arp-learn", "arp-queue-owner", "arp-pop", "arp-retry"],
+        "handover": "换成一直没有应答，追踪邻居失败和原包释放"
+      },
+      {
+        "title": "8.3 没有应答时释放等待包",
+        "lead": "分别跟踪邻居的探测时点和业务包的截止时间",
+        "steps": ["arp-timeout-probe", "arp-timeout-deadline", "arp-timeout-mark", "arp-timeout-free", "arp-timeout-restart"],
+        "handover": "换成已有 MAC 的邻居，看看地址过期后能否继续转发"
+      },
+      {
+        "title": "8.4 已有 MAC 老化后重新探测",
+        "lead": "业务包先用旧 MAC 转发，定时轮询再发请求刷新它",
+        "steps": ["arp-aging-stale", "arp-aging-use", "arp-aging-forward", "arp-aging-probe", "arp-aging-refresh"],
+        "handover": "发探测前要确认本机地址就绪，接着看本机地址怎样通过检测"
+      },
+      {
+        "title": "8.5 本机 IPv4 地址的检测和通告",
+        "lead": "第一次通告成功时地址就绪，冲突后由 worker 检查 IPv4 收发",
+        "steps": ["arp-local-start", "arp-local-announce", "arp-local-conflict", "arp-local-ready", "arp-local-ingress", "arp-local-egress"]
+      }
+    ],
+    "related": ["packet", "project-review"]
+  },
+  {
+    "id": "hardware-rules",
+    "title": "硬件规则安装与探测",
+    "heading": "一条 UDP 丢弃规则怎样交给网卡驱动？",
+    "example": "6.1～6.8 · 同步安装、共享计数与异步创建和更新",
+    "answer": "沿规则的转换、同步安装和驱动能力探测，查看异步创建如何确认结果、清理失败，以及更新如何替换旧规则。",
+    "phases": [
+      {
+        "title": "校验前转换规则",
+        "lead": "从复位后的重建事务接到网口驱动校验",
+        "steps": ["rebuild", "validate", "pattern", "actions"],
+        "handover": "校验通过并准备好记录槽位后，事务进入 commit"
+      },
+      {
+        "title": "创建并记下句柄",
+        "lead": "提交时重新转换规则，驱动返回的句柄用于后续管理",
+        "steps": ["commit", "create"],
+        "handover": "单独查询驱动支持情况，可以走 probe-filter"
+      },
+      {
+        "title": "查询驱动支持情况",
+        "lead": "对照同一条规则的缓存命中与重新询问",
+        "steps": ["probe-request", "probe-query", "cache-hit", "driver-query", "cache-store"],
+        "handover": "接回设备复位重建，看看带共享计数的规则怎样安装"
+      },
+      {
+        "title": "6.4 绑定共享计数器",
+        "lead": "规则 10、20 都引用计数器 100，各自的第一个动作使用同一个驱动句柄",
+        "steps": ["shared-create", "shared-resolve", "shared-prepare", "shared-commit", "shared-indirect"],
+        "handover": "沿同一个计数句柄查询累计值，再跟着规则删除归还引用"
+      },
+      {
+        "title": "6.5 查询和删除共享计数器",
+        "lead": "引用数由项目维护，包数和字节数由驱动累计",
+        "steps": ["shared-query", "shared-read-driver", "shared-remove-rule", "shared-release", "shared-destroy"],
+        "handover": "对照同步创建，看看异步请求何时得到安装结果"
+      },
+      {
+        "title": "6.6 确认异步创建结果",
+        "lead": "规则 10 和 20 一起入队，按标签匹配每一条完成结果",
+        "steps": ["async-submit", "async-dispatch", "async-create", "async-transfer", "async-match", "async-ready", "async-receive", "async-publish"],
+        "handover": "换成规则 20 创建失败，跟踪同一批里的两个句柄"
+      },
+      {
+        "title": "6.7 清理异步创建失败",
+        "lead": "区分入队失败和完成失败，等结果收齐后清理仍在的对象",
+        "steps": ["async-fail-enqueue", "async-fail-completion", "async-clean-batch", "async-delete-done", "async-residual", "async-retry"],
+        "handover": "用同样的创建和删除步骤，把规则 10 更新到新版本"
+      },
+      {
+        "title": "6.8 异步更新旧规则",
+        "lead": "创建新版、删除旧版，然后发布查询能看到的新版本",
+        "steps": ["update-check", "update-create", "update-delete-old", "update-publish", "update-query", "update-clean", "update-restore"]
+      }
+    ],
+    "related": ["architecture", "online"]
   }
 ]

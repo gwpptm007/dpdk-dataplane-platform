@@ -1,0 +1,282 @@
+[
+  {
+    "id": "arp-route",
+    "title": "保存路由选定的下一跳",
+    "summary": "静态 MAC 缺失时仍保留出口和下一跳",
+    "symbol": "dppd_ipv4_router_lookup()",
+    "detail": "本例目的地址为 203.0.113.8，路由给出网口 1 和下一跳 198.51.100.2。静态邻居查不到时返回 -EHOSTUNREACH。",
+    "file": "lib/dataplane/ipv4_router.c",
+    "start": "forward->next_hop_be = key.address_be;",
+    "end": "return -EHOSTUNREACH;"
+  },
+  {
+    "id": "arp-resolve",
+    "title": "按网口和下一跳查动态 ARP",
+    "summary": "查到 MAC 就填入决定，仍在解析就标记 ARP_PENDING",
+    "symbol": "routed_decide()",
+    "detail": "交给 ARP 的地址是 198.51.100.2，结果写回 destination_mac。-EAGAIN 表示要等邻居解析。",
+    "file": "lib/dataplane/worker.c",
+    "start": "int rc = dppd_arp_resolve(runtime->arp, decision->ipv4.port_id,",
+    "end": "decision->drop_reason = DPPD_DROP_ARP_PENDING;"
+  },
+  {
+    "id": "arp-state",
+    "title": "根据邻居状态返回结果",
+    "summary": "INCOMPLETE 返回 -EAGAIN，有可用 MAC 时复制并返回 0",
+    "symbol": "dppd_arp_resolve()",
+    "detail": "第一次查不到条目时，insert 先建立 INCOMPLETE 记录，后面由 tick 推进探测。",
+    "file": "lib/dataplane/arp.c",
+    "start": "if (entry->state == DPPD_ARP_INCOMPLETE)",
+    "end": "memcpy(mac, entry->mac, 6);"
+  },
+  {
+    "id": "arp-hold",
+    "title": "把原 mbuf 交给等待队列",
+    "summary": "记录 rx[i]、原入口和 worker 队列，成功后继续下一个包",
+    "symbol": "process_batch()",
+    "detail": "入队成功后由等待队列持有原包。入队失败时，当前 worker 走下面的丢弃分支释放它。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (decision.drop_reason == DPPD_DROP_ARP_PENDING) {",
+    "end": "delta.arp_queue_drops++;"
+  },
+  {
+    "id": "arp-limit",
+    "title": "记录等待期限",
+    "summary": "每个邻居最多等 4 个包，首次期限 5 秒",
+    "symbol": "dppd_arp_hold()",
+    "detail": "保存的是原始 mbuf 指针。后续重复暂存时沿用第一次的期限。",
+    "file": "lib/dataplane/arp.c",
+    "start": "if (entry != NULL && same < 4 && available != DPPD_ARP_PENDING_LIMIT &&",
+    "end": "(struct waiting_packet){.packet = pending, .neighbor_id = entry->id, .retry_ms = table->clock + 100};"
+  },
+  {
+    "id": "arp-request",
+    "title": "到时向下一跳发 ARP 请求",
+    "summary": "队列 0 的 worker 通过 tick 推进邻居探测",
+    "symbol": "dppd_arp_tick()",
+    "detail": "出口本机地址可用时，广播目标为 198.51.100.2 的 ARP 请求。",
+    "file": "lib/dataplane/arp.c",
+    "start": "(void)transmit(table, owner, 1, owner->configuration.address, entry->address, NULL, send, context);",
+    "end": "entry->due_ms = table->clock + 1000;"
+  },
+  {
+    "id": "arp-send",
+    "title": "给 ARP 请求分配独立的 mbuf",
+    "summary": "把控制报文字节复制到新 mbuf，再交给网口 TX",
+    "symbol": "send_neighbor()",
+    "detail": "等待队列继续持有原业务包，TX 这里处理的是新构造的 ARP 请求。",
+    "file": "lib/dataplane/worker.c",
+    "start": "struct rte_mbuf *mbuf = rte_pktmbuf_alloc(worker->runtime->devices.pools[port->socket_id]);",
+    "end": "if (rte_eth_tx_burst(port_id, worker->queue_id, &mbuf, 1) != 1) {"
+  },
+  {
+    "id": "arp-receive",
+    "title": "接收并处理 ARP 应答",
+    "summary": "把当前控制报文交给 ARP 模块，处理后释放它",
+    "symbol": "process_batch()",
+    "detail": "这里的 rx[i] 是应答报文。原来的业务 mbuf 仍由等待队列持有。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (runtime->arp != NULL && parsed != DPPD_PARSE_MALFORMED &&",
+    "end": "continue;"
+  },
+  {
+    "id": "arp-learn",
+    "title": "把应答的 MAC 写进邻居表",
+    "summary": "匹配本机目标与待解析条目后，保存 MAC 并设为 REACHABLE",
+    "symbol": "dppd_arp_input()",
+    "detail": "按网口 1 和发送方 IP 198.51.100.2 找已有条目。应答通过检查后，用发送方 MAC 补齐条目。",
+    "file": "lib/dataplane/arp.c",
+    "start": "struct local_address *target = local(table, port, arp + 24);",
+    "end": "state(table, entry, DPPD_ARP_REACHABLE, table->clock + table->status.reachable_ms);"
+  },
+  {
+    "id": "arp-queue-owner",
+    "title": "按原队列号找等待包",
+    "summary": "队列 2 只取自己先前暂存的记录",
+    "symbol": "dppd_arp_take()",
+    "detail": "另一个 worker 收到应答也能更新共享邻居表。暂存包的所有权由等待记录中的 queue 决定。",
+    "file": "lib/dataplane/arp.c",
+    "start": "if (waiting->packet.mbuf == NULL || waiting->packet.queue != queue)",
+    "end": "entry = &table->entries[j];"
+  },
+  {
+    "id": "arp-pop",
+    "title": "取回同一个业务 mbuf",
+    "summary": "邻居可用时可在下一轮取出，随后清空等待槽位",
+    "symbol": "dppd_arp_take()",
+    "detail": "pending 接收到原指针、入口、队列号和截止时间。等待槽位清空后，由原 worker 接管这个业务包。",
+    "file": "lib/dataplane/arp.c",
+    "start": "if (!expired && entry->state == DPPD_ARP_INCOMPLETE && waiting->retry_ms > table->clock)",
+    "end": "memset(waiting, 0, sizeof(*waiting));"
+  },
+  {
+    "id": "arp-retry",
+    "title": "用当前规则重新处理原包",
+    "summary": "把 &pending.mbuf 当作一包的数组再次传给 process_batch",
+    "symbol": "process_arp_waiting()",
+    "detail": "使用 retry=true，沿用原期限并避免重复累计 RX 和规则计数。重新查规则和路由后才决定是否转发。",
+    "file": "lib/dataplane/worker.c",
+    "start": "i < DPPD_MAX_BURST && dppd_arp_take(worker->runtime->arp, worker->queue_id, dppd_monotonic_ms(), &pending);",
+    "end": "process_batch(worker, ingress, &pending.mbuf, 1, true, pending.expires_ms);"
+  },
+  {
+    "id": "arp-timeout-probe",
+    "title": "三次尝试用完，邻居标为 FAILED",
+    "summary": "请求间隔至少 1 秒，第三次尝试后再等到下一个探测时点",
+    "symbol": "dppd_arp_tick()",
+    "detail": "出口用于探测的本机地址就绪才推进。发送失败也计入尝试次数，邻居转 FAILED 时开始 5 秒冷却。",
+    "file": "lib/dataplane/arp.c",
+    "start": "if ((entry->state != DPPD_ARP_INCOMPLETE && entry->state != DPPD_ARP_PROBE) || entry->due_ms > table->clock)",
+    "end": "entry->due_ms = table->clock + 1000;"
+  },
+  {
+    "id": "arp-timeout-deadline",
+    "title": "首次暂存时记录包的 5 秒期限",
+    "summary": "已有截止时间时沿用原值",
+    "symbol": "dppd_arp_hold()",
+    "detail": "重试可以再次暂存同一个包，直到第一次记录的 expires_ms。",
+    "file": "lib/dataplane/arp.c",
+    "start": "if (pending.expires_ms == 0)",
+    "end": "pending.expires_ms = table->clock + 5000;"
+  },
+  {
+    "id": "arp-timeout-mark",
+    "title": "取出失效包并标记 expired",
+    "summary": "包到期、邻居消失或已失败，任一满足即可取出",
+    "symbol": "dppd_arp_take()",
+    "detail": "即使原包的 5 秒还没到，邻居进入 FAILED 后也可以取出。取出后清空等待槽位。",
+    "file": "lib/dataplane/arp.c",
+    "start": "bool expired = waiting->packet.expires_ms <= table->clock || entry == NULL || entry->state == DPPD_ARP_FAILED;",
+    "end": "memset(waiting, 0, sizeof(*waiting));"
+  },
+  {
+    "id": "arp-timeout-free",
+    "title": "由原 worker 释放业务 mbuf",
+    "summary": "expired 为真时归还 mbuf 并更新丢弃数",
+    "symbol": "process_arp_waiting()",
+    "detail": "队列 2 取回自己的等待包后执行释放。本分支也处理找不到原入口的包。",
+    "file": "lib/dataplane/worker.c",
+    "start": "/** 已失效或找不到原入口的包由当前 worker 释放 */",
+    "end": "struct dppd_stats_values dropped = {.policy_drops = 1, .arp_queue_drops = 1};"
+  },
+  {
+    "id": "arp-timeout-restart",
+    "title": "冷却到期后由新流量重启解析",
+    "summary": "新的业务查询将 FAILED 改回 INCOMPLETE",
+    "symbol": "dppd_arp_resolve()",
+    "detail": "邻居的 5 秒冷却从标记 FAILED 起算。到期后再次查到这条记录时，探测次数清零。",
+    "file": "lib/dataplane/arp.c",
+    "start": "if (entry->state == DPPD_ARP_FAILED && entry->due_ms <= table->clock) {",
+    "end": "state(table, entry, DPPD_ARP_INCOMPLETE, table->clock);"
+  },
+  {
+    "id": "arp-aging-stale",
+    "title": "可达期限到，保留 MAC 并标为 STALE",
+    "summary": "定时轮询发现 REACHABLE 到期，把记录改成 STALE",
+    "symbol": "dppd_arp_tick()",
+    "detail": "可达期限由上一次学习时的时间加 reachable_ms 得到。业务查询也能执行这次状态切换。处于 STALE 且距上次查询满 60 秒的记录可被轮询回收。",
+    "file": "lib/dataplane/arp.c",
+    "start": "for (uint32_t i = 0; i < DPPD_ARP_LIMIT && table->status.revision != UINT64_MAX; ++i) {",
+    "end": "memset(entry, 0, sizeof(*entry));"
+  },
+  {
+    "id": "arp-aging-use",
+    "title": "有业务查到 STALE，安排延迟探测",
+    "summary": "进入 DELAY 并启动 5 秒计时，同时把旧 MAC 交给业务包",
+    "symbol": "dppd_arp_resolve()",
+    "detail": "例子里业务包继续用网口 1、下一跳 198.51.100.2 对应的 MAC。后续包在 DELAY 和 PROBE 期间也能取到这个地址。",
+    "file": "lib/dataplane/arp.c",
+    "start": "if (entry->state == DPPD_ARP_STALE)",
+    "end": "rc = 0;"
+  },
+  {
+    "id": "arp-aging-forward",
+    "title": "worker 用旧 MAC 继续走转发路径",
+    "summary": "查到 MAC 返回 0，设置 FORWARD，再检查出口是否就绪",
+    "symbol": "routed_decide()",
+    "detail": "收到 -EAGAIN 才设置 ARP_PENDING 并尝试暂存。处于失败冷却期时，函数保持 DROP / NO_NEIGHBOR。",
+    "file": "lib/dataplane/worker.c",
+    "start": "int rc = dppd_arp_resolve(runtime->arp, decision->ipv4.port_id,",
+    "end": "decision->drop_reason = DPPD_DROP_ARP_NOT_READY;"
+  },
+  {
+    "id": "arp-aging-probe",
+    "title": "5 秒到期，轮询开始 PROBE",
+    "summary": "从 DELAY 进入 PROBE，清零次数并检查出口本机地址",
+    "symbol": "dppd_arp_tick()",
+    "detail": "出口本机地址就绪后，向同一个下一跳发广播请求，与首次解析共用探测逻辑。",
+    "file": "lib/dataplane/arp.c",
+    "start": "if (entry->state == DPPD_ARP_DELAY && entry->due_ms <= table->clock) {",
+    "end": "(void)transmit(table, owner, 1, owner->configuration.address, entry->address, NULL, send, context);"
+  },
+  {
+    "id": "arp-aging-refresh",
+    "title": "探测得到应答，更新 MAC 和可达期限",
+    "summary": "有效应答更新邻居，并从 PROBE 回到 REACHABLE",
+    "symbol": "dppd_arp_input()",
+    "detail": "如果三次尝试后的下次检查仍未收到应答，tick 会把邻居改为 FAILED，后续业务包在 5 秒冷却期间无法取到 MAC。",
+    "file": "lib/dataplane/arp.c",
+    "start": "if (entry != NULL && (entry->state == DPPD_ARP_INCOMPLETE || entry->state == DPPD_ARP_PROBE)) {",
+    "end": "table->status.resolved++;"
+  },
+  {
+    "id": "arp-local-start",
+    "title": "给新配置的本机地址安排首次冲突探测",
+    "summary": "地址从 TENTATIVE 开始，首次探测随机等待 0～1 秒",
+    "symbol": "dppd_arp_create_policy()",
+    "detail": "网口 1 把自己的 IPv4 地址 198.51.100.1 和网口 MAC 记在本机地址表，实际发送由队列 0 的轮询推进。",
+    "file": "lib/dataplane/arp.c",
+    "start": "owner->configuration = policy->locals[i];",
+    "end": "owner->due = now + random_value(table) % 1001;"
+  },
+  {
+    "id": "arp-local-announce",
+    "title": "三次探测后通告，第一次成功即可启用地址",
+    "summary": "探测用发送方 IP 0.0.0.0，通告的发送方和目标都是本机 IP",
+    "symbol": "dppd_arp_tick()",
+    "detail": "第三次探测之后等 2 秒。第一次通告成功交给 TX 时进入 PREFERRED，第二次在 2 秒后补发。发送失败时，下次重试并保留原计数。",
+    "file": "lib/dataplane/arp.c",
+    "start": "bool probing = owner->probes < 3;",
+    "end": "owner->state = DPPD_ARP_PREFERRED;"
+  },
+  {
+    "id": "arp-local-conflict",
+    "title": "发现别的设备使用同一个 IP，标记 DUPLICATE",
+    "summary": "检查对方的发送方 IP，也检查对待检测地址的并发探测",
+    "symbol": "dppd_arp_input()",
+    "detail": "排除自身广播回环后，来自其他 MAC 的声明能让已就绪的地址进入 DUPLICATE。地址还在 TENTATIVE 时，探测同一目标地址也算冲突。",
+    "file": "lib/dataplane/arp.c",
+    "start": "if (memcmp(arp + 8, owner->mac, 6) == 0)",
+    "end": "candidate->state = DPPD_ARP_DUPLICATE;"
+  },
+  {
+    "id": "arp-local-ready",
+    "title": "按网口检查所有配置的本机地址",
+    "summary": "有任一地址还在检测或已经冲突，该网口就未就绪",
+    "symbol": "dppd_arp_port_ready()",
+    "detail": "即使同口其他地址已为 PREFERRED，只要还有一个地址未就绪，worker 的 IPv4 转发门禁就不会放行该网口。",
+    "file": "lib/dataplane/arp.c",
+    "start": "bool ready = !table->status.enabled || table->status.revision != UINT64_MAX;",
+    "end": "ready = false;"
+  },
+  {
+    "id": "arp-local-ingress",
+    "title": "先处理 ARP，再检查 IPv4 业务包入口",
+    "summary": "即使入口地址未就绪，worker 仍可接收 ARP 来发现冲突",
+    "symbol": "process_batch()",
+    "detail": "ARP 控制包处理完就释放。IPv4 业务包若来自未就绪网口，在规则和路由处理之前被释放。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (runtime->arp != NULL && parsed != DPPD_PARSE_MALFORMED &&",
+    "end": "delta.arp_not_ready_drops++;"
+  },
+  {
+    "id": "arp-local-egress",
+    "title": "选中未就绪的出口时改为丢弃",
+    "summary": "决定为 FORWARD 时，继续检查出口地址是否就绪",
+    "symbol": "routed_decide()",
+    "detail": "已有下一跳 MAC 的 IPv4 包也要通过出口检查。若决策仍为 ARP_PENDING，则走 ARP 暂存路径。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (decision->action == DPPD_PACKET_FORWARD && !dppd_arp_port_ready(runtime->arp, decision->egress_port)) {",
+    "end": "decision->drop_reason = DPPD_DROP_ARP_NOT_READY;"
+  }
+]

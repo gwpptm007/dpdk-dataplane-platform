@@ -35,7 +35,7 @@ static void clear_error(struct dppd_flow_error *error)
         memset(error, 0, sizeof(*error));
 }
 
-/** 地址和端口在规则中已经是网络字节序，编译时直接复制，掩码决定哪些位参与匹配 */
+/** 转换一项匹配条件，直接复制网络字节序的地址和端口，返回 0 或 -ENOTSUP */
 static int compile_match(const struct dppd_match *match, uint16_t index, struct dppd_compiled_flow *compiled)
 {
     struct rte_flow_item *item = &compiled->pattern[index];
@@ -54,6 +54,7 @@ static int compile_match(const struct dppd_match *match, uint16_t index, struct 
         item->mask = &compiled->ipv4_mask[index];
         return 0;
     case DPPD_MATCH_UDP:
+        /** 只匹配目的端口 9000 时，源端口掩码为 0，目的端口掩码为 0xffff */
         compiled->udp_spec[index].hdr.src_port = match->spec.l4.src_be;
         compiled->udp_spec[index].hdr.dst_port = match->spec.l4.dst_be;
         compiled->udp_mask[index].hdr.src_port = match->spec.l4.src_mask_be;
@@ -83,6 +84,7 @@ static int compile_match(const struct dppd_match *match, uint16_t index, struct 
     }
 }
 
+/** 转换一个动作及其参数，DROP 只需设置类型，返回 0 或负错误码 */
 static int compile_action(const struct dppd_action *source, uint16_t index, uint64_t rule_id,
     const struct dppd_flow_binding *binding, struct dppd_compiled_flow *compiled)
 {
@@ -117,7 +119,7 @@ static int compile_action(const struct dppd_action *source, uint16_t index, uint
     case DPPD_ACTION_SHARED_COUNT:
         if (binding == NULL || binding->actions[index] == NULL)
             return -ENOTSUP;
-        /** INDIRECT 的 conf 就是动作句柄本身，不是保存该指针的临时变量地址 */
+        /** INDIRECT 的 conf 直接使用 binding 中保存的驱动动作句柄 */
         action->type = RTE_FLOW_ACTION_TYPE_INDIRECT;
         action->conf = binding->actions[index];
         return 0;
@@ -131,6 +133,16 @@ static int compile_action(const struct dppd_action *source, uint16_t index, uint
     }
 }
 
+/**
+ * 把已校验的项目规则转换成 DPDK 的规则描述，写入调用方提供的 compiled
+ *
+ * 分组、优先级、方向 → attr
+ * 匹配条件           → pattern[] → END
+ * 命中后的动作       → actions[] → END
+ *
+ * binding 提供共享计数句柄，普通 DROP 规则传 NULL
+ * 转换成功返回 0，驱动校验和安装由调用方完成
+ */
 int dppd_compile_flow(const struct dppd_rule *rule, const struct dppd_flow_binding *binding,
     struct dppd_compiled_flow *compiled)
 {
@@ -173,6 +185,7 @@ int dppd_compile_flow(const struct dppd_rule *rule, const struct dppd_flow_bindi
     return 0;
 }
 
+/** 检查规则字段及硬件执行策略，通过返回 0，失败返回负错误码 */
 static int validate_rule(const struct dppd_rule *rule, struct dppd_flow_error *error, const char *operation)
 {
     char validation_error[256];
@@ -220,6 +233,13 @@ static int compile_owner(uint16_t port_id, const struct dppd_rule *rule, const u
     return 0;
 }
 
+/**
+ * 检查指定网口的驱动能否接受这条规则，成功返回 0，失败写入 error 并返回负错误码
+ *
+ * validate_rule     → 检查项目规则本身
+ * dppd_compile_flow → 填写 DPDK 规则描述
+ * rte_flow_validate → 询问驱动，规则尚未安装
+ */
 static int flow_validate(uint16_t port_id, const struct dppd_rule *rule, const uint8_t *cookie,
     const struct dppd_flow_binding *binding, struct dppd_flow_error *error)
 {
@@ -244,6 +264,11 @@ static int flow_validate(uint16_t port_id, const struct dppd_rule *rule, const u
     return 0;
 }
 
+/**
+ * 重新生成规则描述并交给指定网口的驱动安装
+ * 驱动返回规则句柄后，将它连同规则 ID、版本和网口写入 handle，返回 0
+ * 创建失败时将驱动错误写入 error，返回负错误码
+ */
 static int flow_create(uint16_t port_id, const struct dppd_rule *rule, const uint8_t *cookie,
     const struct dppd_flow_binding *binding, struct dppd_flow_handle *handle, struct dppd_flow_error *error)
 {
@@ -304,7 +329,7 @@ int dppd_flow_validate_bound(uint16_t port_id, const struct dppd_rule *rule, con
     return flow_validate(port_id, rule, NULL, binding, error);
 }
 
-/** 老入口的输出约定不变，新绑定入口通过局部句柄避免失败污染调用方的旧值 */
+/** 用 binding 安装带共享动作的规则，成功后写回规则句柄，返回 0 或负错误码 */
 int dppd_flow_create_bound(uint16_t port_id, const struct dppd_rule *rule, const struct dppd_flow_binding *binding,
     struct dppd_flow_handle *handle, struct dppd_flow_error *error)
 {

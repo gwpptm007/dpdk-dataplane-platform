@@ -1,0 +1,162 @@
+[
+  {
+    "id": "review-acl",
+    "title": "构造只走软件的 ACL",
+    "summary": "acl-set 把规则写进 RULE_APPLY，并设置 SOFTWARE_ONLY",
+    "symbol": "build_acl_request()",
+    "detail": "示例 acl-set 20 0 0 0 udp any any any 9000 drop。这里的三个 0 依次是安装网口、预期旧版本和优先级。",
+    "file": "app/dppctl/main.c",
+    "start": "static int build_acl_request(int argc, char **argv, struct dppd_management_request *request)",
+    "end": "rule->fallback = DPPD_FALLBACK_SOFTWARE_ONLY;"
+  },
+  {
+    "id": "review-filter",
+    "title": "构造优先走驱动的规则",
+    "summary": "apply-filter 同样构造 RULE_APPLY，默认 PREFER_HARDWARE",
+    "symbol": "build_request()",
+    "detail": "独立示例 apply-filter 20 0 0 udp any any any 9000 drop。9000 保存为端口值，掩码 0xffff 要求完全匹配。",
+    "file": "app/dppctl/main.c",
+    "start": "if (argc >= 10 && strcmp(argv[0], \"apply-filter\") == 0) {",
+    "end": "build_filter_actions(argc, argv, 9, rule) != 0)"
+  },
+  {
+    "id": "review-send",
+    "title": "通过本地 socket 发送请求",
+    "summary": "客户端发送完整请求，等服务端响应",
+    "symbol": "exchange()",
+    "detail": "这是 dppctl 与 dppd 之间的本机管理通道。请求里有规则、安装网口和预期旧版本。",
+    "file": "app/dppctl/main.c",
+    "start": "bytes = send(fd, request, sizeof(*request), MSG_NOSIGNAL);",
+    "end": "bytes = recv(fd, response, sizeof(*response), 0);"
+  },
+  {
+    "id": "review-dispatch",
+    "title": "服务端把请求交给控制面",
+    "summary": "普通管理入口调用 dppd_control_apply",
+    "symbol": "dppd_management_handle()",
+    "detail": "响应状态表示请求处理结果。成功响应还带回规则版本和执行计划。",
+    "file": "lib/management/server.c",
+    "start": "rc = dppd_control_apply(control, request->payload.apply.install_port_id, &request->payload.apply.rule,",
+    "end": "request->payload.apply.expected_generation, &response->payload.apply);"
+  },
+  {
+    "id": "review-plan",
+    "title": "规划软件表或驱动安装",
+    "summary": "plan.backend 决定安装事务使用哪组回调",
+    "symbol": "dppd_plan_rule()",
+    "detail": "本例 acl-set 选择软件。默认优先驱动的请求在配置符合条件时可以选 RTE_FLOW，随后由驱动校验具体规则。",
+    "file": "lib/control/planner.c",
+    "start": "if (rule->fallback == DPPD_FALLBACK_SOFTWARE_ONLY) {",
+    "end": "plan->requires_validation = true;"
+  },
+  {
+    "id": "review-fallback",
+    "title": "校验失败时检查能否改走软件",
+    "summary": "优先驱动、校验阶段失败、无安装资源凭据且软件等价才重新规划",
+    "symbol": "control_apply_impl()",
+    "detail": "该分支把 hardware_available 设为 false，再调用规划器。创建阶段失败按事务错误和回滚处理。",
+    "file": "lib/control/control.c",
+    "start": "if (rc != 0 && candidate.fallback == DPPD_FALLBACK_PREFER_HARDWARE &&",
+    "end": "planner_context.hardware_available = false;"
+  },
+  {
+    "id": "review-status",
+    "title": "查规则实际安装在哪里",
+    "summary": "按同一 ID 和版本查软件、驱动安装记录",
+    "symbol": "dppd_control_rule_status()",
+    "detail": "rule-status 的 backend 显示实际安装位置，fallback 显示请求的执行策略。",
+    "file": "lib/control/control.c",
+    "start": "hardware_rc = dppd_rte_flow_backend_install_info(&service->rte_flow, rule.id, rule.generation, &hardware);",
+    "end": "installed = hardware_rc == 0 ? &hardware : &software;"
+  },
+  {
+    "id": "review-publish",
+    "title": "发布软件匹配表",
+    "summary": "把 active 更新到新快照",
+    "symbol": "publish_locked()",
+    "detail": "控制面构建新表并更新 active。worker 随后用 active 读取当前可见的规则。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "previous = atomic_exchange_explicit(&backend->active, next, memory_order_release);",
+    "end": "previous = atomic_exchange_explicit(&backend->active, next, memory_order_release);"
+  },
+  {
+    "id": "review-classify",
+    "title": "用当前表匹配 UDP 9000",
+    "summary": "worker 按入口与解析结果查询 ACL",
+    "symbol": "dppd_software_backend_decide_counted()",
+    "detail": "这一步读的是控制面发布的 active。示例中 ACL 的目的端口范围只有 9000，命中后按动作处理。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "uint32_t tag = dppd_acl_classify(snapshot_acl(active, backend->capacity), ingress_port, packet);",
+    "end": "uint32_t exact_tag = dppd_exact_classify(snapshot_exact(active, backend->capacity), ingress_port, packet);"
+  },
+  {
+    "id": "review-drop",
+    "title": "填入丢弃决定和原因",
+    "summary": "ACL 要求 DROP 时，将原因标为 POLICY",
+    "symbol": "dppd_pipeline_decide_counted()",
+    "detail": "决定交回 process_batch，随后由 worker 执行对应处理。",
+    "file": "lib/dataplane/pipeline.c",
+    "start": "if (software_decision.drop) {",
+    "end": "decision->drop_reason = DPPD_DROP_POLICY;"
+  },
+  {
+    "id": "review-free",
+    "title": "worker 归还当前 mbuf",
+    "summary": "释放 rx[i]，继续处理同一批的下一个包",
+    "symbol": "process_batch()",
+    "detail": "软件路径收到报文后执行丢弃。此处是实际释放地址的位置。",
+    "file": "lib/dataplane/worker.c",
+    "start": "/** 归还当前 mbuf，再进入逐包循环的下一轮 */",
+    "end": "continue;"
+  },
+  {
+    "id": "review-driver-validate",
+    "title": "向驱动校验已转换的规则",
+    "summary": "传入网口与 attr、pattern、actions",
+    "symbol": "rte_flow_validate()",
+    "detail": "校验成功后，安装事务继续准备和提交。这个示例用目的端口 9000 和 DROP 动作。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "rc = rte_flow_validate(port_id, &compiled.attr, compiled.pattern, compiled.actions, &flow_error);",
+    "end": "return 0;"
+  },
+  {
+    "id": "review-driver-create",
+    "title": "创建驱动规则并保存句柄",
+    "summary": "驱动成功返回后记录规则 ID、版本、网口和句柄",
+    "symbol": "rte_flow_create()",
+    "detail": "在真实网卡成功卸载规则的场景，DROP 由网卡执行，命中的报文在进入 worker 前被丢弃。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "flow = rte_flow_create(port_id, &compiled.attr, compiled.pattern, compiled.actions, &flow_error);",
+    "end": "handle->flow = flow;"
+  },
+  {
+    "id": "review-capture",
+    "title": "把现有驱动规则定义保存到恢复计划",
+    "summary": "逐条按 ID 和版本核对安装记录，再复制规则定义",
+    "symbol": "capture_rules()",
+    "detail": "设备复位前保存定义和版本。后续用这些信息重新创建驱动对象。",
+    "file": "lib/control/reset.c",
+    "start": "if (copied == plan->count ||",
+    "end": "plan->items[copied++].rule = page[i];"
+  },
+  {
+    "id": "review-rebuild",
+    "title": "重新配置网口后重建驱动规则",
+    "summary": "恢复计划再次进入安装事务，取得新的驱动句柄",
+    "symbol": "recover_plan()",
+    "detail": "规则版本沿用计划中的值。若有共享计数对象，先重建计数器再建引用它的规则。",
+    "file": "lib/control/reset.c",
+    "start": "rc = dppd_transaction_init(&transaction, service->next_transaction_id++, plan->items, plan->count);",
+    "end": "rc = dppd_transaction_run(&transaction, &backends);"
+  },
+  {
+    "id": "review-resume",
+    "title": "等 worker 就绪后提交恢复",
+    "summary": "恢复网口收发，等所有 worker RUNNING 后提交计划",
+    "symbol": "dppd_runtime_device_reset()",
+    "detail": "设备是否恢复可从 device-status 的状态、阶段和对象数继续定位。",
+    "file": "lib/runtime/device_recovery.c",
+    "start": "rc = dppd_devices_resume_after_event(&runtime->devices, result.sequence_after);",
+    "end": "rc = dppd_control_device_reset_commit(control);"
+  }
+]

@@ -15,10 +15,12 @@ struct native_async_flow {
     struct rte_flow *flow;
 };
 
+/** 将规则编译后加入驱动队列，返回 0 表示已接收，安装结果稍后由 pull 返回 */
 static int native_create(void *context, uint16_t port, uint32_t queue, void *table, const struct dppd_rule *rule,
     const struct dppd_flow_binding *binding, uintptr_t tag, void **output)
 {
     struct native_async_flow *object;
+    /** 等同一队列攒好操作后，由 push 一次提交给网卡 */
     const struct rte_flow_op_attr attr = {.postpone = 1};
     struct rte_flow_error error = {0};
     int rc;
@@ -61,6 +63,7 @@ static int native_destroy(void *context, uint16_t port, uint32_t queue, void *ha
     return rc;
 }
 
+/** 提交该队列已入队的操作，返回提交状态 */
 static int native_push(void *context, uint16_t port, uint32_t queue)
 {
     struct rte_flow_error error = {0};
@@ -71,6 +74,7 @@ static int native_push(void *context, uint16_t port, uint32_t queue)
     return rc;
 }
 
+/** 取回完成条目，保留每项的 tag 和状态，返回条数或负错误码 */
 static int native_pull(void *context, uint16_t port, uint32_t queue, struct dppd_async_driver_result *results,
     uint16_t count)
 {

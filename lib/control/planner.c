@@ -58,8 +58,7 @@ static int validate_transfer_domain(const struct dppd_planner_context *context, 
  * 本例 acl-set：SOFTWARE_ONLY + 软件支持 → plan.backend = SOFTWARE
  * 成功返回 0，失败返回负错误码；选中硬件后仍需驱动校验
  */
-int dppd_plan_rule(const struct dppd_planner_context *context, const struct dppd_rule *rule,
-    struct dppd_execution_plan *plan)
+int dppd_plan_rule(const struct dppd_planner_context *context, const struct dppd_rule *rule, struct dppd_execution_plan *plan)
 {
     char validation_error[128];
     int rc;
@@ -92,8 +91,7 @@ int dppd_plan_rule(const struct dppd_planner_context *context, const struct dppd
         ipv6 |= rule->matches[i].type == DPPD_MATCH_IPV6;
     /** 启用连接跟踪、邻居发现或规则匹配 IPv6 时，使用软件路径保留这些处理步骤 */
     if (context->connection_tracking || context->neighbor_discovery || ipv6) {
-        if (rule->domain != DPPD_RULE_DOMAIN_INGRESS || !software_equivalent ||
-            rule->fallback == DPPD_FALLBACK_REQUIRE_HARDWARE)
+        if (rule->domain != DPPD_RULE_DOMAIN_INGRESS || !software_equivalent || rule->fallback == DPPD_FALLBACK_REQUIRE_HARDWARE)
             return reject(plan, DPPD_PLAN_REASON_NO_EQUIVALENT_FALLBACK, -ENOTSUP);
         plan->backend = DPPD_PLAN_BACKEND_SOFTWARE;
         plan->fallback_used = rule->fallback != DPPD_FALLBACK_SOFTWARE_ONLY;
@@ -113,7 +111,7 @@ int dppd_plan_rule(const struct dppd_planner_context *context, const struct dppd
     }
 
     if (context->hardware_available) {
-        /* hardware_available 仅代表存在候选 backend，真实支持仍需 validate */
+        /** 此处选择可尝试的驱动路径，具体规则由事务的 validate 校验 */
         if (rule->domain == DPPD_RULE_DOMAIN_TRANSFER) {
             rc = validate_transfer_domain(context, rule, plan);
             if (rc != 0)

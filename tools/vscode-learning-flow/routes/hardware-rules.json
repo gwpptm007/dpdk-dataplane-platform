@@ -1,0 +1,422 @@
+[
+  {
+    "id": "rebuild",
+    "title": "把恢复计划交给事务",
+    "summary": "网口复位后，用计划里的规则重新安装",
+    "symbol": "recover_plan()",
+    "detail": "沿用原来的规则定义和版本，事务重新走 validate、prepare 和 commit。这里跟一条普通 UDP 丢弃规则。",
+    "file": "lib/control/reset.c",
+    "start": "rc = dppd_transaction_init(&transaction, service->next_transaction_id++, plan->items, plan->count);",
+    "end": "rc = dppd_transaction_run(&transaction, &backends);"
+  },
+  {
+    "id": "validate",
+    "title": "询问网口驱动",
+    "summary": "先检查项目规则，转换后交给 rte_flow_validate",
+    "symbol": "flow_validate()",
+    "detail": "驱动收到网口号、attr、pattern 和 actions。返回 0 时规则仍待安装，返回负值时事务在校验阶段结束。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "static int flow_validate(uint16_t port_id, const struct dppd_rule *rule, const uint8_t *cookie,",
+    "end": "rc = rte_flow_validate(port_id, &compiled.attr, compiled.pattern, compiled.actions, &flow_error);"
+  },
+  {
+    "id": "pattern",
+    "title": "填写方向和匹配条件",
+    "summary": "attr 用入方向，pattern 依次写 ETH、IPv4、UDP 和 END",
+    "symbol": "dppd_compile_flow()",
+    "detail": "UDP 目的端口值是网络字节序的 9000。目的端口掩码 0xffff 表示全部位须匹配，源端口掩码 0 允许任意源端口。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "compiled->attr.group = rule->group;",
+    "end": "compiled->pattern[rule->nb_matches].type = RTE_FLOW_ITEM_TYPE_END;"
+  },
+  {
+    "id": "actions",
+    "title": "填入 DROP 动作",
+    "summary": "本例 actions[] 是 DROP、END",
+    "symbol": "compile_action()",
+    "detail": "DROP 只需动作类型。动作转换完成后，dppd_compile_flow 在列表末尾追加 END。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "rc = compile_action(&rule->actions[i], i, rule->id, binding, compiled);",
+    "end": "compiled->actions[rule->nb_actions].type = RTE_FLOW_ACTION_TYPE_END;"
+  },
+  {
+    "id": "commit",
+    "title": "提交普通硬件规则",
+    "summary": "使用事务准备好的对象保存创建结果",
+    "symbol": "transaction_commit()",
+    "detail": "这个例子只带 DROP，走普通 create 回调。默认回调是 dppd_flow_create，输出保存到 object->handle。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "rc = backend->api.create(item->plan.install_port_id, &item->rule, &object->handle, &error);",
+    "end": "object->installed = true;"
+  },
+  {
+    "id": "create",
+    "title": "保存驱动返回的规则句柄",
+    "summary": "成功时记录句柄、网口、规则 ID 和版本",
+    "symbol": "rte_flow_create()",
+    "detail": "创建用同一条 rule 重新生成 compiled。驱动返回 NULL 时读取 rte_errno，例如 ENOSPC 转成 -ENOSPC。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "flow = rte_flow_create(port_id, &compiled.attr, compiled.pattern, compiled.actions, &flow_error);",
+    "end": "handle->flow = flow;"
+  },
+  {
+    "id": "probe-request",
+    "title": "单独查询驱动支持情况",
+    "summary": "probe-filter 把规则、网口和 refresh 送给管理服务",
+    "symbol": "build_request()",
+    "detail": "示例 dppctl probe-filter 20 0 udp any any any 9000 drop。结尾加 refresh 表示这次重新询问驱动。",
+    "file": "app/dppctl/main.c",
+    "start": "if (argc >= 1 && (strcmp(argv[0], \"probe-drop\") == 0 || strcmp(argv[0], \"probe-filter\") == 0)) {",
+    "end": "request->payload.probe.refresh = refresh;"
+  },
+  {
+    "id": "probe-query",
+    "title": "用规则副本发起查询",
+    "summary": "控制面核对规则、拓扑和驱动状态后查缓存",
+    "symbol": "dppd_control_probe_rule()",
+    "detail": "查询使用指定安装网口。提交给缓存的规则副本统一了版本和执行策略，允许查询软件规则的同一组条件能否由驱动执行。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_flow_probe_cache_query(service->rte_flow.probes, install_port_id, &candidate, refresh,",
+    "end": "service->rte_flow.api.validate, result);"
+  },
+  {
+    "id": "cache-hit",
+    "title": "复用仍然有效的答复",
+    "summary": "五秒内、规则相同、epoch 未变且未要求刷新",
+    "symbol": "dppd_flow_probe_cache_query()",
+    "detail": "命中时复制答复，把 cached 标为 true，并记录这条答复已经保存了多久。",
+    "file": "lib/offload/capability.c",
+    "start": "clock_available = monotonic_now(&now_ns);",
+    "end": "port->statistics.cache_hits++;"
+  },
+  {
+    "id": "driver-query",
+    "title": "重新询问驱动",
+    "summary": "未命中或要求刷新时调用 validate",
+    "symbol": "validate(port_id, &candidate, &error)",
+    "detail": "查询结果的 status 表示支持情况，validation_code 保存驱动原始返回值。查询函数返回 0 表示已经取得答复。",
+    "file": "lib/offload/capability.c",
+    "start": "port->statistics.cache_misses++;",
+    "end": "result->validation_code = code;"
+  },
+  {
+    "id": "cache-store",
+    "title": "有明确结论才写缓存",
+    "summary": "保存支持或明确不支持的答复",
+    "symbol": "dppd_flow_probe_cache_query()",
+    "detail": "0、-ENOTSUP 和 -ENOSYS 可以缓存。设备忙等临时错误只用于本次查询。进入正式创建前会清理旧探测结果。",
+    "file": "lib/offload/capability.c",
+    "start": "if (result->age_available && (code == 0 || code == -ENOTSUP || code == -ENOSYS)) {",
+    "end": "slot->occupied = true;"
+  },
+  {
+    "id": "shared-create",
+    "title": "先创建共享计数器 100",
+    "summary": "用 COUNT 创建独立的驱动动作，保存返回的 opaque",
+    "symbol": "dppd_flow_shared_count_create()",
+    "detail": "规则重建前先创建计数器。100 是项目查找用的 ID，提交给网卡规则的身份是驱动返回的动作句柄。",
+    "file": "lib/offload/shared_count.c",
+    "start": "const struct rte_flow_action_count count = {0};",
+    "end": "*handle = (struct dppd_shared_count_handle){.spec = *spec, .opaque = opaque};"
+  },
+  {
+    "id": "shared-resolve",
+    "title": "按 ID 查找并核对计数器",
+    "summary": "核对版本、句柄、网口和规则方向",
+    "symbol": "resolve_shared()",
+    "detail": "规则 10 和 20 的 actions[0] 都引用 ID 100。检查通过后，两份 binding.actions[0] 保存同一个驱动动作句柄。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "struct dppd_shared_count_object *shared = find_shared(backend, action->conf.shared_count.id);",
+    "end": "binding->actions[i] = shared->handle.opaque;"
+  },
+  {
+    "id": "shared-prepare",
+    "title": "为每条规则登记引用",
+    "summary": "保存 binding 和 shared_refs，共享对象引用数加一",
+    "symbol": "transaction_prepare()",
+    "detail": "两条规则准备好后，计数器 100 的 references 是 2。该字段记录规则引用，包数则保存在驱动的计数器中。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "object->binding = binding;",
+    "end": "++references[action]->references;"
+  },
+  {
+    "id": "shared-commit",
+    "title": "提交时带上计数绑定",
+    "summary": "含共享计数动作时通过 create_bound 传入 binding",
+    "symbol": "transaction_commit()",
+    "detail": "默认调用 dppd_flow_create_bound，由它把预留槽位里保存的 binding 继续交给 flow_create。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "if (has_shared(&item->rule))",
+    "end": "&object->binding, &object->handle, &error);"
+  },
+  {
+    "id": "shared-indirect",
+    "title": "生成引用同一计数器的动作",
+    "summary": "用 INDIRECT.conf 传入已有的驱动动作句柄",
+    "symbol": "compile_action()",
+    "detail": "两条规则各自有一个 struct rte_flow *。它们的 INDIRECT.conf 使用同一个 struct rte_flow_action_handle *，匹配后累计到同一个计数器。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "case DPPD_ACTION_SHARED_COUNT:",
+    "end": "action->conf = binding->actions[index];"
+  },
+  {
+    "id": "shared-query",
+    "title": "把本地引用和驱动计数合在一起",
+    "summary": "shared-count-query 100 any 先取得当前计数器对象",
+    "symbol": "dppd_control_shared_count_query()",
+    "detail": "先拿到对象定义和 references，再按该对象的确切版本查 hits、bytes。两步都成功才写入查询结果。",
+    "file": "lib/control/control.c",
+    "start": "int rc = dppd_control_shared_count_get(service, id, expected, &next.object);",
+    "end": "*result = next;"
+  },
+  {
+    "id": "shared-read-driver",
+    "title": "用计数句柄查询驱动",
+    "summary": "hits_set 和 bytes_set 都置位才返回两个数",
+    "symbol": "rte_flow_action_handle_query()",
+    "detail": "入参是网口号和 opaque。缺少一个字段就返回 -ENODATA。reset 为 0，所以读取后继续累计。",
+    "file": "lib/offload/shared_count.c",
+    "start": "struct rte_flow_query_count query = {0};",
+    "end": "*bytes = query.bytes;"
+  },
+  {
+    "id": "shared-remove-rule",
+    "title": "先请驱动删除规则",
+    "summary": "按规则 ID 和版本找到句柄，删除成功后释放槽位",
+    "symbol": "dppd_rte_flow_backend_remove_version()",
+    "detail": "驱动返回错误时，规则槽位和计数器引用都保留。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "int dppd_rte_flow_backend_remove_version(struct dppd_rte_flow_backend *backend, uint64_t rule_id, uint64_t generation,",
+    "end": "rc = release_object(backend, object);"
+  },
+  {
+    "id": "shared-release",
+    "title": "随规则槽位归还计数引用",
+    "summary": "规则 10 删成功降到 1，规则 20 也删成功才降到 0",
+    "symbol": "release_object()",
+    "detail": "归还动作指向的共享对象引用，再清空规则槽位。引用数降到 0 后，计数器仍可以查询。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "if (object->shared_refs[i] != NULL && object->shared_refs[i]->references != 0)",
+    "end": "--object->shared_refs[i]->references;"
+  },
+  {
+    "id": "shared-destroy",
+    "title": "显式删除计数器",
+    "summary": "引用大于 0 返回 -EBUSY，驱动销毁成功才清空对象",
+    "symbol": "destroy_shared()",
+    "detail": "shared-count-delete 需要确切版本。销毁失败时保留原句柄和对象记录，以便后续重试。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "if (object->references != 0)",
+    "end": "--backend->shared_count_count;"
+  },
+  {
+    "id": "async-submit",
+    "title": "登记一批创建请求",
+    "summary": "规则 10 和 20 进入项目队列，任务等待两个结果",
+    "symbol": "dppd_async_flow_submit()",
+    "detail": "提交成功时拿到项目内部的规则凭据。实际调用驱动由下一步的队列处理推进。",
+    "file": "lib/control/flow_service.c",
+    "start": "rc = dppd_async_flow_submit(service->config.queues[job->queue], job->requests, count, now_ns, flows);",
+    "end": "job->state = JOB_CREATE_WAIT;"
+  },
+  {
+    "id": "async-dispatch",
+    "title": "按模板表和标签交给驱动",
+    "summary": "从规则的模板引用取出驱动表和动作绑定",
+    "symbol": "dispatch()",
+    "detail": "创建调用带上规则、模板表、共享动作绑定以及本次操作的 tag。",
+    "file": "lib/control/async_flow.c",
+    "start": "rc = dppd_flow_template_get(queue->config.templates, &flow->table, &info);",
+    "end": "queue->config.queue_id, info.parts.table, &flow->rule, &binding, op->result.tag, &flow->object);"
+  },
+  {
+    "id": "async-create",
+    "title": "加入驱动队列并拿到句柄",
+    "summary": "rte_flow_async_create 入队，创建结果随后到达",
+    "symbol": "native_create()",
+    "detail": "编译结果保存在堆上的 object 中。项目把 tag 放进 user_data，交给驱动在完成时原样带回。",
+    "file": "lib/offload/async_flow.c",
+    "start": "rc = dppd_compile_flow(rule, binding, &object->compiled);",
+    "end": "object->compiled.actions, 0, (void *)tag, &error);"
+  },
+  {
+    "id": "async-transfer",
+    "title": "push 提交操作，pull 取回结果",
+    "summary": "有待完成项就推送，再尝试拉取完成条目",
+    "symbol": "dppd_async_flow_process()",
+    "detail": "驱动原先按 postpone 延后处理。pull 返回的条数可为 0，每条请求的成败要看它自己的完成状态。",
+    "file": "lib/control/async_flow.c",
+    "start": "rc = queue->config.driver.push(queue->config.driver.context, queue->config.port_id, queue->config.queue_id);",
+    "end": "results, budget);"
+  },
+  {
+    "id": "async-match",
+    "title": "按 tag 找回原来的请求",
+    "summary": "规则 20 的 tag 可以先于规则 10 返回",
+    "symbol": "dppd_async_flow_process()",
+    "detail": "只在 OP_SENT 的记录中按标签匹配。找到后交给 finish；陌生标签会使队列进入故障状态。",
+    "file": "lib/control/async_flow.c",
+    "start": "if (queue->operations[i].state == OP_SENT && queue->operations[i].result.tag == results[result].tag) {",
+    "end": "finish(queue, matched, results[result].status == 0 ? 0 : -EIO);"
+  },
+  {
+    "id": "async-ready",
+    "title": "记录单条规则的创建结果",
+    "summary": "完成成功标记 READY，完成失败记录 CREATE_FAILED",
+    "symbol": "finish()",
+    "detail": "规则的状态和操作的完成状态都在这里更新。操作变成 OP_DONE 后才可由 collect 领取。",
+    "file": "lib/control/async_flow.c",
+    "start": "flow->state = status == 0 ? DPPD_ASYNC_FLOW_READY : DPPD_ASYNC_FLOW_CREATE_FAILED;",
+    "end": "op->state = OP_DONE;"
+  },
+  {
+    "id": "async-receive",
+    "title": "服务层登记每个完成结果",
+    "summary": "每领到一条结果，任务的 waiting 减一",
+    "symbol": "receive()",
+    "detail": "就算规则 20 先收到成功结果，任务还要等规则 10。单条 READY 是队列里的状态，整批是否应用在服务层确认。",
+    "file": "lib/control/flow_service.c",
+    "start": "item = &job->items[record->item];",
+    "end": "item->healthy = result->status == 0 && item->have_flow && state == DPPD_ASYNC_FLOW_READY;"
+  },
+  {
+    "id": "async-publish",
+    "title": "整批收齐后发布规则记录",
+    "summary": "waiting 为 0 且整批无错误才进入发布",
+    "symbol": "advance()",
+    "detail": "发布成功后，任务完成结果中的 applied 为 true。有创建失败时，任务转入清理。",
+    "file": "lib/control/flow_service.c",
+    "start": "static void advance(struct dppd_flow_service *service, struct flow_job *job, uint64_t now_ns)",
+    "end": "int rc = publish(service, job);"
+  },
+  {
+    "id": "async-fail-enqueue",
+    "title": "入队失败，释放本地包装对象",
+    "summary": "rte_flow_async_create 返回 NULL，规则 20 没拿到驱动句柄",
+    "symbol": "native_create()",
+    "detail": "例如驱动在入队时返回 ENOSPC，异步创建函数释放本地暂存对象并返回 -ENOSPC。队列随后回收规则 20 的本地槽位。",
+    "file": "lib/offload/async_flow.c",
+    "start": "if (object->flow == NULL)",
+    "end": "free(object);"
+  },
+  {
+    "id": "async-fail-completion",
+    "title": "完成失败，保留已经拿到的句柄",
+    "summary": "规则 20 已入队，失败回执将它标记为 CREATE_FAILED",
+    "symbol": "finish()",
+    "detail": "比较两个分支：入队失败且没有句柄时释放槽位。已入队且有句柄时记录失败状态，保留句柄供后续删除。",
+    "file": "lib/control/async_flow.c",
+    "start": "} else if (flow->object == NULL) {",
+    "end": "op->result.object_exists = flow->used && flow->object != NULL;"
+  },
+  {
+    "id": "async-clean-batch",
+    "title": "删除本批仍有句柄的规则",
+    "summary": "按 have_flow 检查每条规则，再提交异步删除",
+    "symbol": "cleanup()",
+    "detail": "规则 10 已成功也要撤销。规则 20 如果入队失败，只删 10；如果收到失败回执但仍有句柄，两条都删。",
+    "file": "lib/control/flow_service.c",
+    "start": "if (!item->have_flow || ((job->result.remove || job->restoring) && item->healthy))",
+    "end": "job->state = JOB_CLEAN_WAIT;"
+  },
+  {
+    "id": "async-delete-done",
+    "title": "按删除回执释放或保留句柄",
+    "summary": "删除成功才释放，失败恢复删除前状态",
+    "symbol": "finish()",
+    "detail": "删除也有自己的完成回执。驱动答复成功时释放句柄对应的本地对象及槽位，失败时原对象仍需清理。",
+    "file": "lib/control/async_flow.c",
+    "start": "queue->config.driver.release(queue->config.driver.context, flow->object);",
+    "end": "flow->state = op->previous;"
+  },
+  {
+    "id": "async-residual",
+    "title": "清理失败则保留任务并隔离",
+    "summary": "清理失败且所有删除回执收齐后，任务进入 JOB_RESIDUAL",
+    "symbol": "cleanup()",
+    "detail": "提交删除返回 -EAGAIN 时留到下轮再试。标记清理失败后，任务保留未清理的句柄和关联资源，领取结果会得到 -EUCLEAN。",
+    "file": "lib/control/flow_service.c",
+    "start": "} else if (job->cleanup_failed) {",
+    "end": "isolate(service, -EUCLEAN);"
+  },
+  {
+    "id": "async-retry",
+    "title": "让可定位的残留任务回到清理阶段",
+    "summary": "已知残留重新进入 JOB_CLEAN_START",
+    "symbol": "dppd_flow_service_retry()",
+    "detail": "原任务沿保留的对象继续清理。若规则记录发布状态未知，返回 -EUCLEAN。",
+    "file": "lib/control/flow_service.c",
+    "start": "if (job->publication_unknown) {",
+    "end": "job->state = JOB_CLEAN_START;"
+  },
+  {
+    "id": "update-check",
+    "title": "校对要替换的旧版本",
+    "summary": "规则 10 必须仍处于请求指定的版本 7",
+    "symbol": "dppd_flow_service_update()",
+    "detail": "版本匹配后，保存旧规则定义和原记录，再准备新版将使用的模板引用。",
+    "file": "lib/control/flow_service.c",
+    "start": "rc = dppd_rule_repository_get(&service->rules, rule->id, &update->original.rule);",
+    "end": "update->record = *record;"
+  },
+  {
+    "id": "update-create",
+    "title": "分配新版本并提交创建",
+    "summary": "全局版本为 12 时，这次分到版本 13",
+    "symbol": "activate()",
+    "detail": "新版进入 JOB_CREATE_WAIT，旧规则的句柄和队列都在更新任务里留存。",
+    "file": "lib/control/flow_service.c",
+    "start": "job->requests[i].rule.generation = service->rules.generation + i + 1U;",
+    "end": "job->state = JOB_CREATE_WAIT;"
+  },
+  {
+    "id": "update-delete-old",
+    "title": "新版全部建好后删除旧版",
+    "summary": "保存新句柄，切换到旧句柄和原队列",
+    "symbol": "delete_originals()",
+    "detail": "每条旧规则的删除提交后计入 waiting，任务等删除结果收齐后再推进。",
+    "file": "lib/control/flow_service.c",
+    "start": "static void delete_originals(struct dppd_flow_service *service, struct flow_job *job, uint64_t now_ns)",
+    "end": "++job->waiting;"
+  },
+  {
+    "id": "update-publish",
+    "title": "旧版删除成功后发布新版",
+    "summary": "保存新版规则并更新项目记录里的版本",
+    "symbol": "publish()",
+    "detail": "等待旧版删除回执全部成功后，规则记录才换成版本 13。发布成功的任务回执为 applied=true。",
+    "file": "lib/control/flow_service.c",
+    "start": ": job->result.update ? dppd_rule_repository_update_batch(&service->rules, rules, expected, count)",
+    "end": "if (rc != 0) {"
+  },
+  {
+    "id": "update-query",
+    "title": "查询读取已发布的版本",
+    "summary": "版本 7 一直可查询，发布完成后才返回版本 13",
+    "symbol": "dppd_flow_service_get()",
+    "detail": "查询直接读规则记录。新版在驱动的创建回执先到，管理查询在发布后才看到新版。",
+    "file": "lib/control/flow_service.c",
+    "start": "int dppd_flow_service_get(struct dppd_flow_service *service, uint64_t id, struct dppd_rule *rule)",
+    "end": "rc = dppd_rule_repository_get(&service->rules, id, rule);"
+  },
+  {
+    "id": "update-clean",
+    "title": "旧版只删掉一部分，先撤销新版",
+    "summary": "等待旧版删除结果收齐，再切回新版句柄清理",
+    "symbol": "advance()",
+    "detail": "例如旧 10 删除失败、旧 20 删除成功。保留各自的旧版状态，再用新句柄清理新版 10 和 20。",
+    "file": "lib/control/flow_service.c",
+    "start": "select_update_flows(service, job, false);",
+    "end": "job->state = job->result.remove ? JOB_RESTORE_START : JOB_CLEAN_START;"
+  },
+  {
+    "id": "update-restore",
+    "title": "只补建已经删掉的旧规则",
+    "summary": "保留仍可用的旧 10，按原队列重建旧 20",
+    "symbol": "restore()",
+    "detail": "补建使用保存下来的旧定义、模板和版本。旧规则恢复齐全后，更新任务以原来的错误结束。",
+    "file": "lib/control/flow_service.c",
+    "start": "if (job->items[i].healthy) {",
+    "end": "rc = dppd_async_flow_submit(service->config.queues[q], requests, count, now_ns, flows);"
+  }
+]

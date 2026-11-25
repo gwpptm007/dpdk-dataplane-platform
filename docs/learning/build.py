@@ -143,16 +143,27 @@ evidence.extend([current_ref,next_ref,caller_ref])
 # Source links shared by the notes stay available after the current section changes.
 files.update({
     "app/dppctl/conntrack_cli.c",
+    "include/dppd/capability.h",
+    "include/dppd/shared_count.h",
+    "lib/control/async_flow.c",
+    "lib/control/flow_service.c",
     "lib/control/flow_store.c",
+    "lib/control/planner.c",
     "lib/control/reset.c",
+    "lib/dataplane/arp.c",
     "lib/dataplane/conntrack.c",
     "lib/device/device.c",
     "lib/device/safety.c",
     "lib/device/topology.c",
     "lib/management/flow_management.c",
+    "lib/offload/async_flow.c",
+    "lib/offload/capability.c",
+    "lib/offload/compiled_flow.h",
     "lib/offload/rte_flow.c",
     "lib/offload/rte_flow_backend.c",
+    "lib/offload/shared_count.c",
     "lib/runtime/device_recovery.c",
+    "tests/unit/test_flow_contract.c",
 })
 # Source copies allow actual line anchors to work in an ordinary local browser
 (OUT/"sources").mkdir(exist_ok=True)
@@ -177,7 +188,21 @@ note_cards=[("4.1","连接跟踪怎样认出 UDP 回包","conntrack.md#41-连接
             ("5.3","网口怎样停止、复位和重新配置","device-recovery.md#53-网口怎样停止复位和重新配置"),
             ("5.4","网口恢复后怎样重建硬件规则","device-recovery.md#54-网口恢复后怎样重建硬件规则"),
             ("5.5","worker 恢复后怎样发布 READY","device-recovery.md#55-worker-恢复后怎样发布-ready"),
-            ("5.6","设备复位失败后怎样判断能否重试","device-recovery.md#56-设备复位失败后怎样判断能否重试")]
+            ("5.6","设备复位失败后怎样判断能否重试","device-recovery.md#56-设备复位失败后怎样判断能否重试"),
+            ("6.1","项目规则怎样转成 DPDK 硬件规则","hardware-rules.md#61-项目规则怎样转成-dpdk-硬件规则"),
+            ("6.2","网卡驱动怎样校验和创建规则","hardware-rules.md#62-网卡驱动怎样校验和创建规则"),
+            ("6.3","怎样查询驱动支持情况","hardware-rules.md#63-怎样查询驱动支持情况"),
+            ("6.4","硬件规则怎样绑定共享计数器","hardware-rules.md#64-硬件规则怎样绑定共享计数器"),
+            ("6.5","共享计数器怎样查询和删除","hardware-rules.md#65-共享计数器怎样查询和删除"),
+            ("6.6","异步创建怎样确认规则已安装","hardware-rules.md#66-异步创建怎样确认规则已安装"),
+            ("6.7","异步创建失败后怎样清理","hardware-rules.md#67-异步创建失败后怎样清理"),
+            ("6.8","异步更新怎样替换旧规则","hardware-rules.md#68-异步更新怎样替换旧规则"),
+            ("7.1","一条 UDP 9000 规则怎样从命令走到网口","project-review.md#71-一条-udp-9000-规则怎样从命令走到网口"),
+            ("8.1","缺少下一跳 MAC 时，业务包去哪了","ipv4-arp.md#81-缺少下一跳-mac-时业务包去哪了"),
+            ("8.2","收到 ARP 应答后，等待包怎样继续","ipv4-arp.md#82-收到-arp-应答后等待包怎样继续"),
+            ("8.3","一直收不到 ARP 应答时，等待包怎样释放","ipv4-arp.md#83-一直收不到-arp-应答时等待包怎样释放"),
+            ("8.4","已有的 ARP MAC 过期后怎样刷新","ipv4-arp.md#84-已有的-arp-mac-过期后怎样刷新"),
+            ("8.5","网口的本机 IPv4 地址怎样变为可用","ipv4-arp.md#85-网口的本机-ipv4-地址怎样变为可用")]
 for id,title,href in [(id,title,rel(path,OUT)) for id,title,path in allpages]+note_cards:
     status=progress["sections"][id]
     cards+='<a class="card entry" href="'+H(note_href(href))+'"><h2>'+H(id+" "+title)+'</h2><p class="study-status">'+H(status["status"])+'</p><p>'+H(status["detail"])+'</p></a>'

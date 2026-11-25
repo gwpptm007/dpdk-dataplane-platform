@@ -37,7 +37,7 @@ int dppd_flow_shared_count_create(const struct dppd_shared_count_spec *spec, str
     struct rte_flow_indir_action_conf attributes = {.ingress = spec->domain != DPPD_RULE_DOMAIN_EGRESS,
         .egress = spec->domain == DPPD_RULE_DOMAIN_EGRESS,
         .transfer = spec->domain == DPPD_RULE_DOMAIN_TRANSFER};
-    /** 共享身份由 opaque 句柄确定，不把 64 位逻辑 ID 截断后当作驱动计数器编号 */
+    /** spec.id 供项目查找，驱动创建 COUNT 动作后用返回的 opaque 句柄标识它 */
     const struct rte_flow_action_count count = {0};
     const struct rte_flow_action action = {.type = RTE_FLOW_ACTION_TYPE_COUNT, .conf = &count};
     struct rte_flow_error driver_error = {0};
@@ -49,6 +49,7 @@ int dppd_flow_shared_count_create(const struct dppd_shared_count_spec *spec, str
     return 0;
 }
 
+/** 按计数句柄读取驱动累计值，包数和字节数都有效时才写入输出 */
 int dppd_flow_shared_count_query(const struct dppd_shared_count_handle *handle, uint64_t *hits, uint64_t *bytes,
     struct dppd_flow_error *error)
 {
@@ -70,6 +71,7 @@ int dppd_flow_shared_count_query(const struct dppd_shared_count_handle *handle, 
     return 0;
 }
 
+/** 按句柄销毁驱动计数器，成功时清空句柄，失败时把错误返回给调用方 */
 int dppd_flow_shared_count_destroy(struct dppd_shared_count_handle *handle, struct dppd_flow_error *error)
 {
     if (error != NULL)

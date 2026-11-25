@@ -49,7 +49,7 @@ QUIESCING
 
 ## 5.2 为什么要在网口复位前清理旧对象
 
-上一节读到 worker 已返回，主线程再次核对事件编号后进入 `CLEANING`。这时网口还没调用 `rte_eth_dev_reset()`。清理需要把旧句柄交回驱动，所以要趁设备和句柄仍可确认时完成。旧对象清空后，代码会隔离网卡规则操作，再进入 `RESETTING`。 [进入清理阶段](../../lib/runtime/device_recovery.c#L255) · [驱动删除规则](../../lib/offload/rte_flow.c#L352)
+上一节读到 worker 已返回，主线程再次核对事件编号后进入 `CLEANING`。这时网口还没调用 `rte_eth_dev_reset()`。清理需要把旧句柄交回驱动，所以要趁设备和句柄仍可确认时完成。旧对象清空后，代码会隔离网卡规则操作，再进入 `RESETTING`。 [进入清理阶段](../../lib/runtime/device_recovery.c#L255) · [驱动删除规则](../../lib/offload/rte_flow.c#L377)
 
 ### 恢复计划和旧对象分别保存什么
 
@@ -166,4 +166,4 @@ devices->ports[1] = 网口 11  → bit 1 → 0x2
 
 `device-status` 里的 `planned` 表示恢复计划仍在，`actual-rules` 与 `actual-shared` 是登记的硬件对象数，`quarantined` 表示驱动对象操作是否已被隔离。`sequence` 和 `approved-sequence` 的差异可以帮助定位新出现的设备事件。 [状态输出](../../app/dppctl/main.c#L1997) · [状态采集](../../lib/runtime/device_recovery.c#L310)
 
-设备复位主线走完后，下一章从重建中的规则安装接到 `dppd_compile_flow()`，看项目里的 `dppd_rule` 怎样转成传给 DPDK 的 `attr`、`pattern` 和 `actions`。 [规则转换入口](../../lib/offload/rte_flow.c#L134)
+设备复位主线走完后，从 5.4 的重建流程接到 [6.1 项目规则怎样转成 DPDK 硬件规则](hardware-rules.md#61-项目规则怎样转成-dpdk-硬件规则)，看项目里的 `dppd_rule` 怎样转成传给 DPDK 的 `attr`、`pattern` 和 `actions`

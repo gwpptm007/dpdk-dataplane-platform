@@ -193,6 +193,7 @@ int dppd_control_shared_count_get(const struct dppd_control_service *service, ui
     return dppd_rte_flow_backend_shared_count_get(&service->rte_flow, id, expected, result);
 }
 
+/** 先读取计数器定义和引用数，再查驱动累计值，两步成功后一起写入 result */
 int dppd_control_shared_count_query(const struct dppd_control_service *service, uint64_t id, uint64_t expected,
     struct dppd_control_shared_count_result *result)
 {
@@ -396,8 +397,8 @@ int dppd_control_init(struct dppd_control_service *service, const struct dppd_to
 }
 
 /**
- * 先检查完整规则和端口拓扑，再做无安装副作用的驱动探测
- * 硬件探测会忽略用户选择的规则执行策略，因此 software 规则也能询问相同内容的驱动支持情况
+ * 检查规则和网口拓扑，再查询驱动支持情况，将查询结果写入 result
+ * 用规则副本做探测，软件规则也能查询同样的匹配条件和动作能否交给驱动
  */
 int dppd_control_probe_rule(struct dppd_control_service *service, uint16_t install_port_id,
     const struct dppd_rule *rule, bool refresh, struct dppd_flow_probe_result *result)
@@ -887,7 +888,7 @@ static int control_apply_impl(struct dppd_control_service *service, uint16_t ins
     planner_context.hardware_available = true;
     planner_context.software_equivalent = dppd_software_backend_rule_supported(&candidate);
     observe_rule(service, DPPD_RULE_STAGE_PLAN, &candidate, install_port_id, NULL);
-    /** candidate + planner_context → result->plan；本例 acl-set 指定只用软件，规划成功后才进入安装事务 */
+    /** candidate + planner_context → plan，plan.backend 决定事务是发布软件表还是向驱动安装 */
     rc = dppd_plan_rule(&planner_context, &candidate, &result->plan);
     if (rc != 0)
         return rc;
@@ -896,7 +897,7 @@ static int control_apply_impl(struct dppd_control_service *service, uint16_t ins
     memset(&item, 0, sizeof(item));
     item.rule = candidate;
     item.plan = result->plan;
-    /** 取得软件规则安装和网卡规则下发的回调表；按 item.plan.backend 选择，本例只调用软件规则安装函数 */
+    /** 事务按 item.plan.backend 选择回调，分别进入软件表发布或网卡规则安装 */
     memset(&backends, 0, sizeof(backends));
     backends.software = dppd_software_transaction_backend(&service->software);
     backends.rte_flow = dppd_rte_flow_transaction_backend(&service->rte_flow);
@@ -916,8 +917,8 @@ static int control_apply_impl(struct dppd_control_service *service, uint16_t ins
         transaction.state == DPPD_TRANSACTION_FAILED && item.state == DPPD_TRANSACTION_ITEM_FAILED &&
         item.backend_token == 0 && dppd_software_backend_rule_supported(&candidate)) {
         /**
-         * PREFER_HARDWARE 在驱动校验失败、尚未占用资源时，才允许改用软件
-         * 创建或回滚阶段出错时直接报告错误，避免遗漏已安装的硬件规则
+         * 驱动校验失败，尚无资源凭据且软件支持 → 重新规划 → 用软件再跑一次事务
+         * 创建阶段出错 → 按原事务的回滚结果处理
          */
         planner_context.hardware_available = false;
         planner_context.software_equivalent = true;

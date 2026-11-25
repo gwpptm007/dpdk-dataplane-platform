@@ -125,7 +125,7 @@ static void routed_decide(struct dppd_runtime *runtime, uint16_t ingress, int pa
 {
     dppd_pipeline_decide_counted(&runtime->snapshot, runtime->software_backend, runtime->ipv4_router, ingress, parsed,
         packet, decision, counts);
-    /** IPv4 缺少静态邻居时才查动态 ARP，静态映射与 ACL 的原有优先级不变 */
+    /** 缺静态 MAC 时查动态 ARP，取到 MAC 就继续转发，正在解析才标记 ARP_PENDING */
     if (packet->l3_type == DPPD_L3_IPV4) {
         if (runtime->arp == NULL)
             return;
@@ -354,12 +354,12 @@ static void process_batch(struct dppd_worker *worker, const struct dppd_port *in
         else if (parsed == DPPD_PARSE_UNSUPPORTED)
             delta.rx_unsupported++;
         /**
-         * 先处理 ND 控制报文，再检查本机 IPv6 地址是否就绪，待检测期间仍能接收冲突证据
-         * input 返回 true 表示已处理，包含无效 ND；这里只释放当前 mbuf，再处理下一个包
+         * ARP 控制包 → 先检查冲突或学习邻居 → 释放本次收到的控制包
+         * IPv4 业务包 → 检查入口本机地址 → 未就绪直接释放
          *
-         * 收到 mbuf → 解析报文头 → ND 接收处理
-                                    ├─ 已处理 → worker 释放当前包，继续下一个
-                                    └─ 未处理 → 继续原来的检查和转发流程
+         * 地址还在检测时仍需处理 ARP，才能发现冲突
+         * 邻居学习成功后，等待中的原包由暂存它的 worker 取回
+         * IPv6 在下方对 ND 做独立检查
          */
         if (runtime->arp != NULL && parsed != DPPD_PARSE_MALFORMED &&
             dppd_arp_input(runtime->arp, ingress->port_id, rx[i], &packet, dppd_monotonic_ms(), send_neighbor, worker)) {
@@ -625,12 +625,12 @@ static void process_waiting(struct dppd_worker *worker)
 static void process_arp_waiting(struct dppd_worker *worker)
 {
     struct dppd_arp_pending pending;
-    /** 各 worker 轮询自己的队列；本轮无可取记录就结束，继续下面的正常收包循环 */
+    /** 按 queue_id 只取回本 worker 的等待包，取不到就继续收包 */
     for (unsigned int i = 0;
          i < DPPD_MAX_BURST && dppd_arp_take(worker->runtime->arp, worker->queue_id, dppd_monotonic_ms(), &pending);
          ++i) {
         const struct dppd_port *ingress = dppd_devices_find(&worker->runtime->devices, pending.ingress);
-        /** 取回不代表可以发送，失效包或已失去原入口的包在此归还 mbuf */
+        /** 已失效或找不到原入口的包由当前 worker 释放 */
         if (pending.expired || ingress == NULL) {
             rte_pktmbuf_free(pending.mbuf);
             struct dppd_stats_values dropped = {.policy_drops = 1, .arp_queue_drops = 1};
@@ -638,7 +638,7 @@ static void process_arp_waiting(struct dppd_worker *worker)
             if (ingress != NULL)
                 dppd_stats_add(&worker->port_stats[ingress - worker->runtime->devices.ports], &dropped);
         } else
-            /** &pending.mbuf 按一个包的数组传入，数量为 1；重试沿用原 mbuf 和原截止时间 */
+            /** 用 retry=true 重新处理原 mbuf，数量为 1，沿用首次等待的截止时间 */
             process_batch(worker, ingress, &pending.mbuf, 1, true, pending.expires_ms);
     }
 }

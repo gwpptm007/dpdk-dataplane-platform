@@ -41,6 +41,9 @@ th { background:#eaf2fb; }
 <nav aria-label="笔记主题"><div class="tabs"><a href="#conntrack">连接跟踪</a>
 <a href="#startup">启动、运行与停止</a>
 <a href="#device-recovery">设备复位与恢复</a>
+<a href="#hardware-rules">硬件规则</a>
+<a href="#project-review">源码复盘</a>
+<a href="#ipv4-arp">IPv4 动态 ARP</a>
 <a href="#mbuf">mbuf 内存池与收发</a>
 <a href="#rules">规则管理原理</a></div></nav>
 <main><article class="note" id="conntrack"><details class="contents"><summary>本篇目录</summary><div class="toc">
@@ -2312,7 +2315,7 @@ runtime_wait
 <p>还需清理且 worker 已停止时，本分支没有 break，main 执行 sleep_control_loop 后进入下一轮。管理请求分发根据恢复状态限制可用操作，仍允许恢复查询和清理重试，普通 RULE_APPLY 会被拒绝</p>
 <p>主线程每轮末尾的休眠为 100 ms，再加上本轮实际处理耗时；它不表示另有线程自动清理，也不保证每 100 ms 恰好收到一次命令。成功清理仍需要相应管理请求触发</p>
 <h3 id="startup--清理成功为什么还要退出">清理成功为什么还要退出</h3>
-<p>从管理请求进入 <a href="sources/lib__control__control.c.html#L756">control_reconcile_impl</a>，这里只重试删除残留网卡规则及共享对象。没有重新安装完整配置，因此成功时设置的是 RESTART_REQUIRED，而不是 READY</p>
+<p>从管理请求进入 <a href="sources/lib__control__control.c.html#L757">control_reconcile_impl</a>，这里只重试删除残留网卡规则及共享对象。没有重新安装完整配置，因此成功时设置的是 RESTART_REQUIRED，而不是 READY</p>
 <p>回到 <a href="sources/app__dppd__main.c.html#L740">main 的 RESTART_REQUIRED 判断</a>：</p>
 <pre><code class="language-c">loop_error = -EUCLEAN;
 break;
@@ -2359,7 +2362,7 @@ break;
 <p><a href="sources/app__dppd__main.c.html#L773">cleanup_telemetry 到 cleanup_eal</a> 是顺排的 C 标签。跳到其中一个之后，代码继续向下执行。例如 runtime 已初始化成功、但 control 初始化失败时，main 跳到 cleanup_runtime，随后清理 EAL。这一跳跨过了尚未建立的 control、管理 socket 和 telemetry</p>
 <p>正常退出时管理 socket 已经关闭，往下走到 cleanup_management 会再次调用 stop。函数看到 <code>server-&gt;started</code> 已清除就返回，所以两条路径能共用这段代码</p>
 <h3 id="startup--为什么先清规则再关网口">为什么先清规则，再关网口</h3>
-<p><a href="sources/lib__control__control.c.html#L450">dppd_control_fini</a> 关闭路由服务，在恢复状态允许且配置待保存时尝试补存，再清理已安装的网卡规则和共享对象。网卡规则的销毁仍需访问驱动，所以安排在网口关闭之前。完成后释放软件匹配表和规则记录。路由或网卡规则清理失败会提前返回，main 会把退出结果记为失败</p>
+<p><a href="sources/lib__control__control.c.html#L451">dppd_control_fini</a> 关闭路由服务，在恢复状态允许且配置待保存时尝试补存，再清理已安装的网卡规则和共享对象。网卡规则的销毁仍需访问驱动，所以安排在网口关闭之前。完成后释放软件匹配表和规则记录。路由或网卡规则清理失败会提前返回，main 会把退出结果记为失败</p>
 <p>软件匹配表的最终销毁要求 worker 已停止。读正常路径时，先找到前面的 wait，再读 fini。若 wait 返回错误，当前 main 记录失败后仍向下进入清理标签。runtime 自己有额外检查，如果仍有任务未返回，它会保留自己管理的资源</p>
 <h3 id="startup--为什么关闭一个网口后池还要等">为什么关闭一个网口后，池还要等</h3>
 <p><a href="sources/lib__runtime__runtime.c.html#L486">dppd_runtime_destroy</a> 先销毁自己持有的邻居表和会话表。以 ND 为例，等待下一跳 MAC 的报文仍由 ND 表持有，销毁表时会把这些 mbuf 归还。随后 runtime 调用 <a href="sources/lib__device__device.c.html#L1026">dppd_devices_stop</a></p>
@@ -2418,7 +2421,7 @@ wait_internal → 按任务编号取结果；任务未完成时推进服务后�
   → applied 为真     本批重放完成，继续下一批
 </code></pre>
 <p>以只包含 UDP 9000 的那批为例，<code>wait_internal()</code> 返回 0 说明已经取到结果，调用方仍要检查 <code>result.applied</code>。这个检查决定能否继续恢复。 <a href="sources/lib__control__flow_store.c.html#L466">提交与检查</a> · <a href="sources/lib__control__flow_store.c.html#L149">等待与取回结果</a></p>
-<p>软件模式还有最后一步。每批成功时，服务先恢复规则记录和版本。等所有批次完成，<code>dppd_flow_service_replay_end()</code> 才把完整规则集合交给 <code>dppd_software_backend_restore()</code>，统一构建并发布 CPU 查包用的匹配表。 <a href="../../lib/control/flow_service.c#L588">批次完成时恢复规则记录</a> · <a href="../../lib/control/flow_service.c#L1068">结束重放时构建软件匹配表</a></p>
+<p>软件模式还有最后一步。每批成功时，服务先恢复规则记录和版本。等所有批次完成，<code>dppd_flow_service_replay_end()</code> 才把完整规则集合交给 <code>dppd_software_backend_restore()</code>，统一构建并发布 CPU 查包用的匹配表。 <a href="sources/lib__control__flow_service.c.html#L588">批次完成时恢复规则记录</a> · <a href="sources/lib__control__flow_service.c.html#L1074">结束重放时构建软件匹配表</a></p>
 <p>接着回到 <code>dppd_managed_run()</code>，从 <code>dppd_flow_store_software(store)</code> 看重放结果怎样交给 worker。 <a href="../../lib/runtime/managed.c#L182">取得匹配表</a></p>
 <h2 id="startup--重放出来的匹配表怎样交给-worker">重放出来的匹配表怎样交给 worker</h2>
 <p>规则快照发布后，<code>dppd_managed_run()</code> 从 <code>store</code> 取出维护快照的 <code>software</code> 对象地址，检查有效后写入 <code>runtime.software_backend</code>，随后启动 worker。赋值只复制指针，多个 worker 通过各自的 <code>worker-&gt;runtime</code> 读到同一个地址。 <a href="sources/lib__control__flow_store.c.html#L1065">取地址</a> · <a href="sources/lib__runtime__runtime.c.html#L158">写入 runtime</a> · <a href="sources/lib__runtime__runtime.c.html#L77">worker 持有 runtime 指针</a></p>
@@ -2591,7 +2594,7 @@ wait_internal → 按任务编号取结果；任务未完成时推进服务后�
 </code></pre>
 <p><code>dppd_runtime_wait()</code> 调用 <code>rte_eal_wait_lcore()</code> 收集工作函数的返回值。至此才知道代码已经离开收发循环。若暂停、等待或第二次事件检查失败，复位进入 <code>failed()</code>，保留计划并停在隔离状态。仓库中的预检用例也验证了序号过期、管理链路冲突和身份不符会在复位函数内提前返回。 <a href="sources/lib__runtime__device_recovery.c.html#L244">停 worker 与二次检查</a> · <a href="sources/lib__runtime__runtime.c.html#L389">等待 lcore 返回</a> · <a href="sources/lib__runtime__device_recovery.c.html#L115">失败处理</a> · <a href="../../tests/unit/test_device_recovery.c#L556">预检用例</a></p>
 <h2 id="device-recovery--52-为什么要在网口复位前清理旧对象">5.2 为什么要在网口复位前清理旧对象</h2>
-<p>上一节读到 worker 已返回，主线程再次核对事件编号后进入 <code>CLEANING</code>。这时网口还没调用 <code>rte_eth_dev_reset()</code>。清理需要把旧句柄交回驱动，所以要趁设备和句柄仍可确认时完成。旧对象清空后，代码会隔离网卡规则操作，再进入 <code>RESETTING</code>。 <a href="sources/lib__runtime__device_recovery.c.html#L255">进入清理阶段</a> · <a href="sources/lib__offload__rte_flow.c.html#L352">驱动删除规则</a></p>
+<p>上一节读到 worker 已返回，主线程再次核对事件编号后进入 <code>CLEANING</code>。这时网口还没调用 <code>rte_eth_dev_reset()</code>。清理需要把旧句柄交回驱动，所以要趁设备和句柄仍可确认时完成。旧对象清空后，代码会隔离网卡规则操作，再进入 <code>RESETTING</code>。 <a href="sources/lib__runtime__device_recovery.c.html#L255">进入清理阶段</a> · <a href="sources/lib__offload__rte_flow.c.html#L377">驱动删除规则</a></p>
 <h3 id="device-recovery--恢复计划和旧对象分别保存什么">恢复计划和旧对象分别保存什么</h3>
 <p><code>capture_plan()</code> 在停收发前准备恢复计划。它把规则表中的定义复制进 <code>items[]</code>，保留规则 ID 和版本，查询每条定义是否有对应的硬件安装记录。共享计数保存的是定义，包含对象 ID、版本和安装位置。计划还保留规则表版本、共享计数版本和拓扑，重试沿用这些内容。 <a href="sources/lib__control__reset.c.html#L9">恢复计划字段</a> · <a href="sources/lib__control__reset.c.html#L109">捕获规则</a> · <a href="sources/lib__control__reset.c.html#L153">生成恢复计划</a></p>
 <pre><code class="language-text">恢复计划                 规则 10、20、30 的定义 + 共享计数 100 的定义
@@ -2718,7 +2721,478 @@ devices-&gt;ports[1] = 网口 11  → bit 1 → 0x2
 </table>
 <p>前三种用例分别断言了原错误、回滚残留和 worker 就绪失败。第四种用例还断言，发生新事件且有残留后，用新编号再次发起请求也不会增加删除次数或复位次数。若设备已移除，入口的 <code>stable_event()</code> 会返回 <code>-ENODEV</code>。 <a href="../../tests/unit/test_device_recovery.c#L602">清理成功后重试</a> · <a href="../../tests/unit/test_device_recovery.c#L618">回滚残留</a> · <a href="../../tests/unit/test_device_recovery.c#L699">worker 未就绪</a> · <a href="../../tests/unit/test_device_recovery.c#L675">新事件时隔离</a> · <a href="sources/lib__runtime__device_recovery.c.html#L213">隔离入口约束</a></p>
 <p><code>device-status</code> 里的 <code>planned</code> 表示恢复计划仍在，<code>actual-rules</code> 与 <code>actual-shared</code> 是登记的硬件对象数，<code>quarantined</code> 表示驱动对象操作是否已被隔离。<code>sequence</code> 和 <code>approved-sequence</code> 的差异可以帮助定位新出现的设备事件。 <a href="sources/app__dppctl__main.c.html#L1997">状态输出</a> · <a href="sources/lib__runtime__device_recovery.c.html#L310">状态采集</a></p>
-<p>设备复位主线走完后，下一章从重建中的规则安装接到 <code>dppd_compile_flow()</code>，看项目里的 <code>dppd_rule</code> 怎样转成传给 DPDK 的 <code>attr</code>、<code>pattern</code> 和 <code>actions</code>。 <a href="sources/lib__offload__rte_flow.c.html#L134">规则转换入口</a></p></div></article>
+<p>设备复位主线走完后，从 5.4 的重建流程接到 <a href="notes.html#hardware-rules--61-项目规则怎样转成-dpdk-硬件规则">6.1 项目规则怎样转成 DPDK 硬件规则</a>，看项目里的 <code>dppd_rule</code> 怎样转成传给 DPDK 的 <code>attr</code>、<code>pattern</code> 和 <code>actions</code></p></div></article>
+<article class="note" id="hardware-rules" hidden><details class="contents"><summary>本篇目录</summary><div class="toc">
+<ul>
+<li><a href="#hardware-rules--第-6-章-硬件规则如何交给网卡驱动">第 6 章 硬件规则如何交给网卡驱动</a><ul>
+<li><a href="#hardware-rules--61-项目规则怎样转成-dpdk-硬件规则">6.1 项目规则怎样转成 DPDK 硬件规则</a><ul>
+<li><a href="#hardware-rules--跟着一条-udp-9000-规则看转换结果">跟着一条 UDP 9000 规则看转换结果</a></li>
+<li><a href="#hardware-rules--udp-端口的值和掩码放在哪里">UDP 端口的值和掩码放在哪里</a></li>
+</ul>
+</li>
+<li><a href="#hardware-rules--62-网卡驱动怎样校验和创建规则">6.2 网卡驱动怎样校验和创建规则</a></li>
+<li><a href="#hardware-rules--63-怎样查询驱动支持情况">6.3 怎样查询驱动支持情况</a></li>
+<li><a href="#hardware-rules--64-硬件规则怎样绑定共享计数器">6.4 硬件规则怎样绑定共享计数器</a><ul>
+<li><a href="#hardware-rules--从规则里的-id-找到句柄">从规则里的 ID 找到句柄</a></li>
+<li><a href="#hardware-rules--提交时怎样用这份绑定">提交时怎样用这份绑定</a></li>
+</ul>
+</li>
+<li><a href="#hardware-rules--65-共享计数器怎样查询和删除">6.5 共享计数器怎样查询和删除</a><ul>
+<li><a href="#hardware-rules--先删引用它的规则再删计数器">先删引用它的规则，再删计数器</a></li>
+</ul>
+</li>
+<li><a href="#hardware-rules--66-异步创建怎样确认规则已安装">6.6 异步创建怎样确认规则已安装</a><ul>
+<li><a href="#hardware-rules--句柄push-和-pull-分别说明什么">句柄、push 和 pull 分别说明什么</a></li>
+<li><a href="#hardware-rules--完成顺序变了怎么认出是哪条规则">完成顺序变了，怎么认出是哪条规则</a></li>
+</ul>
+</li>
+<li><a href="#hardware-rules--67-异步创建失败后怎样清理">6.7 异步创建失败后怎样清理</a><ul>
+<li><a href="#hardware-rules--删除也要等待完成结果">删除也要等待完成结果</a></li>
+</ul>
+</li>
+<li><a href="#hardware-rules--68-异步更新怎样替换旧规则">6.8 异步更新怎样替换旧规则</a><ul>
+<li><a href="#hardware-rules--旧规则只删掉一部分怎么办">旧规则只删掉一部分怎么办</a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</div>
+</details><div class="note-body"><h1 id="hardware-rules--第-6-章-硬件规则如何交给网卡驱动">第 6 章 硬件规则如何交给网卡驱动</h1>
+<h2 id="hardware-rules--61-项目规则怎样转成-dpdk-硬件规则">6.1 项目规则怎样转成 DPDK 硬件规则</h2>
+<p>5.4 讲到网口恢复后，<code>recover_plan()</code> 让规则事务重新安装计划里的规则。安装一条普通规则时，<code>transaction_commit()</code> 用 <code>item-&gt;plan.install_port_id</code> 指定网口，把 <code>&amp;item-&gt;rule</code> 交给 <code>dppd_flow_create()</code>。它再进入 <code>flow_create()</code>，校验规则后用栈上的 <code>compiled</code> 接收转换结果。 <a href="sources/lib__control__reset.c.html#L348">复位重建调用事务</a> · <a href="sources/lib__offload__rte_flow_backend.c.html#L472">提交时调用创建函数</a> · <a href="sources/lib__offload__rte_flow.c.html#L320">普通创建入口</a> · <a href="sources/lib__offload__rte_flow.c.html#L288">转换调用处</a></p>
+<h3 id="hardware-rules--跟着一条-udp-9000-规则看转换结果">跟着一条 UDP 9000 规则看转换结果</h3>
+<p>假设规则装在网口 0，匹配入方向的 IPv4/UDP 报文，目的端口为 9000 就丢弃。<code>dppd_compile_flow(&amp;rule, NULL, &amp;compiled)</code> 生成三部分。<code>NULL</code> 表示这条规则没有需要绑定的共享计数句柄。网口号 0 由 <code>flow_create()</code> 单独传给 DPDK。 <a href="sources/lib__offload__rte_flow.c.html#L146">dppd_compile_flow</a> · <a href="sources/lib__offload__rte_flow.c.html#L295">rte_flow_create 调用处</a></p>
+<table>
+<thead>
+<tr>
+<th>项目规则中的信息</th>
+<th>转换结果</th>
+<th>对应源码</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>分组、优先级、入方向</td>
+<td><code>attr</code> 保存原有的组号和优先级，设置 <code>ingress = 1</code></td>
+<td><a href="sources/lib__offload__rte_flow.c.html#L158">填写 attr</a></td>
+</tr>
+<tr>
+<td>以太网 → IPv4 → UDP 目的端口 9000</td>
+<td><code>pattern[]</code> 依次填写 <code>ETH</code>、<code>IPV4</code>、<code>UDP</code>、<code>END</code></td>
+<td><a href="sources/lib__offload__rte_flow.c.html#L172">转换匹配条件</a></td>
+</tr>
+<tr>
+<td>丢弃</td>
+<td><code>actions[]</code> 填写 <code>DROP</code>、<code>END</code>。<code>DROP</code> 的 <code>conf</code> 为 <code>NULL</code></td>
+<td><a href="sources/lib__offload__rte_flow.c.html#L94">转换 DROP</a> · <a href="sources/lib__offload__rte_flow.c.html#L184">追加动作 END</a></td>
+</tr>
+</tbody>
+</table>
+<p>在这个例子里 <code>nb_matches = 3</code>、<code>nb_actions = 1</code>，所以分别把 <code>END</code> 写在 <code>pattern[3]</code> 和 <code>actions[1]</code>。调用 DPDK 时传的是两个数组的起始地址，<code>END</code> 告诉驱动在哪里读完。 <a href="sources/lib__offload__rte_flow.c.html#L177">匹配列表的 END</a> · <a href="https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html">DPDK Generic flow API</a></p>
+<h3 id="hardware-rules--udp-端口的值和掩码放在哪里">UDP 端口的值和掩码放在哪里</h3>
+<pre><code class="language-text">matches[2].spec.l4
+  ├─ 目的端口值     htons(9000) → compiled.udp_spec[2].hdr.dst_port
+  ├─ 目的端口掩码   0xffff      → compiled.udp_mask[2].hdr.dst_port
+  └─ 源端口掩码     0           → compiled.udp_mask[2].hdr.src_port
+
+pattern[2]
+  ├─ type = UDP
+  ├─ spec → compiled.udp_spec[2]
+  └─ mask → compiled.udp_mask[2]
+</code></pre>
+<p><code>spec</code> 保存要匹配的值，<code>mask</code> 选出要比较的位。目的端口掩码 <code>0xffff</code> 要求 16 位全部相等，源端口掩码为 0 允许任意源端口。<code>htons(9000)</code> 表示规则中已保存的网络字节序值，<code>compile_match()</code> 直接复制。 <a href="sources/lib__offload__rte_flow.c.html#L56">UDP 转换分支</a></p>
+<p><code>spec</code> 和 <code>mask</code> 指向 <code>flow_create()</code> 的局部变量 <code>compiled</code> 内部。<code>dppd_compile_flow()</code> 返回后，<code>flow_create()</code> 继续运行，这些地址仍有效。转换返回 <code>0</code> 表示数据已填好，这条同步路径随后调用 <code>rte_flow_create()</code>，成功取得 <code>struct rte_flow *</code> 才记入 <code>handle-&gt;flow</code>。 <a href="sources/lib__offload__compiled_flow.h.html#L11">临时结构定义</a> · <a href="sources/lib__offload__rte_flow.c.html#L295">调用驱动及保存句柄</a></p>
+<h2 id="hardware-rules--62-网卡驱动怎样校验和创建规则">6.2 网卡驱动怎样校验和创建规则</h2>
+<p>继续用网口 0 的 UDP 9000 丢弃规则。6.1 在事务的 <code>commit</code> 阶段看了 <code>flow_create()</code> 内部怎样填写规则描述。现在往前补一段，看看同一条规则在 <code>validate</code> 阶段怎样先交给驱动检查。 <a href="sources/lib__control__transaction.c.html#L155">事务调用 validate</a> · <a href="sources/lib__control__transaction.c.html#L210">事务调用 commit</a></p>
+<pre><code class="language-text">事务 validate → flow_validate → 转换规则 → rte_flow_validate → 0 或负错误码
+      ↓ 校验通过，再完成 prepare
+事务 commit   → flow_create   → 转换规则 → rte_flow_create   → 句柄或 NULL
+</code></pre>
+<p><code>flow_validate()</code> 里有两个检查。<code>validate_rule()</code> 先检查项目规则的字段及执行策略。转换成 <code>attr</code>、<code>pattern[]</code> 和 <code>actions[]</code> 后，<code>rte_flow_validate()</code> 再问网口 0 的驱动能否接受这组条件和动作。驱动返回 <code>0</code> 时规则尚未安装，事务可以继续 <code>prepare</code>。如果驱动拒绝，比如返回 <code>-ENOTSUP</code>，事务在 <code>validate</code> 阶段直接返回。 <a href="sources/lib__offload__rte_flow.c.html#L189">检查项目规则</a> · <a href="sources/lib__offload__rte_flow.c.html#L261">询问驱动</a> · <a href="sources/lib__control__transaction.c.html#L155">校验失败返回</a> · <a href="https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html#validation">DPDK 校验接口</a></p>
+<p><code>flow_validate()</code> 与 <code>flow_create()</code> 各有一个局部 <code>compiled</code>。校验函数返回后，第一个 <code>compiled</code> 的生命周期结束。创建函数用同一个 <code>rule</code> 重新生成一份描述，再交给 <code>rte_flow_create()</code> 执行安装。 <a href="sources/lib__offload__rte_flow.c.html#L254">校验时转换</a> · <a href="sources/lib__offload__rte_flow.c.html#L288">创建时转换</a></p>
+<table>
+<thead>
+<tr>
+<th><code>rte_flow_create()</code> 返回</th>
+<th>项目接下来做什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>有效的 <code>struct rte_flow *</code></td>
+<td>保存到 <code>handle-&gt;flow</code>，同时记下规则 ID、版本和网口号。以后删除时会把 <code>port_id</code> 和这个句柄交回驱动</td>
+</tr>
+<tr>
+<td><code>NULL</code></td>
+<td>用 <code>rte_errno</code> 生成负错误码。比如 <code>ENOSPC</code> 转成 <code>-ENOSPC</code>。如果没有错误码，返回 <code>-EIO</code>。有驱动错误文字时一并保存</td>
+</tr>
+</tbody>
+</table>
+<p>仓库里的接口测试模拟了两个分支。驱动拒绝校验后，创建次数保持原值。校验通过、创建返回 <code>ENOSPC</code> 时，项目仍返回 <code>-ENOSPC</code>，输出句柄为空。 <a href="sources/lib__offload__rte_flow.c.html#L295">驱动调用结果</a> · <a href="sources/lib__offload__rte_flow.c.html#L377">删除时使用的句柄</a> · <a href="sources/tests__unit__test_flow_contract.c.html#L251">测试断言</a> · <a href="https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html#creation">DPDK 创建接口</a></p>
+<p>这条正式安装路径会调用驱动重新校验。下一节看管理端单独查询支持情况的入口 <code>dppd_control_probe_rule()</code>，以及它何时可以复用上次的驱动答复。 <a href="sources/lib__offload__rte_flow_backend.c.html#L348">正式校验</a> · <a href="sources/lib__control__control.c.html#L403">能力探测入口</a></p>
+<h2 id="hardware-rules--63-怎样查询驱动支持情况">6.3 怎样查询驱动支持情况</h2>
+<p>6.2 的校验是事务里的一个阶段。这里沿用同样的 UDP 9000 丢弃条件，从管理命令 <code>probe-filter</code> 单独询问网口 0 的驱动。它把端口、规则和 <code>refresh</code> 放进 <code>CAPABILITY_PROBE</code> 请求。服务端进入 <code>dppd_control_probe_rule()</code>，检查端口和规则，随后把规则副本交给探测缓存。 <a href="sources/app__dppctl__main.c.html#L1041">构造探测请求</a> · <a href="sources/lib__management__server.c.html#L612">服务端分发</a> · <a href="sources/lib__control__control.c.html#L435">调用缓存查询</a></p>
+<pre><code class="language-text">dppctl probe-filter 20 0 udp any any any 9000 drop
+                    │  │                 │    └─ 动作
+                    │  │                 └────── UDP 目的端口
+                    │  └──────────────────────── 安装网口
+                    └─────────────────────────── 规则 ID
+</code></pre>
+<p>第一次查询时，假设驱动返回 <code>0</code>，输出会是 <code>hardware=supported cached=no</code>。5 秒内再发同一个查询，如果网口的 <code>epoch</code> 没变，就返回 <code>cached=yes</code>。命令尾部加 <code>refresh</code> 会重新问驱动，即使之前的答复仍在有效期内。 <a href="sources/include__dppd__capability.h.html#L11">缓存过期时间</a> · <a href="sources/lib__offload__capability.c.html#L230">缓存命中条件</a> · <a href="sources/app__dppctl__main.c.html#L1816">CLI 输出字段</a></p>
+<pre><code class="language-text">有相同规则的有效答复，epoch 相同且未要求刷新
+  → 复制旧答复，cached = true
+
+没有有效答复，或显式要求刷新
+  → 调用驱动校验
+  → 支持或明确不支持的答复可以缓存
+  → 设备忙等临时错误只返回给本次查询
+</code></pre>
+<p><code>dppd_flow_probe_cache_query()</code> 返回 <code>0</code> 表示查询已完成。能不能支持要看 <code>result-&gt;status</code>，驱动原始返回值在 <code>result-&gt;validation_code</code>。例如，驱动返回 <code>-ENOTSUP</code>，本次查询仍可成功完成，结果是 <code>hardware=unsupported</code>。正式安装会再问驱动。进入创建操作前，项目会清掉已登记网口的旧探测答复，因为同一设备上的规则可能共享资源。 <a href="sources/lib__offload__capability.c.html#L242">查询返回字段</a> · <a href="sources/lib__offload__capability.c.html#L254">写入缓存的条件</a> · <a href="sources/lib__offload__rte_flow_backend.c.html#L348">正式安装重新校验</a> · <a href="sources/lib__offload__rte_flow_backend.c.html#L460">创建前清理缓存</a></p>
+<p>下一节接回 5.4 的共享计数重建，沿 <code>dppd_flow_create_bound()</code> 看规则怎样引用已经创建的计数器句柄。 <a href="sources/lib__offload__rte_flow.c.html#L333">带共享计数的创建入口</a></p>
+<h2 id="hardware-rules--64-硬件规则怎样绑定共享计数器">6.4 硬件规则怎样绑定共享计数器</h2>
+<p>在 <a href="notes.html#device-recovery--54-网口恢复后怎样重建硬件规则">5.4 网口恢复后怎样重建硬件规则</a> 的例子里，规则 10 和 20 的 <code>actions[0]</code> 都引用共享计数器 100。恢复时先让驱动创建一个 <code>COUNT</code> 动作，拿到 <code>opaque</code> 句柄，然后才开始重装规则。规则里保留原来的 ID 和版本，恢复后使用本次创建返回的句柄。 <a href="sources/lib__control__reset.c.html#L336">共享计数先于规则事务创建</a> · <a href="sources/lib__offload__shared_count.c.html#L45">驱动创建 COUNT 动作</a></p>
+<pre><code class="language-text">规则 10 的 actions[0] ──┐
+                        ├─ 查 ID 100，核对版本、网口和方向
+规则 20 的 actions[0] ──┘        ↓
+                              同一个驱动计数句柄 opaque
+                                 ↓
+                   各自的 binding.actions[0] → 各自的 INDIRECT.conf
+</code></pre>
+<h3 id="hardware-rules--从规则里的-id-找到句柄">从规则里的 ID 找到句柄</h3>
+<p><code>resolve_shared()</code> 按 ID 找对象，再核对版本、句柄有效性、网口和方向。找不到 ID 返回 <code>-ENOENT</code>，版本变了返回 <code>-ESTALE</code>，网口或方向不符返回 <code>-EXDEV</code>。检查通过才把 <code>shared-&gt;handle.opaque</code> 放入 <code>binding.actions[i]</code>。这里 <code>i</code> 是规则的动作下标，所以例子中用的是 <code>[0]</code>。 <a href="sources/lib__offload__rte_flow_backend.c.html#L229">查找并核对计数器</a> · <a href="sources/include__dppd__shared_count.h.html#L36">动作与句柄对应的结构体</a></p>
+<h3 id="hardware-rules--提交时怎样用这份绑定">提交时怎样用这份绑定</h3>
+<p><code>validate</code> 借用句柄来检查规则。<code>prepare</code> 把 <code>binding</code> 保存到预留的规则槽位，把共享对象记录到 <code>shared_refs[0]</code>，并将对象的 <code>references</code> 加一。两条规则各占一个引用，所以 <code>references = 2</code> 表示有两个规则引用这个计数器。收包命中后累计的包数与字节数保存在驱动计数器中。 <a href="sources/lib__offload__rte_flow_backend.c.html#L353">校验时取得句柄</a> · <a href="sources/lib__offload__rte_flow_backend.c.html#L408">准备时登记引用</a></p>
+<p><code>commit</code> 走 <code>create_bound</code>，把 <code>&amp;object-&gt;binding</code> 一起交给 <code>flow_create()</code>。编译到 <code>SHARED_COUNT</code> 时，DPDK 动作类型填成 <code>INDIRECT</code>，<code>conf</code> 直接填 <code>binding.actions[0]</code>。每条规则创建后各自获得一个 <code>struct rte_flow *</code>，两条规则的 <code>INDIRECT.conf</code> 则指向同一个 <code>struct rte_flow_action_handle *</code>。 <a href="sources/lib__offload__rte_flow_backend.c.html#L463">提交绑定</a> · <a href="sources/lib__offload__rte_flow.c.html#L119">转换 INDIRECT 动作</a> · <a href="https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html#action-indirect">DPDK INDIRECT 动作</a></p>
+<p>下一节从 <code>shared-count-query</code> 看怎样读取这个驱动句柄的包数与字节数，以及规则删除后什么时候可以销毁计数器。 <a href="sources/lib__offload__shared_count.c.html#L62">查询驱动计数器</a></p>
+<h2 id="hardware-rules--65-共享计数器怎样查询和删除">6.5 共享计数器怎样查询和删除</h2>
+<p>6.4 里，规则 10 和 20 的计数动作都指向计数器 100。现在用 <code>dppctl shared-count-query 100 any</code> 看它当前的累计值。<code>any</code> 让查询选择该 ID 当前的版本，控制面拿到对象后用它的确切版本继续查询驱动。 <a href="sources/lib__management__server.c.html#L432">管理请求分发</a> · <a href="sources/lib__control__control.c.html#L197">控制面查询</a></p>
+<pre><code class="language-text">计数器 100 的查询结果
+  ├─ references = 2   项目记录中有两条规则引用它
+  ├─ hits = 9         驱动报告累计命中 9 个包（举例）
+  └─ bytes = 126      驱动报告累计 126 字节（举例）
+</code></pre>
+<p>控制面先读本地对象和引用数，再用网口号和 <code>opaque</code> 调用 <code>rte_flow_action_handle_query()</code>。驱动用 <code>hits_set</code> 和 <code>bytes_set</code> 表示两个值是否有效。两个标志都置位时才写出计数，缺任何一项返回 <code>-ENODATA</code>。查询结构的 <code>reset</code> 保持为 0，因此查询后计数继续累积。 <a href="sources/lib__offload__rte_flow_backend.c.html#L964">本地引用数</a> · <a href="sources/lib__offload__shared_count.c.html#L62">读取驱动累计值</a> · <a href="sources/app__dppctl__main.c.html#L1685">CLI 输出</a> · <a href="https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html#action-count">DPDK 计数查询字段</a></p>
+<h3 id="hardware-rules--先删引用它的规则再删计数器">先删引用它的规则，再删计数器</h3>
+<pre><code class="language-text">规则 10 和 20 都在                → references = 2
+驱动成功删除规则 10               → 释放规则槽位，references = 1
+驱动成功删除规则 20               → 释放规则槽位，references = 0
+提交 shared-count-delete 100 版本 → 驱动销毁计数器，成功后清空对象槽位
+</code></pre>
+<p>假如驱动删除规则 20 失败，规则槽位和对应引用仍在，<code>references</code> 还是 1。此时删除计数器返回 <code>-EBUSY</code>。引用数降到 0 表示可以尝试销毁，计数器仍保留到显式删除。删除命令要带确切版本，避免同一个 ID 重建后删到新对象。 <a href="sources/lib__offload__rte_flow_backend.c.html#L771">删除规则后归还引用</a> · <a href="sources/lib__offload__rte_flow_backend.c.html#L312">释放引用</a> · <a href="sources/lib__offload__rte_flow_backend.c.html#L168">检查引用和销毁结果</a> · <a href="sources/lib__control__control.c.html#L216">控制面删除入口</a></p>
+<p>到这里读完了普通事务里的同步创建和共享计数。下一节用 <code>rte_flow_async_create()</code> 对照异步创建，跟踪请求入队后什么时候能确认规则已安装。 <a href="sources/lib__offload__async_flow.c.html#L19">异步创建入口</a></p>
+<h2 id="hardware-rules--66-异步创建怎样确认规则已安装">6.6 异步创建怎样确认规则已安装</h2>
+<p>6.2 的同步调用 <code>rte_flow_create()</code> 成功返回时，项目就拿到了已创建规则的句柄。异步路径有一个等待结果的阶段。假设规则 10 和 20 使用已有的模板表，项目把两条创建请求交给同一条规则管理队列。这里读的是项目在 DPDK 24.11 及以上编译的网卡路径。 <a href="sources/lib__offload__rte_flow.c.html#L295">同步创建</a> · <a href="sources/lib__control__flow_service.c.html#L695">提交一批规则</a> · <a href="sources/lib__offload__async_flow.c.html#L19">网卡异步创建</a></p>
+<pre><code class="language-text">submit → 项目登记两个创建请求，状态为 QUEUED
+dispatch → rte_flow_async_create 加入驱动队列，拿到句柄，状态为 CREATING
+push → 把操作提交给网卡
+pull → 取回完成条目，按 tag 对回原请求
+finish → 单条创建成功后标记 READY
+collect → 服务层收齐结果，整批成功后发布规则记录
+</code></pre>
+<h3 id="hardware-rules--句柄push-和-pull-分别说明什么">句柄、push 和 pull 分别说明什么</h3>
+<p><code>native_create()</code> 转换规则后调用 <code>rte_flow_async_create()</code>。返回的句柄用于跟踪这次已入队的创建，安装结果随后由 <code>pull</code> 给出。项目设置 <code>postpone = 1</code>，让本轮操作攒到一次 <code>rte_flow_push()</code> 再提交。<code>rte_flow_pull()</code> 的返回值是本次取回的条数，<code>0</code> 表示本轮暂时没有完成条目。每条操作的成功或失败要看条目自己的 <code>status</code>。 <a href="sources/lib__offload__async_flow.c.html#L40">加入驱动队列</a> · <a href="sources/lib__control__async_flow.c.html#L569">提交和取回结果</a> · <a href="https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html#asynchronous-operations">DPDK 异步操作</a></p>
+<h3 id="hardware-rules--完成顺序变了怎么认出是哪条规则">完成顺序变了，怎么认出是哪条规则</h3>
+<p>假设项目给规则 10 的操作分配 <code>tag = 41</code>，给规则 20 分配 <code>tag = 42</code>。创建时把 <code>tag</code> 放入 <code>user_data</code>，完成结果会带回原值。即使先收到 <code>42</code>，项目也会在等待的 <code>OP_SENT</code> 操作中找到规则 20，再由 <code>finish()</code> 更新该规则状态。 <a href="sources/lib__control__async_flow.c.html#L277">分配操作标签</a> · <a href="sources/lib__offload__async_flow.c.html#L92">还原标签和状态</a> · <a href="sources/lib__control__async_flow.c.html#L583">按 tag 找等待项</a> · <a href="sources/lib__control__async_flow.c.html#L474">更新规则状态</a></p>
+<p>规则 20 先成功时，它在队列里的状态可变为 <code>READY</code>，但这批创建还剩规则 10 的结果。<code>collect()</code> 把完成记录交还服务层，服务层每收到一条结果就把 <code>waiting</code> 减一。<code>waiting == 0</code> 且整批没有错误时，才进入 <code>publish()</code>，发布成功后回报 <code>applied = true</code>。如果有一条完成失败，程序进入清理。 <a href="sources/lib__control__async_flow.c.html#L607">领取完成结果</a> · <a href="sources/lib__control__flow_service.c.html#L732">减少待完成数</a> · <a href="sources/lib__control__flow_service.c.html#L840">决定发布或清理</a> · <a href="sources/lib__control__flow_service.c.html#L639">完成任务</a></p>
+<p>下一节继续看异步创建失败的清理，区分入队失败和已经拿到句柄后才收到失败结果。 <a href="sources/lib__control__flow_service.c.html#L748">清理入口</a></p>
+<h2 id="hardware-rules--67-异步创建失败后怎样清理">6.7 异步创建失败后怎样清理</h2>
+<p>继续用 6.6 的两条规则。假设规则 10 创建成功，规则 20 创建失败。服务层等两条结果都收齐，再清理这个失败的创建批次。规则 10 已经有句柄，因此也要删除。规则 20 是否需要提交删除，取决于驱动是否已经给过句柄。 <a href="sources/lib__control__flow_service.c.html#L840">收齐后选择清理</a> · <a href="sources/lib__control__flow_service.c.html#L748">遍历仍有对象的规则</a></p>
+<table>
+<thead>
+<tr>
+<th>规则 20 失败在哪一步</th>
+<th>项目手里有什么</th>
+<th>这批清理要向驱动删除什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>rte_flow_async_create()</code> 返回 <code>NULL</code>，例如 <code>ENOSPC</code></td>
+<td>20 没有驱动句柄，<code>finish()</code> 释放它的本地规则槽位</td>
+<td>只删除 10</td>
+</tr>
+<tr>
+<td>入队拿到句柄，后来 <code>pull</code> 报失败</td>
+<td>20 的状态为 <code>CREATE_FAILED</code>，句柄保留</td>
+<td>删除 10 和 20</td>
+</tr>
+</tbody>
+</table>
+<p>DPDK 要求已入队并拿到的句柄在创建完成后交给异步删除，即使创建结果失败。项目用 <code>have_flow</code> 判断队列里是否还留有这条规则对象，再提交 <code>dppd_async_flow_destroy()</code>。 <a href="sources/lib__offload__async_flow.c.html#L43">入队错误返回</a> · <a href="sources/lib__control__async_flow.c.html#L464">记录两种失败</a> · <a href="sources/lib__control__flow_service.c.html#L734">规则对象是否保留</a> · <a href="https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html#enqueue-creation-operation">DPDK 异步创建的句柄约定</a></p>
+<h3 id="hardware-rules--删除也要等待完成结果">删除也要等待完成结果</h3>
+<pre><code class="language-text">创建结果全部收齐，本批失败
+  → 对仍有句柄的规则提交异步删除
+  → 删除回执成功：释放句柄和队列槽位
+  → 删除回执失败：恢复删除前状态，保留句柄
+
+所有对象清理完 → 返回原创建错误，applied = false
+清理失败且回执收齐 → JOB_RESIDUAL，服务隔离，领取结果返回 -EUCLEAN
+</code></pre>
+<p>提交删除时如果暂时拿不到操作额度，<code>-EAGAIN</code> 会留到后续轮询再尝试。其他提交错误或失败回执会记录为清理失败。进入 <code>JOB_RESIDUAL</code> 后，仍能定位的残留可通过 <code>dppd_flow_service_retry()</code> 回到清理阶段。规则记录发布状态未知时，重试返回 <code>-EUCLEAN</code>。 <a href="sources/lib__control__flow_service.c.html#L757">提交删除并等待</a> · <a href="sources/lib__control__async_flow.c.html#L456">应用删除结果</a> · <a href="sources/lib__control__flow_service.c.html#L934">残留时领取结果</a> · <a href="sources/lib__control__flow_service.c.html#L982">重试清理</a></p>
+<p>下一节继续用这套异步队列看更新规则。更新任务等新规则全部创建成功，再提交旧规则删除。 <a href="sources/lib__control__flow_service.c.html#L847">开始删除旧规则</a></p>
+<h2 id="hardware-rules--68-异步更新怎样替换旧规则">6.8 异步更新怎样替换旧规则</h2>
+<p>假设要修改规则 10，当前版本为 7，规则记录的全局版本为 12。更新请求通过 <code>expected_generation = 7</code> 核对要替换的是哪一代，同时保存旧规则定义、队列和句柄。任务开始时从全局版本分配新版号，所以本例新规则是 13。 <a href="sources/lib__control__flow_service.c.html#L439">核对旧版本</a> · <a href="sources/lib__control__flow_service.c.html#L692">分配新版本</a></p>
+<table>
+<thead>
+<tr>
+<th>任务走到哪里</th>
+<th>驱动操作</th>
+<th>查询规则 10 看到的版本</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>新规则创建中</td>
+<td>提交新规则，等待创建回执</td>
+<td>7</td>
+</tr>
+<tr>
+<td>新规则创建成功</td>
+<td>保存新句柄，切到旧句柄并提交删除</td>
+<td>7</td>
+</tr>
+<tr>
+<td>旧规则删除成功，发布也成功</td>
+<td>更新项目的规则记录和当前句柄</td>
+<td>13</td>
+</tr>
+</tbody>
+</table>
+<p><code>select_update_flows()</code> 负责切换当前跟踪的是新句柄还是旧句柄。使用旧句柄时，删除发往旧规则所在的队列。两代句柄可以在驱动里短暂并存，查询从已发布的规则记录读取版本，直到 <code>publish()</code> 更新记录才看到 13。 <a href="sources/lib__control__flow_service.c.html#L477">切换新旧句柄</a> · <a href="sources/lib__control__flow_service.c.html#L644">提交旧规则删除</a> · <a href="sources/lib__control__flow_service.c.html#L592">更新规则记录</a> · <a href="sources/lib__control__flow_service.c.html#L1020">查询入口</a></p>
+<h3 id="hardware-rules--旧规则只删掉一部分怎么办">旧规则只删掉一部分怎么办</h3>
+<p>把例子扩大到同时更新规则 10 和 20。假设两条新版都建好了，删除旧规则时，旧 10 的删除失败，旧 20 的删除成功。服务等删除结果收齐，再按新旧两组句柄分别处理。 <a href="sources/lib__control__flow_service.c.html#L840">收齐结果后推进任务</a></p>
+<pre><code class="language-text">新版 10、20 → 用保存的新句柄清理
+旧版 10     → 仍可用，保留原对象
+旧版 20     → 已经删掉，按旧定义、原队列和原版本重新创建
+</code></pre>
+<p>旧规则恢复齐全后，本次更新以原来的错误结束，<code>applied = false</code>，查询仍然看到旧版本。如果补偿也失败，任务会进入 <code>JOB_RESIDUAL</code>，保留清理所需的记录。 <a href="sources/lib__control__flow_service.c.html#L748">清理新规则并切回旧规则</a> · <a href="sources/lib__control__flow_service.c.html#L787">按原定义补建旧规则</a></p>
+<p>第 6 章走读到这里。接下来从 <code>dppctl</code> 复盘 UDP 9000 丢弃规则，把命令、执行路径、报文去向与恢复串起来。 <a href="notes.html#project-review--71-一条-udp-9000-规则怎样从命令走到网口">进入 7.1 源码复盘</a></p></div></article>
+<article class="note" id="project-review" hidden><details class="contents"><summary>本篇目录</summary><div class="toc">
+<ul>
+<li><a href="#project-review--第-7-章-源码复盘">第 7 章 源码复盘</a><ul>
+<li><a href="#project-review--71-一条-udp-9000-规则怎样从命令走到网口">7.1 一条 UDP 9000 规则怎样从命令走到网口</a><ul>
+<li><a href="#project-review--从命令找到规则和执行计划">从命令找到规则和执行计划</a></li>
+<li><a href="#project-review--报文到达后在哪一步丢弃">报文到达后，在哪一步丢弃</a></li>
+<li><a href="#project-review--回到设备恢复">回到设备恢复</a></li>
+</ul>
+</li>
+<li><a href="#project-review--源码定位练习">源码定位练习</a><ul>
+<li><a href="#project-review--核对位置">核对位置</a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</div>
+</details><div class="note-body"><h1 id="project-review--第-7-章-源码复盘">第 7 章 源码复盘</h1>
+<h2 id="project-review--71-一条-udp-9000-规则怎样从命令走到网口">7.1 一条 UDP 9000 规则怎样从命令走到网口</h2>
+<p>假设在普通控制模式下，网口 0 收到一个正常的 IPv4/UDP 包，目的端口是 9000。复盘同一个丢弃条件怎样进入不同的安装路径，以及设备复位时程序怎样把已安装的驱动规则重建起来。</p>
+<h3 id="project-review--从命令找到规则和执行计划">从命令找到规则和执行计划</h3>
+<p>下面是两个独立的源码示例，每个示例都假设规则 ID 20 尚未使用。安装网口和预期旧版本都是 0，预期版本为 0 表示新建。</p>
+<pre><code class="language-text">dppctl acl-set      20 0 0 0 udp any any any 9000 drop
+dppctl apply-filter 20 0 0   udp any any any 9000 drop
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>命令</th>
+<th>构造的规则</th>
+<th>安装策略</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>acl-set</code></td>
+<td>目的端口范围 <code>[9000, 9000]</code>，优先级在协议前显式给出</td>
+<td><code>SOFTWARE_ONLY</code>，由软件查表</td>
+</tr>
+<tr>
+<td><code>apply-filter</code></td>
+<td>目的端口 9000，掩码 <code>0xffff</code></td>
+<td>默认 <code>PREFER_HARDWARE</code>，由规划和驱动校验决定是否向驱动安装</td>
+</tr>
+</tbody>
+</table>
+<p>两条命令都把规则放进 <code>RULE_APPLY</code> 请求，经 <code>exchange()</code> 通过本地 Unix socket 发给 <code>dppd</code>。服务端的分发进入 <code>dppd_control_apply()</code>，随后 <code>control_apply_impl()</code> 把规则及当前配置交给 <code>dppd_plan_rule()</code>。安装事务按 <code>plan.backend</code> 选择回调。 <a href="sources/app__dppctl__main.c.html#L631">构造软件 ACL</a> · <a href="sources/app__dppctl__main.c.html#L1326">构造普通过滤规则</a> · <a href="sources/app__dppctl__main.c.html#L527">通过 socket 发送</a> · <a href="sources/lib__management__server.c.html#L513">服务端分发</a> · <a href="sources/lib__control__planner.c.html#L61">执行规划</a> · <a href="sources/lib__control__control.c.html#L892">按计划安装</a></p>
+<p><code>apply-filter</code> 最终显示 <code>backend=software</code> 时，可以沿两条路径查原因：</p>
+<ul>
+<li>第一次规划就选了软件。以这条入方向的 UDP 规则为例，启用连接跟踪且软件能等价执行时，规划器直接填 <code>SOFTWARE</code>。 <a href="sources/lib__control__control.c.html#L892">第一次规划</a> · <a href="sources/lib__control__planner.c.html#L93">连接跟踪分支</a></li>
+<li>第一次选了驱动，驱动校验失败。比如驱动返回 <code>-ENOTSUP</code>，事务在 <code>validate</code> 阶段结束。优先硬件的规则还要满足 <code>item.backend_token == 0</code> 且软件能等价执行，才把 <code>hardware_available</code> 设为 <code>false</code>，重新规划并用软件跑一次事务。创建阶段出错则按事务错误和回滚处理。 <a href="sources/lib__control__transaction.c.html#L155">记录校验失败</a> · <a href="sources/lib__control__control.c.html#L916">改为软件再试</a></li>
+</ul>
+<h3 id="project-review--报文到达后在哪一步丢弃">报文到达后，在哪一步丢弃</h3>
+<pre><code class="language-text">软件路径    控制面发布 active 匹配表
+            → worker 收到 mbuf → 解析 IPv4/UDP → 读 active、匹配 ACL
+            → 设置 DROP / POLICY → worker 释放这个 mbuf
+
+驱动路径    dppd_rule → attr、pattern[]、actions[]
+            → rte_flow_validate → rte_flow_create → 保存规则句柄
+            → 网卡执行已成功卸载的 DROP，命中包在进入 worker 前丢弃
+</code></pre>
+<p>软件路径的连接点是 <code>active</code>。规则安装事务发布匹配表，worker 在下一次查表时读当前版本。命中这条 ACL 后，<code>pipeline</code> 填好 <code>decision.action</code> 和 <code>drop_reason</code>，<code>process_batch()</code> 更新计数并释放 <code>rx[i]</code>。驱动路径沿第 6 章的普通同步安装示例，假设端口和驱动支持该规则并成功卸载。 <a href="sources/lib__dataplane__software_backend.c.html#L323">发布软件表</a> · <a href="sources/lib__dataplane__software_backend.c.html#L1308">ACL 查表</a> · <a href="sources/lib__dataplane__pipeline.c.html#L40">设置丢弃决定</a> · <a href="sources/lib__dataplane__worker.c.html#L481">释放报文</a> · <a href="sources/lib__offload__rte_flow.c.html#L261">驱动校验</a> · <a href="sources/lib__offload__rte_flow.c.html#L295">驱动创建</a> · <a href="https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html#action-drop">DPDK DROP 动作</a></p>
+<h3 id="project-review--回到设备恢复">回到设备恢复</h3>
+<p>沿第 5 章的普通硬件复位场景，假设规则 20 已由驱动安装，且环境通过复位预检。<code>capture_rules()</code> 保存规则定义和版本。runtime 停掉 worker、清理旧驱动对象、重新配置网口并核对链路和事件编号。<code>recover_plan()</code> 用保存的定义再走一遍驱动安装，取得本次恢复的句柄，然后等 worker 就绪才提交恢复计划。复位预检会拒绝已有软件规则，或启用了路由、连接跟踪、IPv6 ND 的场景。 <a href="sources/lib__control__reset.c.html#L223">复位预检</a> · <a href="sources/lib__control__reset.c.html#L109">保存规则定义</a> · <a href="sources/lib__runtime__device_recovery.c.html#L264">重新配置端口</a> · <a href="sources/lib__control__reset.c.html#L317">重建驱动规则</a> · <a href="sources/lib__runtime__device_recovery.c.html#L287">恢复 worker 和提交计划</a></p>
+<p>软件规则如果要从进程重启恢复，回看第 3 章的启动重放和匹配表发布。 <a href="notes.html#startup--从配置文件重放软件规则">启动时重放软件规则</a></p>
+<h2 id="project-review--源码定位练习">源码定位练习</h2>
+<p>每题先从现象找入口，再用一句话写出自己查到的条件。</p>
+<ol>
+<li><code>apply-filter</code> 提交后，<code>rule-status 20</code> 显示 <code>fallback=prefer-hardware</code>、<code>backend=software</code>。哪个字段告诉你实际安装位置？如果走的是驱动校验失败后的回退，控制层检查了什么才重试？</li>
+<li>网口 0 已收到一个目的端口为 9000 的 UDP 包，软件 ACL 确实命中。哪个函数填入丢弃原因？最终哪个函数释放 <code>mbuf</code>？</li>
+<li><code>device-status</code> 显示 <code>planned=yes</code>、<code>workers-stopped=yes</code>，且 <code>last-error</code> 有负错误码。先找哪个恢复阶段和哪些对象数，才能区分还在停收发、旧对象没清完、还是新规则重建失败？</li>
+</ol>
+<h3 id="project-review--核对位置">核对位置</h3>
+<ol>
+<li><code>backend</code> 来自指定 ID 和版本的实际安装记录，<code>fallback</code> 是规则策略。进一步区分原因时，看第一次 <code>dppd_plan_rule()</code> 选了什么，以及事务是否进入校验失败后的重新规划分支。 <a href="sources/lib__control__control.c.html#L1635">状态查询</a> · <a href="sources/lib__control__control.c.html#L892">第一次规划</a> · <a href="sources/lib__control__control.c.html#L916">重新规划</a></li>
+<li><code>dppd_pipeline_decide_counted()</code> 设 <code>DROP</code> 和 <code>DPPD_DROP_POLICY</code>。<code>process_batch()</code> 读到决定后释放当前 <code>rx[i]</code>。 <a href="sources/lib__dataplane__pipeline.c.html#L40">策略判定</a> · <a href="sources/lib__dataplane__worker.c.html#L481">释放位置</a></li>
+<li>对照 <code>state</code>、<code>phase</code>、<code>last-error</code> 和 <code>cleanup-error</code>，再看 <code>desired-rules</code>、<code>actual-rules</code> 与网口阶段位图。若状态已是 <code>isolated</code>，这些字段能缩小范围，进一步对照复位失败记录定位具体调用。 <a href="sources/app__dppctl__main.c.html#L1996">状态输出</a> · <a href="sources/lib__runtime__device_recovery.c.html#L310">复位状态采集</a> · <a href="notes.html#device-recovery--56-设备复位失败后怎样判断能否重试">失败场景对照</a></li>
+</ol></div></article>
+<article class="note" id="ipv4-arp" hidden><details class="contents"><summary>本篇目录</summary><div class="toc">
+<ul>
+<li><a href="#ipv4-arp--第-8-章-ipv4-动态-arp">第 8 章 IPv4 动态 ARP</a><ul>
+<li><a href="#ipv4-arp--81-缺少下一跳-mac-时业务包去哪了">8.1 缺少下一跳 MAC 时，业务包去哪了</a><ul>
+<li><a href="#ipv4-arp--原来的-mbuf-和-arp-请求走两条路">原来的 mbuf 和 ARP 请求走两条路</a></li>
+</ul>
+</li>
+<li><a href="#ipv4-arp--82-收到-arp-应答后等待包怎样继续">8.2 收到 ARP 应答后，等待包怎样继续</a><ul>
+<li><a href="#ipv4-arp--应答怎样写进邻居表">应答怎样写进邻居表</a></li>
+<li><a href="#ipv4-arp--原-worker-怎样取回业务包">原 worker 怎样取回业务包</a></li>
+</ul>
+</li>
+<li><a href="#ipv4-arp--83-一直收不到-arp-应答时等待包怎样释放">8.3 一直收不到 ARP 应答时，等待包怎样释放</a><ul>
+<li><a href="#ipv4-arp--邻居怎样进入-failed">邻居怎样进入 FAILED</a></li>
+<li><a href="#ipv4-arp--原业务包按自己的截止时间处理">原业务包按自己的截止时间处理</a></li>
+</ul>
+</li>
+<li><a href="#ipv4-arp--84-已有的-arp-mac-过期后怎样刷新">8.4 已有的 ARP MAC 过期后怎样刷新</a><ul>
+<li><a href="#ipv4-arp--期限从哪里算">期限从哪里算</a></li>
+<li><a href="#ipv4-arp--当前业务包会不会等待">当前业务包会不会等待</a></li>
+<li><a href="#ipv4-arp--谁发探测失败又会怎样">谁发探测，失败又会怎样</a></li>
+</ul>
+</li>
+<li><a href="#ipv4-arp--85-网口的本机-ipv4-地址怎样变为可用">8.5 网口的本机 IPv4 地址怎样变为可用</a><ul>
+<li><a href="#ipv4-arp--先查地址冲突再通告地址">先查地址冲突，再通告地址</a></li>
+<li><a href="#ipv4-arp--怎样判定冲突">怎样判定冲突</a></li>
+<li><a href="#ipv4-arp--本机地址未就绪时worker-处理哪些包">本机地址未就绪时，worker 处理哪些包</a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</div>
+</details><div class="note-body"><h1 id="ipv4-arp--第-8-章-ipv4-动态-arp">第 8 章 IPv4 动态 ARP</h1>
+<h2 id="ipv4-arp--81-缺少下一跳-mac-时业务包去哪了">8.1 缺少下一跳 MAC 时，业务包去哪了</h2>
+<p>前面读路由时已经知道，路由能选出出口和下一跳。现在用一个允许转发的 IPv4 包继续看。假设目的 IP 为 <code>203.0.113.8</code>，路由给出的出口是网口 1，下一跳是 <code>198.51.100.2</code>。静态邻居表里没有这个下一跳的 MAC，网口 1 已配置并启用动态 ARP。ARP 用下一跳的 IP 查询它在当前链路上的 MAC。 <a href="sources/lib__dataplane__ipv4_router.c.html#L533">写入出口和下一跳</a> · <a href="https://www.rfc-editor.org/rfc/rfc826.html">RFC 826</a></p>
+<pre><code class="language-text">IPv4 目的地址 203.0.113.8
+  → 路由选中网口 1，下一跳 198.51.100.2
+  → 静态 MAC 缺失，返回 NO_NEIGHBOR，保留出口和下一跳
+  → routed_decide 按 (网口 1, 198.51.100.2) 查动态 ARP
+      ├─ 有 MAC   → 写入 destination_mac，检查出口是否就绪
+      └─ 等待解析 → 返回 -EAGAIN，标记 ARP_PENDING
+</code></pre>
+<p>表里没有这对网口和下一跳时，<code>dppd_arp_resolve()</code> 建一个 <code>INCOMPLETE</code> 条目。它返回 <code>-EAGAIN</code>，<code>routed_decide()</code> 把本包的原因改成 <code>ARP_PENDING</code>。静态邻居直接命中时，代码沿原路由结果继续。 <a href="sources/lib__dataplane__pipeline.c.html#L72">路由返回原因</a> · <a href="sources/lib__dataplane__worker.c.html#L129">IPv4 的 ARP 分支</a> · <a href="sources/lib__dataplane__arp.c.html#L123">建立等待解析的记录</a> · <a href="sources/lib__dataplane__arp.c.html#L445">动态查询</a></p>
+<h3 id="ipv4-arp--原来的-mbuf-和-arp-请求走两条路">原来的 mbuf 和 ARP 请求走两条路</h3>
+<p><code>process_batch()</code> 看到 <code>ARP_PENDING</code>，把 <code>rx[i]</code>、原入口和 worker 队列号交给 <code>dppd_arp_hold()</code>。入队成功后，等待队列持有原始 <code>mbuf</code>，worker 用 <code>continue</code> 处理本批下一个包。每个邻居最多暂存 4 个包，首次等待期限为 5 秒。入队失败时，当前包走下面的丢弃路径，由 worker 释放。 <a href="sources/lib__dataplane__worker.c.html#L409">原包入队</a> · <a href="sources/lib__dataplane__arp.c.html#L557">等待队列的限额和期限</a> · <a href="sources/lib__dataplane__worker.c.html#L481">失败后的释放</a></p>
+<p>队列 0 的 worker 在循环里调用 <code>dppd_arp_tick()</code>。当出口本机地址可用且邻居条目到期可探测时，它在网口 1 广播「谁是 <code>198.51.100.2</code>」。<code>send_neighbor()</code> 为 ARP 请求单独申请一个 <code>mbuf</code>，填入控制报文并交给 TX。原来的 IPv4 业务包仍留在等待队列。 <a href="sources/lib__dataplane__worker.c.html#L692">worker 调用 tick</a> · <a href="sources/lib__dataplane__arp.c.html#L549">发起下一跳 ARP 请求</a> · <a href="sources/lib__dataplane__worker.c.html#L76">分配并发送请求包</a></p>
+<p>下一节看 <code>dppd_arp_input()</code> 收到有效应答后怎样更新邻居，以及原 worker 怎样取出等待包。 <a href="sources/lib__dataplane__arp.c.html#L373">处理 ARP 应答</a> · <a href="sources/lib__dataplane__worker.c.html#L625">原 worker 处理等待包</a></p>
+<h2 id="ipv4-arp--82-收到-arp-应答后等待包怎样继续">8.2 收到 ARP 应答后，等待包怎样继续</h2>
+<p>沿用 8.1 的例子。旧的业务包还在队列 2 的等待记录里。这时网口 1 收到对端 <code>198.51.100.2</code> 的 ARP 应答，假设对方的 MAC 是 <code>02:00:00:00:01:02</code>。</p>
+<pre><code class="language-text">收到 ARP 应答的 worker
+  → 校验报文，按 (网口 1, 发送方 IP 198.51.100.2) 找到邻居条目
+  → 保存发送方 MAC，INCOMPLETE → REACHABLE
+  → 释放这次收到的 ARP 应答 mbuf
+
+原来暂存业务包的队列 2
+  → 下次轮询取回原业务 mbuf，清空等待槽位
+  → process_batch(..., 1, true, 原截止时间)
+  → 按当前规则和路由重新决定去向
+</code></pre>
+<h3 id="ipv4-arp--应答怎样写进邻居表">应答怎样写进邻居表</h3>
+<p><code>dppd_arp_input()</code> 先校验报文格式和入口 VLAN 域，核对以太网源 MAC 与 ARP 的发送方 MAC，并确认应答的目标是该网口已可用的本机地址，目标 MAC 也与本机匹配。这个例子用应答的发送方 IP <code>198.51.100.2</code> 找已有条目。条目处于 <code>INCOMPLETE</code> 或 <code>PROBE</code> 时，写入发送方 MAC，并把状态更新成 <code>REACHABLE</code>。worker 随后释放应答的 <code>rx[i]</code>，原来的业务包仍留在等待队列。 <a href="sources/lib__dataplane__arp.c.html#L385">检查应答</a> · <a href="sources/lib__dataplane__arp.c.html#L418">保存 MAC 并改状态</a> · <a href="sources/lib__dataplane__worker.c.html#L364">释放当前控制报文</a> · <a href="https://www.rfc-editor.org/rfc/rfc826.html">RFC 826 报文字段</a></p>
+<h3 id="ipv4-arp--原-worker-怎样取回业务包">原 worker 怎样取回业务包</h3>
+<p><code>process_arp_waiting()</code> 把自己的 <code>queue_id</code> 传给 <code>dppd_arp_take()</code>。所以即使另一个 worker 收到了应答，仍由队列 2 取回原包。邻居已变为 <code>REACHABLE</code> 时，下一轮轮询就能取出仍有效的等待记录。函数把原 <code>mbuf</code> 指针交回调用方，再清空槽位。 <a href="sources/lib__dataplane__worker.c.html#L630">按 worker 队列取包</a> · <a href="sources/lib__dataplane__arp.c.html#L610">检查等待条件并取出</a></p>
+<p>取到有效包后，worker 用 <code>&amp;pending.mbuf</code> 当作只有一个元素的数组，带 <code>retry = true</code> 重新进入 <code>process_batch()</code>。这次重新解析、查当前规则和路由。仍然走原下一跳且允许转发时，就能拿到刚学到的 MAC，继续改写和发送。<code>retry</code> 同时避免重复累计 RX 和规则计数。 <a href="sources/lib__dataplane__worker.c.html#L642">重试原包</a> · <a href="sources/lib__dataplane__worker.c.html#L331">重试时的 RX 统计</a> · <a href="sources/lib__dataplane__software_backend.c.html#L1337">规则计数条件</a></p>
+<p>下一节看一直收不到应答时，邻居探测什么时候停止，等待的业务包由谁释放。 <a href="sources/lib__dataplane__arp.c.html#L543">探测次数条件</a></p>
+<h2 id="ipv4-arp--83-一直收不到-arp-应答时等待包怎样释放">8.3 一直收不到 ARP 应答时，等待包怎样释放</h2>
+<p>沿用网口 1、下一跳 <code>198.51.100.2</code> 和队列 2 暂存的原业务包。这次一直收不到应答。源码分别记了两个时间：邻居的 <code>due_ms</code> 决定何时推进探测，业务包的 <code>expires_ms</code> 决定这个包最多等多久。</p>
+<h3 id="ipv4-arp--邻居怎样进入-failed">邻居怎样进入 FAILED</h3>
+<p>出口用于发请求的本机地址就绪后，<code>dppd_arp_tick()</code> 对 <code>INCOMPLETE</code> 邻居每隔至少 1 秒尝试一次 ARP 请求。发送失败也算一次尝试。三次尝试用完后，到下一次探测时点仍无应答，就把邻居标记为 <code>FAILED</code>。以第一次探测为起点，若循环及时推进，时间大致如下。 <a href="sources/lib__dataplane__arp.c.html#L538">间隔和次数</a></p>
+<pre><code class="language-text">第 0 秒   第一次尝试
+第 1 秒   第二次尝试
+第 2 秒   第三次尝试
+第 3 秒   仍无应答 → 标记 FAILED，开始 5 秒冷却
+</code></pre>
+<h3 id="ipv4-arp--原业务包按自己的截止时间处理">原业务包按自己的截止时间处理</h3>
+<p>首次暂存时，<code>dppd_arp_hold()</code> 给业务包 5 秒期限。邻居仍在解析时，等待包最早 100 毫秒后可取出重试，再入队沿用原来的 5 秒截止时间。 <a href="sources/lib__dataplane__arp.c.html#L579">首次截止时间与重试时点</a> · <a href="sources/lib__dataplane__worker.c.html#L642">重试沿用原期限</a></p>
+<pre><code class="language-text">队列 2 的 worker 轮询 dppd_arp_take()
+  包已到期、邻居记录消失或邻居已 FAILED
+    → 取出等待记录、标记 expired、清空等待槽位
+    → process_arp_waiting 释放这个业务 mbuf
+</code></pre>
+<p>因此这一个包何时释放，要看哪个条件先成立。如果探测按上面的时序推进，邻居约第 3 秒就进入 <code>FAILED</code>，原包随后被取出释放。如果探测因本机地址未就绪而推迟，原包仍按自己的 5 秒期限到期。 <a href="sources/lib__dataplane__arp.c.html#L618">失效判断</a> · <a href="sources/lib__dataplane__worker.c.html#L634">原 worker 释放</a></p>
+<p>邻居进入 <code>FAILED</code> 后还有独立的 5 秒冷却期。冷却到期后，如果有另一个业务包再次查询这个邻居，<code>dppd_arp_resolve()</code> 才会重置次数并置回 <code>INCOMPLETE</code>，开始下一轮解析。 <a href="sources/lib__dataplane__arp.c.html#L467">冷却后重新查询</a></p>
+<p>下一节换成已经学到过 MAC 的邻居，看看它过期后为什么可以先用旧 MAC，再启动刷新。 <a href="sources/lib__dataplane__arp.c.html#L473">STALE 和 DELAY</a></p>
+<h2 id="ipv4-arp--84-已有的-arp-mac-过期后怎样刷新">8.4 已有的 ARP MAC 过期后怎样刷新</h2>
+<p>还是从网口 1 发往下一跳 <code>198.51.100.2</code>。这次已经收过有效 ARP 应答，表里有它的 MAC。可达期限刚到时，新的业务包可以先沿用这个地址，由定时轮询推进刷新。 <a href="sources/lib__dataplane__arp.c.html#L473">取用已有 MAC</a></p>
+<h3 id="ipv4-arp--期限从哪里算">期限从哪里算</h3>
+<p>收到有效应答时，<code>dppd_arp_input()</code> 写入 MAC，把邻居置为 <code>REACHABLE</code>，并用 <code>当前时间 + reachable_ms</code> 记下可达期限。到期后，<code>dppd_arp_tick()</code> 或业务查询都能把它改成 <code>STALE</code>，此时条目仍保存旧 MAC。以配置为 30 秒为例，到期先进入 <code>STALE</code>，业务再次查到这条记录时才开始刷新计时。处于 <code>STALE</code> 的记录距上次业务查找满 60 秒后，可被定时轮询回收。 <a href="sources/lib__dataplane__arp.c.html#L423">写入 MAC 和可达期限</a> · <a href="sources/lib__dataplane__arp.c.html#L522">定时老化和回收</a></p>
+<pre><code class="language-text">REACHABLE  已确认 MAC，业务包可以用
+    ↓ 可达期限到
+STALE      还存着旧 MAC，等待业务再次查到
+    ↓ 业务查询，当前包取走旧 MAC
+DELAY      从这次查询起等 5 秒，后续包仍可用旧 MAC
+    ↓ 轮询发现 5 秒已到
+PROBE      开始广播探测，业务包仍可用旧 MAC
+    ├─ 收到有效应答 → 写入 MAC、刷新期限 → REACHABLE
+    └─ 三次探测均未得到应答 → 下一次检查置为 FAILED
+</code></pre>
+<h3 id="ipv4-arp--当前业务包会不会等待">当前业务包会不会等待</h3>
+<p><code>dppd_arp_resolve()</code> 在 <code>DELAY</code> 和 <code>PROBE</code> 都会复制旧 MAC 并返回 <code>0</code>。<code>routed_decide()</code> 据此设置 <code>FORWARD</code>，随后照常检查出口是否就绪，再进入改写和发送。只有返回 <code>-EAGAIN</code> 才会标记 <code>ARP_PENDING</code>，让 <code>process_batch()</code> 尝试暂存当前包。 <a href="sources/lib__dataplane__arp.c.html#L475">MAC 和返回值</a> · <a href="sources/lib__dataplane__worker.c.html#L133">worker 转发分支</a> · <a href="sources/lib__dataplane__worker.c.html#L409">暂存分支</a></p>
+<h3 id="ipv4-arp--谁发探测失败又会怎样">谁发探测，失败又会怎样</h3>
+<p><code>DELAY</code> 到期后，<code>dppd_arp_tick()</code> 把探测次数清零，转入 <code>PROBE</code>。出口的本机地址就绪时才发请求。这里跟 8.3 的首次解析共用广播请求，<code>transmit()</code> 的目的 MAC 参数传入 <code>NULL</code>，以太网目的地址就填广播地址。三次尝试后的下一次检查仍未收到应答，邻居进入 <code>FAILED</code>。冷却期间查到它的业务包走 <code>DROP / NO_NEIGHBOR</code>，5 秒冷却结束后再来的业务包可触发重新解析。 <a href="sources/lib__dataplane__arp.c.html#L534">开始探测</a> · <a href="sources/lib__dataplane__arp.c.html#L151">选择广播目的地址</a> · <a href="sources/lib__dataplane__arp.c.html#L467">失败冷却</a></p>
+<p>下一节看这里的“出口本机地址就绪”是怎么来的，从 <code>dppd_arp_tick()</code> 的本机地址检测和通告接着读。 <a href="sources/lib__dataplane__arp.c.html#L500">本机地址检测</a></p>
+<h2 id="ipv4-arp--85-网口的本机-ipv4-地址怎样变为可用">8.5 网口的本机 IPv4 地址怎样变为可用</h2>
+<p>沿用网口 1。<code>198.51.100.1</code> 是这个网口配置的本机地址，<code>198.51.100.2</code> 是前面要查询的下一跳。发给下一跳的请求要用本机地址作为发送方 IP，所以先要确认这个地址可以用。 <a href="sources/lib__dataplane__arp.c.html#L264">配置本机地址和网口 MAC</a> · <a href="sources/lib__dataplane__arp.c.html#L540">发下一跳请求前的检查</a></p>
+<h3 id="ipv4-arp--先查地址冲突再通告地址">先查地址冲突，再通告地址</h3>
+<p><code>dppd_arp_create_policy()</code> 建立 <code>TENTATIVE</code>（待检测）记录，把首次探测安排在 0～1 秒后。队列 0 的 worker 调用 <code>dppd_arp_tick()</code>，到时间就尝试发送。两类报文都是广播 ARP 请求，靠下面的字段区分。 <a href="sources/lib__dataplane__arp.c.html#L274">安排首次检测</a> · <a href="sources/lib__dataplane__worker.c.html#L692">队列 0 推进定时任务</a> · <a href="sources/lib__dataplane__arp.c.html#L504">构造探测与通告</a></p>
+<table>
+<thead>
+<tr>
+<th>报文</th>
+<th>发送方 IP</th>
+<th>目标 IP</th>
+<th>用意</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>冲突探测</td>
+<td><code>0.0.0.0</code></td>
+<td><code>198.51.100.1</code></td>
+<td>询问有没有设备正在使用这个地址</td>
+</tr>
+<tr>
+<td>地址通告</td>
+<td><code>198.51.100.1</code></td>
+<td><code>198.51.100.1</code></td>
+<td>广播本机地址及其对应的网口 MAC</td>
+</tr>
+</tbody>
+</table>
+<pre><code class="language-text">TENTATIVE
+  → 成功发 3 次探测，相邻两次间隔 1～2 秒
+  → 第 3 次探测后等 2 秒
+  → 第 1 次通告交给 TX 成功 → 地址变为 PREFERRED，可以使用
+  → 再等 2 秒，补发第 2 次通告
+</code></pre>
+<p><code>transmit()</code> 失败时，<code>tick</code> 把下次尝试安排在 1 秒后，探测或通告的成功次数保持原值。这里的发送成功是 <code>send_neighbor()</code> 把包成功交给 TX。 <a href="sources/lib__dataplane__arp.c.html#L507">计次和就绪时点</a> · <a href="sources/lib__dataplane__worker.c.html#L98">交给 TX</a></p>
+<h3 id="ipv4-arp--怎样判定冲突">怎样判定冲突</h3>
+<p><code>dppd_arp_input()</code> 先校验报文与入口 VLAN，忽略自己发出去又收到的广播。同一入网口有别的 MAC 用 <code>198.51.100.1</code> 作为发送方 IP，就将本机地址标成 <code>DUPLICATE</code>（冲突），即使它早已就绪。地址还处于 <code>TENTATIVE</code> 时，收到另一台设备用 <code>0.0.0.0</code> 探测同一个目标 IP，也会标记冲突。定时轮询此后跳过这个地址，停止它的本机探测和通告。 <a href="sources/lib__dataplane__arp.c.html#L389">校验及判断冲突</a> · <a href="sources/lib__dataplane__arp.c.html#L500">轮询跳过冲突地址</a></p>
+<h3 id="ipv4-arp--本机地址未就绪时worker-处理哪些包">本机地址未就绪时，worker 处理哪些包</h3>
+<ul>
+<li><strong>ARP 控制包先处理。</strong> worker 保留 ARP 接收入口，这样待检测期间也能发现冲突。<code>dppd_arp_input()</code> 只为 <code>PREFERRED</code> 的目标地址学习邻居或生成应答；发下一跳请求时，<code>tick</code> 选用该出口配置中的第一个本机地址，也要求它为 <code>PREFERRED</code>。 <a href="sources/lib__dataplane__worker.c.html#L364">ARP 接收顺序</a> · <a href="sources/lib__dataplane__arp.c.html#L418">学习和应答条件</a> · <a href="sources/lib__dataplane__arp.c.html#L540">请求的源地址</a></li>
+<li><strong>IPv4 业务包用整口判断。</strong> <code>dppd_arp_port_ready()</code> 检查该网口配置的所有本机地址。任一地址待检测或冲突，入口收到的 IPv4 业务包就释放；已经选好这个出口且决定转发的包会被改为 <code>ARP_NOT_READY</code> 丢弃。来自其他入口、仍在等待动态 MAC 的包沿用 8.1～8.3 的等待逻辑。IPv6 有独立的 ND 检查。 <a href="sources/lib__dataplane__arp.c.html#L358">整口就绪判断</a> · <a href="sources/lib__dataplane__worker.c.html#L370">IPv4 入口检查</a> · <a href="sources/lib__dataplane__worker.c.html#L143">IPv4 出口检查</a></li>
+</ul>
+<p>下一节从冲突后的配置更新接着看，比较清空 ARP 邻居缓存和替换本机地址策略分别会改变什么。 <a href="sources/lib__control__flow_store.c.html#L1733">替换策略入口</a></p></div></article>
 <article class="note" id="mbuf" hidden><details class="contents"><summary>本篇目录</summary><div class="toc">
 <ul>
 <li><a href="#mbuf--mbuf-从内存池到收发再回到所属池">mbuf 从内存池到收发，再回到所属池</a><ul>
@@ -2945,7 +3419,7 @@ devices-&gt;ports[1] = 网口 11  → bit 1 → 0x2
 </tbody>
 </table>
 <p>当前 planner 对连接跟踪、ND、IPv6、AGE、共享计数等还有限制；“硬件不可用就随便走软件”不是本项目的规则。具体条件以 <code>dppd_plan_rule()</code> 和软件规则校验与驱动校验为准。</p>
-<p>源码：<a href="../../include/dppd/rule.h">rule.h</a>、<a href="../../lib/control/planner.c">planner.c</a>。</p>
+<p>源码：<a href="../../include/dppd/rule.h">rule.h</a>、<a href="sources/lib__control__planner.c.html">planner.c</a>。</p>
 <h2 id="rules--4-版本检查防止旧请求覆盖新配置">4. 版本检查：防止旧请求覆盖新配置</h2>
 <p>三种数值应分清：</p>
 <table>

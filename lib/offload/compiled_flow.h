@@ -5,8 +5,8 @@
 #include <rte_flow.h>
 
 /**
- * 匹配项和动作中的指针都指向此结构体里的配置，避免引用编译函数已经失效的局部变量
- * 整个结构体必须保留到驱动的 validate 或 create 调用返回
+ * 匹配项和普通动作可以引用本结构体的配置，INDIRECT 直接引用驱动动作句柄
+ * 交给驱动期间保持结构体地址有效，内部的 spec 和 mask 才能继续使用
  */
 struct dppd_compiled_flow {
     struct rte_flow_attr attr;

@@ -181,9 +181,12 @@ int dppd_flow_probe_cache_statistics(const struct dppd_flow_probe_cache *cache, 
 }
 
 /**
- * 校验完整规则后查缓存，命中只返回诊断结果，未命中才询问驱动
- * 保留 ID 是因为 COUNT 编译会使用它，generation 和规则执行策略不影响驱动规则语义
- * 比较使用已有的逐字段规则比较器，不把哈希碰撞或无效字节当作命中
+ * 查询指定网口能否接受规则，将驱动答复写入 result，返回 0 表示已取得结果
+ *
+ * 同一规则、缓存未过期、epoch 相同且未要求刷新 → 返回旧答复，cached = true
+ * 其余情况 → 调用驱动校验，只缓存支持或明确不支持的答复
+ *
+ * 统一安装口、版本和执行策略后再比较规则，保留 COUNT 使用的规则 ID
  */
 int dppd_flow_probe_cache_query(struct dppd_flow_probe_cache *cache, uint16_t port_id, const struct dppd_rule *rule,
     bool refresh, int (*validate)(uint16_t, const struct dppd_rule *, struct dppd_flow_error *),

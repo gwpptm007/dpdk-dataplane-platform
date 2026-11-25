@@ -1890,7 +1890,7 @@ runtime_wait
 
 ### 清理成功为什么还要退出
 
-从管理请求进入 [control_reconcile_impl](../../../lib/control/control.c#L756)，这里只重试删除残留网卡规则及共享对象。没有重新安装完整配置，因此成功时设置的是 RESTART_REQUIRED，而不是 READY
+从管理请求进入 [control_reconcile_impl](../../../lib/control/control.c#L757)，这里只重试删除残留网卡规则及共享对象。没有重新安装完整配置，因此成功时设置的是 RESTART_REQUIRED，而不是 READY
 
 回到 [main 的 RESTART_REQUIRED 判断](../../../app/dppd/main.c#L740)：
 
@@ -1933,7 +1933,7 @@ break;
 
 ### 为什么先清规则，再关网口
 
-[dppd_control_fini](../../../lib/control/control.c#L450) 关闭路由服务，在恢复状态允许且配置待保存时尝试补存，再清理已安装的网卡规则和共享对象。网卡规则的销毁仍需访问驱动，所以安排在网口关闭之前。完成后释放软件匹配表和规则记录。路由或网卡规则清理失败会提前返回，main 会把退出结果记为失败
+[dppd_control_fini](../../../lib/control/control.c#L451) 关闭路由服务，在恢复状态允许且配置待保存时尝试补存，再清理已安装的网卡规则和共享对象。网卡规则的销毁仍需访问驱动，所以安排在网口关闭之前。完成后释放软件匹配表和规则记录。路由或网卡规则清理失败会提前返回，main 会把退出结果记为失败
 
 软件匹配表的最终销毁要求 worker 已停止。读正常路径时，先找到前面的 wait，再读 fini。若 wait 返回错误，当前 main 记录失败后仍向下进入清理标签。runtime 自己有额外检查，如果仍有任务未返回，它会保留自己管理的资源
 
@@ -1999,7 +1999,7 @@ wait_internal → 按任务编号取结果；任务未完成时推进服务后�
 
 以只包含 UDP 9000 的那批为例，`wait_internal()` 返回 0 说明已经取到结果，调用方仍要检查 `result.applied`。这个检查决定能否继续恢复。 [提交与检查](../../../lib/control/flow_store.c#L466) · [等待与取回结果](../../../lib/control/flow_store.c#L149)
 
-软件模式还有最后一步。每批成功时，服务先恢复规则记录和版本。等所有批次完成，`dppd_flow_service_replay_end()` 才把完整规则集合交给 `dppd_software_backend_restore()`，统一构建并发布 CPU 查包用的匹配表。 [批次完成时恢复规则记录](../../../lib/control/flow_service.c#L588) · [结束重放时构建软件匹配表](../../../lib/control/flow_service.c#L1068)
+软件模式还有最后一步。每批成功时，服务先恢复规则记录和版本。等所有批次完成，`dppd_flow_service_replay_end()` 才把完整规则集合交给 `dppd_software_backend_restore()`，统一构建并发布 CPU 查包用的匹配表。 [批次完成时恢复规则记录](../../../lib/control/flow_service.c#L588) · [结束重放时构建软件匹配表](../../../lib/control/flow_service.c#L1074)
 
 接着回到 `dppd_managed_run()`，从 `dppd_flow_store_software(store)` 看重放结果怎样交给 worker。 [取得匹配表](../../../lib/runtime/managed.c#L182)
 

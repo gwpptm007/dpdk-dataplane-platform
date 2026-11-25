@@ -357,6 +357,7 @@ erase:
     return rc;
 }
 
+/** 预留本批所需槽位并登记创建操作，成功时写出流程 ID，实际下发由 process 推进 */
 int dppd_async_flow_submit(struct dppd_async_flow_queue *queue, const struct dppd_async_flow_create_request *requests,
     uint32_t count, uint64_t now_ns, struct dppd_async_flow_id *flows)
 {
@@ -441,6 +442,13 @@ int dppd_async_flow_destroy(struct dppd_async_flow_queue *queue, const struct dp
     return rc;
 }
 
+/**
+ * 根据创建或删除的结果更新规则，再将完成状态交给 collect
+ *
+ * 创建入队失败且没有句柄 → 释放本地槽位
+ * 创建已入队但完成失败   → 保留句柄，供后续删除
+ * 删除成功               → 释放句柄和槽位，失败则恢复删除前状态
+ */
 static void finish(struct dppd_async_flow_queue *queue, struct async_operation *op, int status)
 {
     struct async_flow *flow = &queue->flows[op->slot];
@@ -537,6 +545,12 @@ static void dispatch(struct dppd_async_flow_queue *queue, struct async_operation
     queue->empty_pull = false;
 }
 
+/**
+ * 按本轮预算推进异步操作，队列正常返回 0，异常返回负错误码
+ *
+ * queued → dispatch 加入驱动队列 → push 提交
+ * pull 取回结果 → 用 tag 找到对应请求 → finish 记录完成状态
+ */
 int dppd_async_flow_process(struct dppd_async_flow_queue *queue, uint64_t now_ns, uint64_t timeout_ns, uint32_t budget)
 {
     struct dppd_async_driver_result results[DPPD_ASYNC_FLOW_BATCH];

@@ -164,7 +164,7 @@ static int lookup_shared(const struct dppd_rte_flow_backend *backend, uint64_t i
     return 0;
 }
 
-/** 删除失败仍保存原句柄，驱动即使在报错前改写参数也不能破坏后续清理线索 */
+/** 引用数为零时销毁驱动计数器，失败时保留原句柄供重试 */
 static int destroy_shared(struct dppd_rte_flow_backend *backend, struct dppd_shared_count_object *object,
     struct dppd_flow_error *error)
 {
@@ -211,7 +211,7 @@ static bool has_shared(const struct dppd_rule *rule)
     return false;
 }
 
-/** 只解析精确身份，不增加引用，不为了校验规则临时创建共享对象 */
+/** 按 ID 查共享计数器，核对版本、句柄、网口和方向，将句柄写到对应动作的下标 */
 static int resolve_shared(const struct dppd_rte_flow_backend *backend, uint16_t port_id, const struct dppd_rule *rule,
     struct dppd_flow_binding *binding, struct dppd_shared_count_object **references, struct dppd_flow_error *error)
 {
@@ -373,11 +373,11 @@ static int transaction_validate(void *context, const struct dppd_transaction_ite
 }
 
 /**
- * 检查版本和共享计数引用，预留一个本地槽位
+ * 预留规则槽位并登记共享计数引用，成功返回 0，失败返回负错误码
  *
- * token → 预留槽位，后续 commit 和 rollback 用它找到同一个对象
- *
- * 成功返回 0，失败返回负错误码；此时尚未在网卡上创建规则
+ * binding.actions[i] → 驱动计数句柄，commit 用它安装规则
+ * shared_refs[i]    → 项目计数器记录，预留时引用数加一
+ * token             → 规则槽位，供 commit 和 rollback 使用
  */
 static int transaction_prepare(void *context, const struct dppd_transaction_item *item, uintptr_t *token)
 {
@@ -752,7 +752,7 @@ int dppd_rte_flow_backend_remove(struct dppd_rte_flow_backend *backend, uint64_t
 
 /**
  * 删除精确的 ID/版本组合，避免新旧版本共存时误删另一个版本
- * 删除失败保留对象，调用方可报告错误或进入隔离后继续清理
+ * 驱动删除成功 → 释放规则槽位并归还计数引用，失败 → 保留规则和引用
  */
 int dppd_rte_flow_backend_remove_version(struct dppd_rte_flow_backend *backend, uint64_t rule_id, uint64_t generation,
     struct dppd_flow_error *error)
