@@ -20,7 +20,7 @@
 | dataplane | control、device、observability、runtime | [software_backend.c](../../lib/dataplane/software_backend.c) 绑定共享计数并记录耗时，[nd6.c](../../lib/dataplane/nd6.c) 验证启动配置 |
 | device | runtime | [device.c](../../lib/device/device.c) 的端口配对取决于配置的路由模式 |
 | offload | control、observability | [flow_template.c](../../lib/offload/flow_template.c) 取得共享计数引用，[rte_flow_backend.c](../../lib/offload/rte_flow_backend.c) 记录安装耗时 |
-| observability | control、dataplane、management、offload、runtime | [production.c](../../lib/observability/production.c) 汇总状态和规则计数，并调用管理层计算健康状态 |
+| observability | control、dataplane、management、offload、runtime | [production.c](../../lib/observability/production.c) 从 store 读取规则计数。当前观测轮询和 IPC 处理都通过 `dppd_flow_management_health` 取健康状态与本次仓库采样，观测层独立于 IPC 消息分发 |
 
 两个可直接核对的双向依赖是 `runtime_init → devices_init → config_uses_routing` 和 `managed_run → management_start_flow` 配合 `flow_management_handle → runtime_wait`。前者因为启动配置的判断实现在 runtime 目录，后者涉及管理写操作与 worker 生命周期。目录之间有环不能直接推导出函数递归；是否改动这些边界，取决于能否保留两种启动模式的状态所有权和等待顺序。
 

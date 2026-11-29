@@ -19,9 +19,10 @@
 static telemetry_cb callbacks[4];
 static unsigned int registered, attempts;
 static bool fail_sync, fail_field;
+static unsigned int store_status_reads;
 static struct {
     uint64_t revision, hits, bytes, rx_packets, generation, shared_id;
-    int ready, snapshot_error, count_available, socket, stalled, shared;
+    int ready, blockers, snapshot_error, count_available, socket, stalled, shared;
 } observed;
 
 int __wrap_rte_telemetry_register_cmd(const char *name, telemetry_cb callback, const char *help);
@@ -72,6 +73,7 @@ int __wrap_rte_tel_data_add_dict_int(struct rte_tel_data *data, const char *key,
     if (strcmp(key, #field) == 0) \
         observed.field = (int)value;
     CAPTURE(ready)
+    CAPTURE(blockers)
     CAPTURE(snapshot_error)
     CAPTURE(count_available)
     CAPTURE(socket)
@@ -90,6 +92,14 @@ int __wrap_fsync(int fd)
         return -1;
     }
     return __real_fsync(fd);
+}
+
+int __real_dppd_flow_store_status(struct dppd_flow_store *, struct dppd_flow_store_status *);
+int __wrap_dppd_flow_store_status(struct dppd_flow_store *, struct dppd_flow_store_status *);
+int __wrap_dppd_flow_store_status(struct dppd_flow_store *store, struct dppd_flow_store_status *status)
+{
+    ++store_status_reads;
+    return __real_dppd_flow_store_status(store, status);
 }
 
 static int query(unsigned int command, const char *parameters)
@@ -229,6 +239,18 @@ int main(void)
     assert(dppd_production_start(&runtime, &flows, &production) == 0 && registered == 4);
     assert(dppd_production_start(&runtime, &flows, &other) == -EALREADY && other == NULL);
     assert(query(0, "") == 0 && observed.ready && observed.revision == 111);
+    /** 观测采样标签可以与当前时钟不同；同一链路故障应在 telemetry 和本机 IPC 得到相同原因 */
+    atomic_store(&runtime.devices.ports[0].link_state, DPPD_LINK_DOWN);
+    store_status_reads = 0;
+    assert(dppd_production_poll(production, UINT64_MAX) == 0 && query(0, "") == 0);
+    assert(store_status_reads == 1 && !observed.ready && observed.blockers == DPPD_HEALTH_LINK_DOWN);
+    struct dppd_management_request request = {.version = DPPD_MANAGEMENT_VERSION,
+        .size = sizeof(request), .operation = DPPD_MANAGEMENT_HEALTH_GET};
+    struct dppd_management_response response;
+    assert(dppd_flow_management_handle(&flows, &runtime, &request, &response) == 0 && response.status == 0);
+    assert(response.payload.health.blockers == (uint32_t)observed.blockers &&
+        response.payload.health.repository_generation == observed.revision);
+    atomic_store(&runtime.devices.ports[0].link_state, DPPD_LINK_UP);
     assert(query(0, "1") == -EINVAL);
     struct dppd_stats_values stats = {.rx_packets = 9, .rx_bytes = 576};
     dppd_stats_add(&runtime.workers[1].port_stats[0], &stats);

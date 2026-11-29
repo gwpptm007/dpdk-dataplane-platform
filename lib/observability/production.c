@@ -29,7 +29,7 @@ struct production_rule {
 
 struct dppd_production {
     struct dppd_runtime *runtime;
-    struct dppd_flow_management *flows;
+    struct dppd_flow_store *store;
     struct production_rule *rows, *work;
     struct dppd_management_health health;
     struct dppd_flow_store_status status;
@@ -329,7 +329,7 @@ static int build_rules(struct dppd_production *p, uint64_t revision, uint32_t *c
         struct dppd_flow_state_rule rules[64];
         uint32_t returned;
         uint64_t actual;
-        int rc = dppd_flow_store_list(p->flows->store, after, revision, rules, 64, &returned, &actual, &more);
+        int rc = dppd_flow_store_list(p->store, after, revision, rules, 64, &returned, &actual, &more);
         if (rc != 0)
             return rc;
         if (actual != revision || *count + returned > p->capacity || (more && returned == 0))
@@ -377,9 +377,8 @@ static void sample_counts(struct dppd_production *p, uint64_t now_ms)
     for (uint32_t i = 0; i < count; ++i) {
         struct production_rule *row = &selected[i];
         row->count_error = row->shared
-            ? dppd_flow_store_query_shared(p->flows->store, row->shared_id, row->shared_generation, &row->hits,
-                  &row->bytes)
-            : dppd_flow_store_query_count(p->flows->store, row->id, row->generation, &row->hits, &row->bytes);
+            ? dppd_flow_store_query_shared(p->store, row->shared_id, row->shared_generation, &row->hits, &row->bytes)
+            : dppd_flow_store_query_count(p->store, row->id, row->generation, &row->hits, &row->bytes);
         pthread_mutex_lock(&publication_lock);
         /** 单写入者保证索引仍指向同一版本，仅更新计数，不覆盖查询线程的新采样意愿 */
         struct production_rule *destination = &p->rows[indices[i]];
@@ -395,16 +394,9 @@ int dppd_production_poll(struct dppd_production *p, uint64_t now_ms)
 {
     if (p == NULL)
         return -EINVAL;
-    struct dppd_management_request request = {.version = DPPD_MANAGEMENT_VERSION,
-        .operation = DPPD_MANAGEMENT_HEALTH_GET,
-        .size = sizeof(request)};
-    struct dppd_management_response response;
-    int rc = dppd_flow_management_handle(p->flows, p->runtime, &request, &response);
-    if (rc == 0)
-        rc = response.status;
     struct dppd_flow_store_status status;
-    if (rc == 0)
-        rc = dppd_flow_store_status(p->flows->store, &status);
+    struct dppd_management_health health;
+    int rc = dppd_flow_management_health(p->store, p->runtime, &status, &health);
     if (rc != 0)
         return rc;
     uint64_t interval = p->runtime->config.stats_period_ms == 0 ? 1000U : p->runtime->config.stats_period_ms;
@@ -413,8 +405,8 @@ int dppd_production_poll(struct dppd_production *p, uint64_t now_ms)
     uint32_t count = 0;
     if (refresh && snapshot_error == 0)
         snapshot_error = build_rules(p, status.service.revision, &count);
-    bool changed = !p->published || p->health.ready != response.payload.health.ready ||
-        p->health.blockers != response.payload.health.blockers || p->status.last_error != status.last_error;
+    bool changed = !p->published || p->health.ready != health.ready ||
+        p->health.blockers != health.blockers || p->status.last_error != status.last_error;
     if (snapshot_error != 0 && snapshot_error != -EAGAIN && snapshot_error != p->snapshot_error)
         dppd_production_log(DPPD_PRODUCTION_SNAPSHOT_FAILED, snapshot_error, status.service.revision);
     pthread_mutex_lock(&publication_lock);
@@ -427,7 +419,7 @@ int dppd_production_poll(struct dppd_production *p, uint64_t now_ms)
         p->revision = status.service.revision;
         p->refreshed_ms = now_ms;
     }
-    p->health = response.payload.health;
+    p->health = health;
     p->status = status;
     p->sampled_ms = now_ms;
     p->snapshot_error = snapshot_error;
@@ -483,7 +475,7 @@ int dppd_production_start(struct dppd_runtime *runtime, struct dppd_flow_managem
     if (p == NULL)
         return -ENOMEM;
     p->runtime = runtime;
-    p->flows = flows;
+    p->store = flows->store;
     p->capacity = config.rule_capacity;
     p->rows = calloc(p->capacity, sizeof(*p->rows));
     p->work = calloc(p->capacity, sizeof(*p->work));

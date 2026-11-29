@@ -35,22 +35,9 @@ static int receipt(struct dppd_flow_management *flows, const struct dppd_managem
     return -ENOENT;
 }
 
-/** 就绪同时依赖配置可靠落盘、线程和设备状态，进程能够响应不等于能够转发 */
-static void health(struct dppd_runtime *runtime, const struct dppd_flow_store_status *status,
-    struct dppd_management_health *output)
+/** 读取本次采样时的线程、网口和邻居状态；缺少 runtime 仍需由调用方核对持久配置和路由 */
+static void runtime_health(const struct dppd_runtime *runtime, struct dppd_management_health *output)
 {
-    output->persistence_enabled = true;
-    output->persistence_dirty = status->dirty;
-    output->persisted_generation = status->durable_revision;
-    output->repository_generation = status->service.revision;
-    output->rule_count = status->service.rules;
-    output->persistence_last_error = status->last_error;
-    output->recovery_state =
-        status->ready ? DPPD_CONTROL_RECOVERY_READY : DPPD_CONTROL_RECOVERY_RECONCILIATION_REQUIRED;
-    if (!status->ready)
-        output->blockers |= DPPD_HEALTH_RECOVERY_REQUIRED;
-    if (status->dirty)
-        output->blockers |= DPPD_HEALTH_PERSISTENCE_DIRTY;
     if (runtime == NULL) {
         output->blockers |= DPPD_HEALTH_NO_RUNTIME;
         return;
@@ -97,7 +84,35 @@ static void health(struct dppd_runtime *runtime, const struct dppd_flow_store_st
     for (uint32_t i = 0; arp_neighbors.enabled && i < arp_neighbors.local_count; ++i)
         if (arp_neighbors.locals[i].state != DPPD_ARP_PREFERRED)
             output->blockers |= DPPD_HEALTH_ARP_NOT_READY;
+}
+
+int dppd_flow_management_health(struct dppd_flow_store *store, const struct dppd_runtime *runtime,
+    struct dppd_flow_store_status *status, struct dppd_management_health *output)
+{
+    if (output == NULL)
+        return -EINVAL;
+    memset(output, 0, sizeof(*output));
+    int rc = dppd_flow_store_status(store, status);
+    if (rc != 0)
+        return rc;
+    output->persistence_enabled = true;
+    output->persistence_dirty = status->dirty;
+    output->persisted_generation = status->durable_revision;
+    output->repository_generation = status->service.revision;
+    output->rule_count = status->service.rules;
+    output->persistence_last_error = status->last_error;
+    output->recovery_state =
+        status->ready ? DPPD_CONTROL_RECOVERY_READY : DPPD_CONTROL_RECOVERY_RECONCILIATION_REQUIRED;
+    if (!status->ready)
+        output->blockers |= DPPD_HEALTH_RECOVERY_REQUIRED;
+    if (status->dirty)
+        output->blockers |= DPPD_HEALTH_PERSISTENCE_DIRTY;
+    runtime_health(runtime, output);
+    rc = dppd_flow_store_routing_status(store, &output->routing);
+    if (output->routing.dirty)
+        output->blockers |= DPPD_HEALTH_ROUTING_DIRTY;
     output->ready = output->blockers == 0;
+    return rc;
 }
 
 /** 等所有包交回后再清理等待队列，停机失败属于进程级故障，不能继续执行配置或释放借用对象 */
@@ -125,6 +140,10 @@ int dppd_flow_management_handle(struct dppd_flow_management *flows, struct dppd_
         return 0;
     }
     struct dppd_flow_store_status status;
+    if (request->operation == DPPD_MANAGEMENT_HEALTH_GET) {
+        response->status = dppd_flow_management_health(flows->store, runtime, &status, &response->payload.health);
+        return 0;
+    }
     int rc = dppd_flow_store_status(flows->store, &status);
     if (rc != 0) {
         response->status = rc;
@@ -306,13 +325,6 @@ int dppd_flow_management_handle(struct dppd_flow_management *flows, struct dppd_
     case DPPD_MANAGEMENT_PING:
         response->payload.pong.repository_generation = status.service.revision;
         response->payload.pong.rule_count = status.service.rules;
-        break;
-    case DPPD_MANAGEMENT_HEALTH_GET:
-        health(runtime, &status, &response->payload.health);
-        rc = dppd_flow_store_routing_status(flows->store, &response->payload.health.routing);
-        if (response->payload.health.routing.dirty)
-            response->payload.health.blockers |= DPPD_HEALTH_ROUTING_DIRTY;
-        response->payload.health.ready = response->payload.health.blockers == 0;
         break;
     case DPPD_MANAGEMENT_FLOW_STATUS:
         response->payload.flow_status.session = flows->session;
