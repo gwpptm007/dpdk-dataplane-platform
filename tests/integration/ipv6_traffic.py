@@ -221,8 +221,10 @@ def validate(build, directory, nat):
         for extension in ("route", "fragment", "option"):
             fixture.exchange(replace(ordinary, extensions=(extension,)), reason="ct_unsupported_drops" if nat else "ipv6_unsupported_drops")
         fixture.exchange(replace(ordinary, protocol=58, icmp_type=135), reason="ct_unsupported_drops" if nat else "ipv6_unsupported_drops")
-        fixture.exchange(replace(ordinary, destination="ff02::1"), reason="ct_unsupported_drops" if nat else "ipv6_unsupported_drops")
-        fixture.exchange(replace(ordinary, source="fe80::1"), reason="ct_unsupported_drops" if nat else "ipv6_unsupported_drops")
+        # 开启连接跟踪时，UDP 五元组的组播目的或链路本地源地址先被判为 INVALID。
+        address_reason = "ct_invalid_drops" if nat else "ipv6_unsupported_drops"
+        fixture.exchange(replace(ordinary, destination="ff02::1"), reason=address_reason)
+        fixture.exchange(replace(ordinary, source="fe80::1"), reason=address_reason)
         fixture.change("route6-delete", "::/0")
         fixture.exchange(replace(ordinary, destination="2001:db8:3::7"), reason="no_route_drops")
         fixture.change("neighbor6-delete", 2, "fe80::1")
