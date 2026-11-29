@@ -74,10 +74,18 @@ class ManagedNd(ManagedNat):
         assert result["durable"] and not result["blocked"], result
         return result
 
-    def apply_nd(self, policy, reset=False, status=0, **overrides):
+    def apply_nd(self, policy, reset=False, status=0, *, pending_drop_count=None, **overrides):
         """只有明确返回 ESTALE 且没有应用时才换新键重试，不能重做结果不明的清理请求"""
+        observed = None
         for _ in range(8):
             body = self.nd_request(policy, reset, **overrides)
+            if pending_drop_count is not None:
+                # worker 取出或重新入队都会推进 revision。只允许清理包含本次等待包的那份状态。
+                observed = self.nd("status")
+                assert int(observed["queue_drops"]) == pending_drop_count, observed
+                if int(observed["pending"]) != 1:
+                    continue
+                body.update(expected_neighbor_epoch=observed["epoch"], expected_neighbor_revision=observed["revision"])
             code, reply = self.request("POST", "/v1/requests", body, role="admin")
             assert code in (200, 202), (code, reply)
             result = wait(lambda: self.completed(body["sequence"]))
@@ -86,7 +94,7 @@ class ManagedNd(ManagedNat):
                 continue
             assert result["status"] == status and result["applied"] == (status == 0), result
             return body, result
-        raise AssertionError("ND 状态持续变化，无法取得可提交的精确版本")
+        raise AssertionError(("ND 状态持续变化，无法取得可提交的精确版本", observed))
 
     def flush_nd(self):
         for _ in range(8):
@@ -297,13 +305,16 @@ def verify(s):
 
     s.observer.auto = False
     s.flush_nd()
+    dropped_before = int(s.nd("status")["queue_drops"])
     tag, marker = s.queue(original)
     wait(lambda: int(s.nd("status")["pending"]) == 1)
-    dropped_before = int(s.nd("status")["queue_drops"])
     s.apply_nd(nd_policy(1000), status=-16)
-    s.apply_nd(nd_policy(1000), reset=True)
-    assert int(s.nd("status")["pending"]) == 0 and int(s.nd("status")["active"]) == 0
-    assert int(s.nd("status")["queue_drops"]) > dropped_before and int(s.view("status")["active"]) == 1
+    s.apply_nd(nd_policy(1000), reset=True, pending_drop_count=dropped_before)
+    after = s.nd("status")
+    assert int(after["pending"]) == 0 and int(after["active"]) == 0, after
+    assert int(after["queue_drops"]) == dropped_before + 1, (dropped_before, after)
+    sessions = s.view("status")
+    assert int(sessions["active"]) == 1, sessions
     s.observer.send(1, 136, "fe80::1", "2001:db8:2::fe", "fe80::1", flags=0x60)
     wait_preferred(s)
     s.absent(marker)
