@@ -20,6 +20,23 @@ static void interrupted(int number)
     (void)number;
 }
 
+/** 写端关闭时仍可读出已缓存的数据，读空后只剩 HUP，按各通道的契约上报 */
+static void wait_hangup(void)
+{
+    int pipefd[2];
+    assert(pipe(pipefd) == 0);
+    assert(write(pipefd[1], "x", 1) == 1);
+    close(pipefd[1]);
+    uint64_t now;
+    assert(dppd_recovery_now_ms(&now) == 0);
+    assert(dppd_recovery_wait_ready(pipefd[0], POLLIN, now + 1000, -ECONNRESET) == 0);
+    char byte;
+    assert(read(pipefd[0], &byte, 1) == 1);
+    assert(dppd_recovery_wait_ready(pipefd[0], POLLIN, now + 1000, -ECONNRESET) == -ECONNRESET);
+    assert(dppd_recovery_wait_ready(pipefd[0], POLLIN, now + 1000, -EIO) == -EIO);
+    close(pipefd[0]);
+}
+
 /** 多次信号打断后仍能收到正常回复，持续信号也不能让等待超过原截止时间 */
 static void interrupted_wait(void)
 {
@@ -42,9 +59,10 @@ static void interrupted_wait(void)
         }
         close(sockets[1]);
         uint64_t started, finished;
-        assert(milliseconds(&started) == 0);
-        assert(wait_ready(sockets[0], POLLIN, started + (mode == 0 ? 1000U : 150U)) == (mode == 0 ? 0 : -ETIMEDOUT));
-        assert(milliseconds(&finished) == 0 && finished - started < (mode == 0 ? 1500U : 500U));
+        assert(dppd_recovery_now_ms(&started) == 0);
+        int rc = dppd_recovery_wait_ready(sockets[0], POLLIN, started + (mode == 0 ? 1000U : 150U), -ECONNRESET);
+        assert(rc == (mode == 0 ? 0 : -ETIMEDOUT));
+        assert(dppd_recovery_now_ms(&finished) == 0 && finished - started < (mode == 0 ? 1500U : 500U));
         if (mode != 0)
             assert(kill(child, SIGKILL) == 0);
         assert(waitpid(child, NULL, 0) == child);
@@ -145,8 +163,8 @@ static void serve(const char *path, struct dppd_monitor_record *record, int read
             if (fd >= 0) {
                 unsigned char request[MESSAGE_SIZE + 1];
                 uint64_t now;
-                assert(milliseconds(&now) == 0);
-                assert(wait_ready(fd, POLLIN, now + DPPD_MONITOR_REPLY_MS) == 0);
+                assert(dppd_recovery_now_ms(&now) == 0);
+                assert(dppd_recovery_wait_ready(fd, POLLIN, now + DPPD_MONITOR_REPLY_MS, -ECONNRESET) == 0);
                 assert(recv(fd, request, MESSAGE_SIZE, 0) == MESSAGE_SIZE);
                 size_t length = MESSAGE_SIZE;
                 if (mode == 2)
@@ -203,9 +221,9 @@ static void run_case(int mode)
     assert(read(ready[0], &byte, 1) == 1);
     close(ready[0]);
     uint64_t started, finished;
-    assert(milliseconds(&started) == 0);
+    assert(dppd_recovery_now_ms(&started) == 0);
     int rc = dppd_monitor_client_open(&client, path, &guard, &ports);
-    assert(milliseconds(&finished) == 0 && finished - started < 2500);
+    assert(dppd_recovery_now_ms(&finished) == 0 && finished - started < 2500);
     if (mode != 0) {
         int expected = mode == 1 ? -ETIMEDOUT : mode == 2 || mode == 3 ? -EPROTO : -EBADMSG;
         assert(mode == 6 ? rc < 0 : rc == expected);
@@ -268,6 +286,7 @@ static void identities(void)
 
 int main(void)
 {
+    wait_hangup();
     interrupted_wait();
     server_boundaries();
     identities();

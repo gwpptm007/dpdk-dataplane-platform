@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "dppd/recovery_cleanup.h"
+#include "recovery_wait.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -10,36 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <time.h>
 #include <unistd.h>
-
-static int milliseconds(uint64_t *value)
-{
-    struct timespec now;
-    /** 时钟失败必须返回非零错误，不能让未写入的时间被当成成功结果 */
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
-        return errno != 0 ? -errno : -EIO;
-    *value = (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
-    return 0;
-}
-
-/** 删除 ACK 共用一个绝对截止时间，持续信号不能延长等待或诱使调用方把超时当作没删除 */
-static int wait_ready(int fd, short events, uint64_t deadline)
-{
-    for (;;) {
-        uint64_t now;
-        int rc = milliseconds(&now);
-        if (rc != 0 || now >= deadline)
-            return rc != 0 ? rc : -ETIMEDOUT;
-        struct pollfd item = {.fd = fd, .events = events};
-        rc = poll(&item, 1, (int)(deadline - now));
-        if (rc < 0 && errno == EINTR)
-            continue;
-        if (rc <= 0)
-            return rc < 0 ? -errno : -ETIMEDOUT;
-        return (item.revents & events) != 0 ? 0 : -EIO;
-    }
-}
 
 int dppd_recovery_delete_filter(struct dppd_recovery_scope *scope, const struct dppd_recovery_port *port,
     const struct dppd_recovery_filter *filter)
@@ -82,11 +54,11 @@ int dppd_recovery_delete_filter(struct dppd_recovery_scope *scope, const struct 
     if (fd < 0)
         return -errno;
     uint64_t started;
-    rc = milliseconds(&started);
+    rc = dppd_recovery_now_ms(&started);
     if (rc == 0 && bind(fd, (struct sockaddr *)&kernel, sizeof(kernel)) != 0)
         rc = -errno;
     if (rc == 0)
-        rc = wait_ready(fd, POLLOUT, started + 2000);
+        rc = dppd_recovery_wait_ready(fd, POLLOUT, started + 2000, -EIO);
     if (rc == 0) {
         ssize_t sent = sendto(fd, &request, request.header.nlmsg_len, MSG_DONTWAIT | MSG_NOSIGNAL,
             (struct sockaddr *)&kernel, sizeof(kernel));
@@ -94,7 +66,7 @@ int dppd_recovery_delete_filter(struct dppd_recovery_scope *scope, const struct 
             rc = sent < 0 ? -errno : -EIO;
     }
     if (rc == 0)
-        rc = wait_ready(fd, POLLIN, started + 2000);
+        rc = dppd_recovery_wait_ready(fd, POLLIN, started + 2000, -EIO);
     if (rc == 0) {
         union {
             struct nlmsghdr aligned;

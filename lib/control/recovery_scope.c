@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "dppd/recovery_scope.h"
+#include "recovery_wait.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -19,7 +20,6 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
-#include <time.h>
 #include <unistd.h>
 
 /**
@@ -57,33 +57,6 @@ static int random_id(unsigned char bytes[16])
 {
     ssize_t size = getrandom(bytes, 16, GRND_NONBLOCK);
     return size == 16 && present(bytes) ? 0 : size < 0 ? -errno : -EIO;
-}
-
-static int now_ms(uint64_t *value)
-{
-    struct timespec now;
-    /** 时钟失败必须返回非零错误，不能让未写入的时间被当成成功结果 */
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
-        return errno != 0 ? -errno : -EIO;
-    *value = (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
-    return 0;
-}
-
-static int wait_ready(int fd, short events, uint64_t deadline)
-{
-    for (;;) {
-        uint64_t now;
-        int rc = now_ms(&now);
-        if (rc != 0 || now >= deadline)
-            return rc != 0 ? rc : -ETIMEDOUT;
-        struct pollfd item = {.fd = fd, .events = events};
-        rc = poll(&item, 1, (int)(deadline - now));
-        if (rc < 0 && errno == EINTR)
-            continue;
-        if (rc <= 0)
-            return rc < 0 ? -errno : -ETIMEDOUT;
-        return (item.revents & events) != 0 ? 0 : -ECONNRESET;
-    }
 }
 
 /** exec 前处理 UID 切换会清除的权限和父进程死亡信号，业务只保留一个网络能力 */
@@ -356,24 +329,24 @@ static int scope_exchange(struct dppd_recovery_scope *scope)
     memcpy(bytes, magic, sizeof(magic));
     put(bytes + 8, scope->role, 4);
     uint64_t started;
-    int rc = now_ms(&started);
+    int rc = dppd_recovery_now_ms(&started);
     if (rc == 0)
         rc = random_id(bytes + 16);
     if (rc == 0)
-        rc = wait_ready(scope->fd, POLLOUT, started + DPPD_SCOPE_TIMEOUT_MS);
+        rc = dppd_recovery_wait_ready(scope->fd, POLLOUT, started + DPPD_SCOPE_TIMEOUT_MS, -ECONNRESET);
     if (rc != 0)
         return rc;
     ssize_t size = send(scope->fd, bytes, sizeof(bytes), MSG_DONTWAIT | MSG_NOSIGNAL);
     if (size != sizeof(bytes))
         return size < 0 ? -errno : -EIO;
-    rc = wait_ready(scope->fd, POLLIN, started + DPPD_SCOPE_TIMEOUT_MS);
+    rc = dppd_recovery_wait_ready(scope->fd, POLLIN, started + DPPD_SCOPE_TIMEOUT_MS, -ECONNRESET);
     if (rc != 0)
         return rc;
     size = recv(scope->fd, reply, sizeof(reply), MSG_TRUNC | MSG_DONTWAIT);
     uint64_t finished;
     if (size != sizeof(reply))
         return size < 0 ? -errno : -EBADMSG;
-    rc = now_ms(&finished);
+    rc = dppd_recovery_now_ms(&finished);
     if (rc != 0 || finished >= started + DPPD_SCOPE_TIMEOUT_MS)
         return rc != 0 ? rc : -ETIMEDOUT;
     if (memcmp(bytes, reply, 12) != 0 || memcmp(bytes + 16, reply + 16, 16) != 0 || !present(reply + 32) ||

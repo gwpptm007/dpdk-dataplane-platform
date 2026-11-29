@@ -30,6 +30,7 @@ dppd_sources = files(
   'lib/control/recovery_watch.c',
   'lib/control/recovery_monitor.c',
   'lib/control/recovery_scope.c',
+  'lib/control/recovery_wait.c',
   'lib/control/cleanup_journal.c',
   'lib/control/recovery_cleanup.c',
   'lib/control/recovery_delete.c',

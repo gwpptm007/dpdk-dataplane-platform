@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "dppd/monitor_channel.h"
+#include "recovery_wait.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -13,7 +14,6 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
-#include <time.h>
 #include <unistd.h>
 
 #define MESSAGE_SIZE 72U
@@ -32,16 +32,6 @@ static uint64_t read_number(const unsigned char *bytes, unsigned int width)
     for (unsigned int index = 0; index < width; ++index)
         value |= (uint64_t)bytes[index] << (8U * index);
     return value;
-}
-
-static int milliseconds(uint64_t *value)
-{
-    struct timespec now;
-    /** 时钟失败必须返回非零错误，不能让未写入的时间被当成成功结果 */
-    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
-        return errno != 0 ? -errno : -EIO;
-    *value = (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
-    return 0;
 }
 
 /** 抽象 socket 跟随进程关闭，不留下可被下次启动误用的磁盘 socket 路径 */
@@ -66,29 +56,6 @@ static int peer_matches(int fd, uint32_t pid)
     return 0;
 }
 
-/** 整个往返共用绝对截止时间，分段接收或进程暂停不会重新获得一秒预算 */
-static int wait_ready(int fd, short events, uint64_t deadline)
-{
-    for (;;) {
-        uint64_t now;
-        int rc = milliseconds(&now);
-        if (rc != 0)
-            return rc;
-        if (now >= deadline)
-            return -ETIMEDOUT;
-        struct pollfd item = {.fd = fd, .events = events};
-        rc = poll(&item, 1, (int)(deadline - now));
-        /* 普通信号可以打断等待，但不能重置截止时间，也不应被误报为监护失联 */
-        if (rc < 0 && errno == EINTR)
-            continue;
-        if (rc < 0)
-            return -errno;
-        if (rc == 0)
-            return -ETIMEDOUT;
-        return (item.revents & events) != 0 ? 0 : -ECONNRESET;
-    }
-}
-
 static void make_request(const struct dppd_monitor_record *record, const unsigned char nonce[16],
     unsigned char bytes[MESSAGE_SIZE])
 {
@@ -107,7 +74,7 @@ static int exchange_request(const struct dppd_monitor_record *record, enum reque
 {
     unsigned char request[MESSAGE_SIZE], response[MESSAGE_SIZE], nonce[16];
     uint64_t started, finished;
-    int rc = milliseconds(&started);
+    int rc = dppd_recovery_now_ms(&started);
     if (rc != 0)
         return rc;
     ssize_t received = getrandom(nonce, sizeof(nonce), GRND_NONBLOCK);
@@ -129,7 +96,7 @@ static int exchange_request(const struct dppd_monitor_record *record, enum reque
     }
     rc = peer_matches(fd, record->pid);
     if (rc == 0)
-        rc = wait_ready(fd, POLLOUT, started + DPPD_MONITOR_REPLY_MS);
+        rc = dppd_recovery_wait_ready(fd, POLLOUT, started + DPPD_MONITOR_REPLY_MS, -ECONNRESET);
     if (rc != 0)
         goto done;
     struct iovec payload = {.iov_base = request, .iov_len = sizeof(request)};
@@ -152,7 +119,7 @@ static int exchange_request(const struct dppd_monitor_record *record, enum reque
         rc = sent < 0 ? -errno : -EIO;
         goto done;
     }
-    rc = wait_ready(fd, POLLIN, started + DPPD_MONITOR_REPLY_MS);
+    rc = dppd_recovery_wait_ready(fd, POLLIN, started + DPPD_MONITOR_REPLY_MS, -ECONNRESET);
     if (rc != 0)
         goto done;
     received = recv(fd, response, sizeof(response), MSG_TRUNC | MSG_DONTWAIT);
@@ -160,7 +127,7 @@ static int exchange_request(const struct dppd_monitor_record *record, enum reque
         rc = received < 0 ? -errno : -EBADMSG;
         goto done;
     }
-    rc = milliseconds(&finished);
+    rc = dppd_recovery_now_ms(&finished);
     if (rc == 0 && finished >= started + DPPD_MONITOR_REPLY_MS)
         rc = -ETIMEDOUT;
     if (rc == 0 && memcmp(request, response, sizeof(request)) != 0)
@@ -374,7 +341,7 @@ int dppd_monitor_server_poll(struct dppd_monitor_server *server, const struct dp
     if (server == NULL || server->fd < 0 || record == NULL || check == NULL)
         return -EINVAL;
     uint64_t now;
-    int rc = milliseconds(&now);
+    int rc = dppd_recovery_now_ms(&now);
     if (rc != 0)
         return rc;
     if (server->recovery_fd >= 0) {

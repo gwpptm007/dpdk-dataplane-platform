@@ -86,7 +86,8 @@ static void test_exchange(unsigned int mode, int expected)
     assert(stat("/proc/self/ns/net", &context) == 0);
     for (unsigned int request = 0; request < (mode == 3 ? 2U : 1U); ++request) {
         uint64_t now;
-        assert(now_ms(&now) == 0 && wait_ready(pair[0], POLLIN, now + 2000) == 0);
+        assert(dppd_recovery_now_ms(&now) == 0);
+        assert(dppd_recovery_wait_ready(pair[0], POLLIN, now + 2000, -ECONNRESET) == 0);
         unsigned char bytes[DPPD_SCOPE_MESSAGE_SIZE];
         assert(recv(pair[0], bytes, sizeof(bytes), MSG_TRUNC) == sizeof(bytes));
         bytes[32] = (unsigned char)(1 + request);
