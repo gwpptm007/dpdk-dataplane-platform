@@ -161,6 +161,7 @@ NUD 和静态优先；管理命令为 `nd6-status/list/flush`，见 [ND 闭环](
 统一管理模式通过持久请求配置地址和 VLAN，使用 `nd6-policy-show` 查询，见 [managed ND](docs/managed_nd6.md)。
 
 完整环境准备、运行、telemetry 与抓包方式见 [构建与运行](docs/build_and_run.md)。架构语义和扩展边界见 [V3 架构](docs/architecture_v3.md)。
+修改模块前可查阅[状态所有权](docs/architecture_analysis/ownership.md)、[依赖关系](docs/architecture_analysis/dependencies.md)和[治理进度与验证记录](docs/architecture_analysis/governance.md)。
 代码排版、中文注释和格式检查命令见 [代码风格约定](docs/code_style.md)。
 
 ## 仓库边界

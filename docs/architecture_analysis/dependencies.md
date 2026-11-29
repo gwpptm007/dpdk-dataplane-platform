@@ -24,6 +24,8 @@
 
 两个可直接核对的双向依赖是 `runtime_init → devices_init → config_uses_routing` 和 `managed_run → management_start_flow` 配合 `flow_management_handle → runtime_wait`。前者因为启动配置的判断实现在 runtime 目录，后者涉及管理写操作与 worker 生命周期。目录之间有环不能直接推导出函数递归；是否改动这些边界，取决于能否保留两种启动模式的状态所有权和等待顺序。
 
+第二轮在 `a0ed984` 的 Linux/DPDK 21.11.9 优化构建上按符号重新核对。对 `nm -A -g build/libdppd_core.a` 的每个 `U dppd_*` 引用，找到同库中该符号的定义对象，将编译单元归回上面七个目录。全部引用均可找到定义。去除目录内部边后共有 27 条有向边，逐行与上表相符。七个目录相互可达，构成一个强连通分量。若要将它们拆成可独立链接的组件，应先针对具体跨界引用设计接口。公共头文件无环与这一链接结果可以同时成立。
+
 ## 公共头文件
 
 在盘点基线，`include/dppd` 有 65 个头文件和 112 条直接项目内包含关系，拓扑排序通过。`management.h` 直接包含 9 个公共头，递归可达另外 36 个公共头。协议消息内嵌规则和策略结构，修改嵌套字段可能改变本机 ABI。评审时需核对服务端、CLI 和版本契约。[协议定义](../../include/dppd/management.h)
