@@ -477,6 +477,8 @@ static void shared_snapshot_invalid_specs(void)
     assert(dppd_persistence_save_with_shared(path, &repository, full, DPPD_SHARED_COUNT_MAX, UINT64_MAX - 1U) == 0);
     assert(dppd_persistence_load(path, &snapshot) == 0 && snapshot.shared_count == DPPD_SHARED_COUNT_MAX &&
         snapshot.shared_revision == UINT64_MAX - 1U);
+    /** v5 表以 ID 区分对象，两个不同 ID 可以具有相同的代次 */
+    assert(snapshot.shared_counts[0].generation == snapshot.shared_counts[1].generation);
     assert(snapshot.shared_counts[DPPD_SHARED_COUNT_MAX - 1U].id == UINT64_MAX - 1U &&
         snapshot.shared_counts[DPPD_SHARED_COUNT_MAX - 1U].generation == UINT64_MAX - 1U);
     dppd_persisted_snapshot_destroy(&snapshot);

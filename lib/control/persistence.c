@@ -470,10 +470,8 @@ static bool shared_specs_valid(const struct dppd_shared_count_spec *specs, uint3
     if (revision == UINT64_MAX || (count != 0 && specs == NULL))
         return false;
     for (uint32_t i = 0; i < count; ++i)
-        if (specs[i].id == 0 || specs[i].id == UINT64_MAX || specs[i].generation == 0 ||
-            specs[i].generation == UINT64_MAX || specs[i].generation > revision ||
-            specs[i].install_port_id == UINT16_MAX || specs[i].domain < DPPD_RULE_DOMAIN_INGRESS ||
-            specs[i].domain > DPPD_RULE_DOMAIN_TRANSFER || (i != 0 && specs[i - 1U].id >= specs[i].id))
+        if (!dppd_shared_count_spec_valid(&specs[i]) || specs[i].generation > revision ||
+            (i != 0 && specs[i - 1U].id >= specs[i].id))
             return false;
     return true;
 }
@@ -506,10 +504,10 @@ static bool shared_references_valid(const struct dppd_rule *rules, uint32_t coun
             private_count |= item->type == DPPD_ACTION_COUNT;
             if (item->type != DPPD_ACTION_SHARED_COUNT)
                 continue;
-            const struct dppd_shared_count_spec *spec =
-                find_shared_spec(specs, shared_count, item->conf.shared_count.id);
-            if (shared_count_seen || spec == NULL || spec->generation != item->conf.shared_count.generation ||
-                spec->install_port_id != rules[i].install_port_id || spec->domain != rules[i].domain)
+            const struct dppd_shared_count_spec reference = {item->conf.shared_count.id,
+                item->conf.shared_count.generation, rules[i].install_port_id, rules[i].domain};
+            const struct dppd_shared_count_spec *spec = find_shared_spec(specs, shared_count, reference.id);
+            if (shared_count_seen || spec == NULL || !dppd_shared_count_spec_equal(spec, &reference))
                 return false;
             shared_count_seen = true;
         }

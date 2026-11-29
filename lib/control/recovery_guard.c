@@ -166,13 +166,6 @@ bool dppd_recovery_record_requires_monitor(const struct dppd_recovery_record *re
         (record->format == 6 || (record->format >= 7 && (record->features & DPPD_RECOVERY_FEATURE_MONITORED) != 0));
 }
 
-static bool valid_shared_spec(const struct dppd_shared_count_spec *spec)
-{
-    return spec != NULL && spec->id != 0 && spec->id != UINT64_MAX && spec->generation != 0 &&
-        spec->generation != UINT64_MAX && spec->install_port_id != UINT16_MAX &&
-        spec->domain >= DPPD_RULE_DOMAIN_INGRESS && spec->domain <= DPPD_RULE_DOMAIN_TRANSFER;
-}
-
 /** v7 明确区分对象种类，引用只保存精确逻辑身份，不把共享计数器伪装成 TAP 规则 */
 static bool valid_typed_attempt(const struct dppd_recovery_attempt *attempt)
 {
@@ -191,7 +184,7 @@ static bool valid_typed_attempt(const struct dppd_recovery_attempt *attempt)
             .generation = attempt->generation,
             .install_port_id = attempt->port_id,
             .domain = attempt->domain};
-        if (!valid_shared_spec(&spec) || has_reference || attempt->evidence != DPPD_EVIDENCE_NONE ||
+        if (!dppd_shared_count_spec_valid(&spec) || has_reference || attempt->evidence != DPPD_EVIDENCE_NONE ||
             attempt->observation_error != 0)
             return false;
     }
@@ -687,7 +680,7 @@ int dppd_recovery_guard_prepare_identity(struct dppd_recovery_guard *guard, uint
 int dppd_recovery_guard_prepare_shared(struct dppd_recovery_guard *guard, const struct dppd_shared_count_spec *spec,
     const char *device, const char *driver, const struct dppd_recovery_identity *identity)
 {
-    if (!valid_shared_spec(spec))
+    if (!dppd_shared_count_spec_valid(spec))
         return -EINVAL;
     return prepare_port(guard, spec->install_port_id, device, driver, spec->id, spec->generation, identity,
         DPPD_RECOVERY_OBJECT_SHARED_COUNT, true);
@@ -842,7 +835,7 @@ int dppd_recovery_guard_begin_flow(struct dppd_recovery_guard *guard, uint16_t p
 int dppd_recovery_guard_begin_shared(struct dppd_recovery_guard *guard, const struct dppd_shared_count_spec *spec,
     uint64_t *attempt)
 {
-    if (!valid_shared_spec(spec))
+    if (!dppd_shared_count_spec_valid(spec))
         return -EINVAL;
     const struct dppd_recovery_attempt typed = {.kind = DPPD_RECOVERY_OBJECT_SHARED_COUNT, .domain = spec->domain};
     return begin_attempt(guard, spec->install_port_id, spec->id, spec->generation, attempt, NULL, NULL, &typed);

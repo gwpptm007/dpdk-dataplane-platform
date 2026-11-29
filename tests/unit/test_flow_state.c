@@ -153,6 +153,16 @@ int main(void)
     state->rules[0].table_key = 999;
     assert(dppd_flow_state_validate(state) == -EINVAL);
     state->rules[0].table_key = 100;
+    /** managed 按代次升序重放，已分配代次必须唯一，而且严格小于下次分配值 */
+    state->shared_count = 2;
+    state->counts[0] = (struct dppd_shared_count_spec){1, 1, 7, DPPD_RULE_DOMAIN_INGRESS};
+    state->counts[1] = (struct dppd_shared_count_spec){2, 2, 7, DPPD_RULE_DOMAIN_INGRESS};
+    assert(dppd_flow_state_validate(state) == 0);
+    state->counts[1].generation = 1;
+    assert(dppd_flow_state_validate(state) == -EINVAL);
+    state->counts[1].generation = state->shared_next_generation;
+    assert(dppd_flow_state_validate(state) == -EINVAL);
+    state->shared_count = 0;
     state->config.admission.limits[DPPD_RESOURCE_RULE] = 128;
     assert(dppd_flow_state_validate(state) == -ENOSPC);
     dppd_flow_state_free(&state);

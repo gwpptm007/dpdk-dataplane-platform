@@ -20,19 +20,12 @@ static int report(struct dppd_flow_error *output, int rc, const char *operation,
     return rc;
 }
 
-static bool valid_spec(const struct dppd_shared_count_spec *spec)
-{
-    return spec != NULL && spec->id != 0 && spec->id != UINT64_MAX && spec->generation != 0 &&
-        spec->generation != UINT64_MAX && spec->install_port_id != UINT16_MAX &&
-        spec->domain >= DPPD_RULE_DOMAIN_INGRESS && spec->domain <= DPPD_RULE_DOMAIN_TRANSFER;
-}
-
 int dppd_flow_shared_count_create(const struct dppd_shared_count_spec *spec, struct dppd_shared_count_handle *handle,
     struct dppd_flow_error *error)
 {
     if (error != NULL)
         memset(error, 0, sizeof(*error));
-    if (!valid_spec(spec) || handle == NULL)
+    if (!dppd_shared_count_spec_valid(spec) || handle == NULL)
         return report(error, -EINVAL, "shared count create", NULL);
     struct rte_flow_indir_action_conf attributes = {.ingress = spec->domain != DPPD_RULE_DOMAIN_EGRESS,
         .egress = spec->domain == DPPD_RULE_DOMAIN_EGRESS,
@@ -55,7 +48,8 @@ int dppd_flow_shared_count_query(const struct dppd_shared_count_handle *handle, 
 {
     if (error != NULL)
         memset(error, 0, sizeof(*error));
-    if (handle == NULL || !valid_spec(&handle->spec) || handle->opaque == NULL || hits == NULL || bytes == NULL)
+    if (handle == NULL || !dppd_shared_count_spec_valid(&handle->spec) || handle->opaque == NULL ||
+        hits == NULL || bytes == NULL)
         return report(error, -EINVAL, "shared count query", NULL);
     struct rte_flow_query_count query = {0};
     struct rte_flow_error driver_error = {0};
@@ -76,7 +70,7 @@ int dppd_flow_shared_count_destroy(struct dppd_shared_count_handle *handle, stru
 {
     if (error != NULL)
         memset(error, 0, sizeof(*error));
-    if (handle == NULL || !valid_spec(&handle->spec) || handle->opaque == NULL)
+    if (handle == NULL || !dppd_shared_count_spec_valid(&handle->spec) || handle->opaque == NULL)
         return report(error, -EINVAL, "shared count destroy", NULL);
     struct rte_flow_error driver_error = {0};
     int rc = rte_flow_action_handle_destroy(handle->spec.install_port_id, handle->opaque, &driver_error);

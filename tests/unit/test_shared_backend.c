@@ -9,6 +9,7 @@ static unsigned int shared_creates, shared_queries, shared_destroys, bound_valid
 static int shared_create_error, query_error, shared_destroy_error, remove_error;
 static unsigned int fail_bound_create;
 static bool partial_shared_create;
+static const struct dppd_shared_count_spec *driver_returned_spec;
 static char order[256];
 static unsigned int order_count;
 static uintptr_t opaque_epoch;
@@ -44,6 +45,8 @@ static int shared_create(const struct dppd_shared_count_spec *spec, struct dppd_
     ++shared_creates;
     if (shared_create_error == 0 || partial_shared_create) {
         *handle = (struct dppd_shared_count_handle){.spec = *spec, .opaque = shared_opaque(spec->id)};
+        if (driver_returned_spec != NULL)
+            handle->spec = *driver_returned_spec;
         last_shared_handle = *handle;
     }
     if (error != NULL) {
@@ -348,6 +351,26 @@ static int recovery_guard(void *context, uint16_t port, const struct dppd_rule *
     return -EIO;
 }
 
+/** 驱动成功却返回另一身份时，保留句柄用于清理，各字段都必须精确相等 */
+static void mismatched_handle_spec(void)
+{
+    struct dppd_rte_flow_backend backend;
+    struct dppd_shared_count_spec spec = spec_for(1);
+    struct dppd_shared_count_spec alternatives[] = {spec, spec, spec, spec};
+    alternatives[0].id++;
+    alternatives[1].generation++;
+    alternatives[2].install_port_id++;
+    alternatives[3].domain = DPPD_RULE_DOMAIN_INGRESS;
+    assert(dppd_rte_flow_backend_init(&backend, 8, &api) == 0);
+    for (size_t i = 0; i < sizeof(alternatives) / sizeof(alternatives[0]); ++i) {
+        driver_returned_spec = &alternatives[i];
+        assert(dppd_rte_flow_backend_shared_count_create(&backend, &spec, NULL) == -EUCLEAN);
+        assert(dppd_rte_flow_backend_shared_count_destroy(&backend, spec.id, spec.generation, NULL) == 0);
+    }
+    driver_returned_spec = NULL;
+    assert(dppd_rte_flow_backend_fini(&backend) == 0);
+}
+
 static void limits_and_failures(void)
 {
     struct dppd_rte_flow_backend backend;
@@ -490,5 +513,6 @@ int main(void)
     rollback_contract();
     limits_and_failures();
     reset_contract();
+    mismatched_handle_spec();
     return 0;
 }

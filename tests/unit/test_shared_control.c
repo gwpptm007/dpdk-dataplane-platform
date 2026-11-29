@@ -180,6 +180,10 @@ static void identity_and_paging(void)
     struct dppd_control_service service;
     initialize(&service);
     uint64_t first = new_counter(&service, 100), revision;
+    struct dppd_shared_count_spec preassigned = {.id = 101, .generation = first};
+    struct dppd_shared_count_info untouched = {.references = 99};
+    assert(dppd_control_shared_count_create(&service, &preassigned, &untouched) == -EINVAL);
+    assert(service.shared_count_revision == first && untouched.references == 99);
     struct dppd_control_shared_count_result result = {.hits = 77, .bytes = 88};
     fake.query_error = -EIO;
     assert(dppd_control_shared_count_query(&service, 100, first, &result) == -EIO);

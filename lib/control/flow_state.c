@@ -34,10 +34,10 @@ static bool shared_valid(const struct dppd_flow_state *state, const struct dppd_
         if (rule->actions[a].type != DPPD_ACTION_SHARED_COUNT)
             continue;
         bool found = false;
+        const struct dppd_shared_count_spec reference = {rule->actions[a].conf.shared_count.id,
+            rule->actions[a].conf.shared_count.generation, rule->install_port_id, rule->domain};
         for (uint32_t j = 0; j < state->shared_count; ++j)
-            found |= state->counts[j].id == rule->actions[a].conf.shared_count.id &&
-                state->counts[j].generation == rule->actions[a].conf.shared_count.generation &&
-                state->counts[j].install_port_id == rule->install_port_id && state->counts[j].domain == rule->domain;
+            found |= dppd_shared_count_spec_equal(&state->counts[j], &reference);
         if (!found)
             return false;
     }
@@ -74,9 +74,8 @@ int dppd_flow_state_validate(const struct dppd_flow_state *state)
             return -EINVAL;
     for (uint32_t i = 0; i < state->shared_count; ++i) {
         const struct dppd_shared_count_spec *s = &state->counts[i];
-        if (s->id == 0 || s->id == UINT64_MAX || s->generation == 0 || s->generation >= state->shared_next_generation ||
-            s->install_port_id != c->port_id || s->domain < DPPD_RULE_DOMAIN_INGRESS ||
-            s->domain > DPPD_RULE_DOMAIN_TRANSFER || (i != 0 && state->counts[i - 1U].id >= s->id))
+        if (!dppd_shared_count_spec_valid(s) || s->generation >= state->shared_next_generation ||
+            s->install_port_id != c->port_id || (i != 0 && state->counts[i - 1U].id >= s->id))
             return -EINVAL;
         for (uint32_t j = 0; j < i; ++j)
             if (s->generation == state->counts[j].generation)

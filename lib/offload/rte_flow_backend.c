@@ -122,12 +122,6 @@ int dppd_rte_flow_backend_resume_empty(struct dppd_rte_flow_backend *backend)
     return 0;
 }
 
-static bool shared_spec_equal(const struct dppd_shared_count_spec *left, const struct dppd_shared_count_spec *right)
-{
-    return left->id == right->id && left->generation == right->generation &&
-        left->install_port_id == right->install_port_id && left->domain == right->domain;
-}
-
 /** 不允许只给共享创建接一半日志，否则规则引用和退出清理会失去对应记录 */
 static bool shared_recovery_ready(const struct dppd_rte_flow_backend *backend)
 {
@@ -232,7 +226,7 @@ static int resolve_shared(const struct dppd_rte_flow_backend *backend, uint16_t 
         if (shared->spec.generation != action->conf.shared_count.generation)
             return shared_error(error, -ESTALE, "referenced generation changed");
         if (!shared->installed || shared->handle.opaque == NULL ||
-            !shared_spec_equal(&shared->spec, &shared->handle.spec))
+            !dppd_shared_count_spec_equal(&shared->spec, &shared->handle.spec))
             return shared_error(error, -EUCLEAN, "referenced handle is uncertain");
         if (shared->spec.install_port_id != port_id || shared->spec.domain != rule->domain)
             return shared_error(error, -EXDEV, "object port or direction does not match the rule");
@@ -895,9 +889,7 @@ int dppd_rte_flow_backend_shared_count_create(struct dppd_rte_flow_backend *back
 {
     if (error != NULL)
         memset(error, 0, sizeof(*error));
-    if (backend == NULL || backend->shared_counts == NULL || spec == NULL || spec->id == 0 || spec->id == UINT64_MAX ||
-        spec->generation == 0 || spec->generation == UINT64_MAX || spec->install_port_id == UINT16_MAX ||
-        spec->domain < DPPD_RULE_DOMAIN_INGRESS || spec->domain > DPPD_RULE_DOMAIN_TRANSFER)
+    if (backend == NULL || backend->shared_counts == NULL || !dppd_shared_count_spec_valid(spec))
         return shared_error(error, -EINVAL, "invalid backend or object identity");
     int ready = driver_preflight(backend, error);
     if (ready != 0)
@@ -937,7 +929,7 @@ int dppd_rte_flow_backend_shared_count_create(struct dppd_rte_flow_backend *back
     if (rc != 0 && next.opaque == NULL)
         return recorded == 0 ? rc : shared_error(error, -EUCLEAN, "indirect create outcome was not durably recorded");
     /** 失败却留下句柄时保留清理线索，不能把这类部分成功对象当成可引用的正常对象 */
-    bool installed = rc == 0 && recorded == 0 && next.opaque != NULL && shared_spec_equal(spec, &next.spec);
+    bool installed = rc == 0 && recorded == 0 && next.opaque != NULL && dppd_shared_count_spec_equal(spec, &next.spec);
     next.spec = *spec;
     *slot = (struct dppd_shared_count_object){.used = true,
         .installed = installed,
@@ -959,7 +951,8 @@ int dppd_rte_flow_backend_shared_count_get(const struct dppd_rte_flow_backend *b
     int rc = lookup_shared(backend, id, expected, &object);
     if (rc != 0)
         return rc;
-    if (!object->installed || object->handle.opaque == NULL || !shared_spec_equal(&object->spec, &object->handle.spec))
+    if (!object->installed || object->handle.opaque == NULL ||
+        !dppd_shared_count_spec_equal(&object->spec, &object->handle.spec))
         return -EUCLEAN;
     *info = (struct dppd_shared_count_info){.spec = object->spec, .references = object->references};
     return 0;
@@ -980,7 +973,7 @@ int dppd_rte_flow_backend_shared_count_list(const struct dppd_rte_flow_backend *
         if (!object->used)
             continue;
         if (!object->installed || object->handle.opaque == NULL ||
-            !shared_spec_equal(&object->spec, &object->handle.spec))
+            !dppd_shared_count_spec_equal(&object->spec, &object->handle.spec))
             return -EUCLEAN;
         uint32_t at = used;
         while (at != 0 && sorted[at - 1].id > object->spec.id) {
@@ -1010,7 +1003,8 @@ int dppd_rte_flow_backend_shared_count_query(const struct dppd_rte_flow_backend 
     int rc = lookup_shared(backend, id, expected, &object);
     if (rc != 0)
         return shared_error(error, rc, "requested identity was not found");
-    if (!object->installed || object->handle.opaque == NULL || !shared_spec_equal(&object->spec, &object->handle.spec))
+    if (!object->installed || object->handle.opaque == NULL ||
+        !dppd_shared_count_spec_equal(&object->spec, &object->handle.spec))
         return shared_error(error, -EUCLEAN, "queried handle is uncertain");
     if (backend->api.shared_count_query == NULL)
         return shared_error(error, -ENOTSUP, "driver does not provide indirect query");

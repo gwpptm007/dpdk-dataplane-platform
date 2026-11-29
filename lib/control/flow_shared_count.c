@@ -56,12 +56,6 @@ static bool exact(const struct shared_object *object, uint64_t generation)
     return object != NULL && generation != 0 && generation != UINT64_MAX && object->info.spec.generation == generation;
 }
 
-static bool same_spec(const struct dppd_shared_count_spec *left, const struct dppd_shared_count_spec *right)
-{
-    return left->id == right->id && left->generation == right->generation &&
-        left->install_port_id == right->install_port_id && left->domain == right->domain;
-}
-
 int dppd_flow_shared_counts_create(struct dppd_admission *admission, uint32_t lease_capacity,
     const struct dppd_flow_shared_count_driver *driver, struct dppd_flow_shared_counts **output)
 {
@@ -162,7 +156,8 @@ static int add(struct dppd_flow_shared_counts *counts, uint64_t id, uint16_t por
     object->handle.spec = object->info.spec;
     rc = counts->driver.create(counts->driver.context, &object->info.spec, &object->handle);
     bool had_handle = object->handle.opaque != NULL, cleanup_confirmed = false;
-    object->uncertain = (rc == 0 && !had_handle) || !same_spec(&object->handle.spec, &object->info.spec);
+    object->uncertain = (rc == 0 && !had_handle) ||
+        !dppd_shared_count_spec_equal(&object->handle.spec, &object->info.spec);
     if (rc != 0 && had_handle && !object->uncertain) {
         int cleanup = counts->driver.destroy(counts->driver.context, &object->handle);
         cleanup_confirmed = cleanup == 0 && object->handle.opaque == NULL;

@@ -1,6 +1,8 @@
 #ifndef DPPD_SHARED_COUNT_H
 #define DPPD_SHARED_COUNT_H
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "dppd/rule.h"
 
@@ -19,6 +21,22 @@ struct dppd_shared_count_spec {
     /** 计数器所属的规则域，如 ingress、egress 或 transfer */
     enum dppd_rule_domain domain;
 };
+
+/** 已分配对象的完整身份；创建请求和同批待解析引用有各自的零代次语义 */
+static inline bool dppd_shared_count_spec_valid(const struct dppd_shared_count_spec *spec)
+{
+    return spec != NULL && spec->id != 0 && spec->id != UINT64_MAX && spec->generation != 0 &&
+        spec->generation != UINT64_MAX && spec->install_port_id != UINT16_MAX &&
+        spec->domain >= DPPD_RULE_DOMAIN_INGRESS && spec->domain <= DPPD_RULE_DOMAIN_TRANSFER;
+}
+
+/** 只比较逻辑身份，不依赖结构填充、驱动句柄或引用数 */
+static inline bool dppd_shared_count_spec_equal(const struct dppd_shared_count_spec *left,
+    const struct dppd_shared_count_spec *right)
+{
+    return left->id == right->id && left->generation == right->generation &&
+        left->install_port_id == right->install_port_id && left->domain == right->domain;
+}
 
 /** 引用数包含已预留、已安装和回滚失败的规则，只要非零就不能删除共享对象 */
 struct dppd_shared_count_info {
