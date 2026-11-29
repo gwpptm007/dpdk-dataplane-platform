@@ -173,6 +173,7 @@ transfer_management_test = executable('test_transfer_management', 'test_transfer
 test('transfer management protocol and role evidence', transfer_management_test)
 
 python_test = find_program('python3')
+test('acyclic public header dependencies', python_test, args: [meson.current_source_dir() / 'test_public_headers.py'])
 test('M3 read-only inventory semantics', python_test, args: [meson.current_source_dir() / 'test_m3_inventory.py'])
 
 # 实际管理协议、独立管理接口和物理报文证据的反例只验证门禁，不算实机通过
