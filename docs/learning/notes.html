@@ -329,7 +329,7 @@ translated    198.51.100.7:1234 → 10.0.0.9:8081
   → dppctl_conntrack_print 显示结果
 </code></pre>
 <p>首页可以只传命令名。<code>initialize_request()</code> 已清零整个请求，所以三个分页字段都是 <code>0</code>。续页按 <code>AFTER_ID</code>、<code>REVISION</code>、<code>EPOCH</code> 的顺序放进 <code>request.payload.conntrack</code>，主线程再从这些具名字段取出参数。 <a href="sources/app__dppctl__conntrack_cli.c.html#L241">命令构造</a> · <a href="sources/app__dppctl__main.c.html#L459">清零请求</a> · <a href="sources/app__dppctl__main.c.html#L491">收发请求</a></p>
-<p>普通模式由 <code>server.c</code> 查询 <code>control-&gt;conntrack</code>，可只带修订号续查，带 <code>epoch</code> 时同时核对实例。统一配置模式通过 <code>flow_store</code> 使用带版本校验的查询，续页必须同时带上 <code>revision</code> 和 <code>epoch</code>。两条路径都把结果写到 <code>response.payload.connections</code>。 <a href="sources/lib__management__server.c.html#L908">接收与分发</a> · <a href="sources/lib__management__server.c.html#L727">普通入口</a> · <a href="sources/lib__management__flow_management.c.html#L210">统一配置入口</a> · <a href="sources/lib__control__flow_store.c.html#L1004">flow store 取会话表</a></p>
+<p>普通模式由 <code>server.c</code> 查询 <code>control-&gt;conntrack</code>，可只带修订号续查，带 <code>epoch</code> 时同时核对实例。统一配置模式通过 <code>flow_store</code> 使用带版本校验的查询，续页必须同时带上 <code>revision</code> 和 <code>epoch</code>。两条路径都把结果写到 <code>response.payload.connections</code>。 <a href="sources/lib__management__server.c.html#L908">接收与分发</a> · <a href="sources/lib__management__server.c.html#L727">普通入口</a> · <a href="sources/lib__management__flow_management.c.html#L209">统一配置入口</a> · <a href="sources/lib__control__flow_store.c.html#L1004">flow store 取会话表</a></p>
 <h3 id="conntrack--为什么要用上一页的版本续查">为什么要用上一页的版本续查</h3>
 <p><code>list_connections()</code> 拿锁后先清理过期会话，再核对版本。然后扫描实际槽位，取 ID 大于 <code>after_id</code> 的记录，按 ID 升序复制到 <code>page-&gt;entries[]</code>。每页取最小的四条，少于四条就按实际数量返回。实际槽位可以复用，分页顺序由会话 ID 决定。 <a href="sources/lib__dataplane__conntrack.c.html#L749">加锁、清理与版本检查</a> · <a href="sources/lib__dataplane__conntrack.c.html#L780">复制记录</a> · <a href="../../include/dppd/conntrack.h#L7">页容量</a></p>
 <pre><code class="language-text">假设当前活跃会话 ID：6、9、5、12、7
@@ -2191,7 +2191,7 @@ now=6000 → 输出统计，再安排下一次期限
 <p>这里的 1000 是假设的计时频率，不能据此把真实 cycles 当成毫秒。运行时长判断同理：<code>now - started_at &gt;= timer_hz * duration_s</code> 表示经过的计数已达到配置秒数；duration_s=0 时不限时。恢复隔离期间不按这个业务时长退出，保留查询和清理入口</p>
 <p><a href="sources/app__dppd__main.c.html#L695">输出统计</a> 后，代码用本轮 now 重新安排 next_stats。若本轮采样已经晚于几个统计期限，只输出一次；不会循环补打此前错过的每份统计。它也不是统计定时回调，主线程每轮走到这里才检查一次</p>
 <h3 id="startup--主线程怎样知道-worker-还在运行">主线程怎样知道 worker 还在运行</h3>
-<p>本轮先检查设备事件、管理作用域、外部恢复监控，再判断运行时长和链路，随后调用 <a href="sources/lib__runtime__runtime.c.html#L335">dppd_runtime_check_workers</a>。任一必须通过的检查失败，main 就跳出管理循环，走停止与清理流程</p>
+<p>本轮先检查设备事件、管理作用域、外部恢复监控，再判断运行时长和链路，随后调用 <a href="sources/lib__runtime__runtime.c.html#L334">dppd_runtime_check_workers</a>。任一必须通过的检查失败，main 就跳出管理循环，走停止与清理流程</p>
 <p>为什么 runtime_start 已返回成功，还要再检查？提交成功后，worker 仍可能在读者注册阶段失败，或运行中停止前进</p>
 <pre><code class="language-text">主线程读取 worker 状态
   ├─ STARTING / RUNNING → 检查心跳是否超时
@@ -2301,7 +2301,7 @@ poll 返回非 0 → main 跳出循环 → 停止并清理
 </table>
 <p>枚举定义见 <a href="../../include/dppd/control.h#L17">dppd_control_recovery_state</a>。前面设备检查也可能已经完成停机并置位隔离标记，所以不能把这里的布尔值理解成唯一的 worker 状态</p>
 <h3 id="startup--为什么请求停止之后还要-wait">为什么请求停止之后还要 wait</h3>
-<p><a href="sources/app__dppd__main.c.html#L729">main 的恢复判断</a> 先检查是否已经隔离。尚未隔离时依次调用：</p>
+<p><a href="sources/app__dppd__main.c.html#L729">main 的恢复判断</a> 先检查是否已经隔离。尚未隔离时，main 调用 <code>dppd_runtime_stop_workers()</code>，由这个函数依次发出停止请求并等待返回。 <a href="sources/include__dppd__runtime.h.html#L109">停止与等待的实现</a></p>
 <pre><code class="language-text">runtime_request_stop
   → 设置 runtime.stop_requested
   → worker 在循环或收发检查点看到停止请求
@@ -2310,13 +2310,13 @@ runtime_wait
   → 确认已提交任务返回，收集工作函数结果
   → 返回 0 后，main 才设置 recovery_isolation=true
 </code></pre>
-<p><a href="sources/lib__runtime__runtime.c.html#L378">request_stop</a> 只设置原子标记，不强行终止线程。<a href="sources/lib__runtime__runtime.c.html#L389">wait</a> 返回错误时，此分支记录 -EIO 并跳出管理循环，不能当作已经完成隔离。停止 worker 也不会自动删除网卡中已经安装的规则，残留对象仍要单独清理</p>
+<p><a href="sources/lib__runtime__runtime.c.html#L377">request_stop</a> 只设置原子标记，不强行终止线程。<a href="sources/lib__runtime__runtime.c.html#L388">wait</a> 返回错误时，此分支记录 -EIO 并跳出管理循环，不能当作已经完成隔离。停止 worker 也不会自动删除网卡中已经安装的规则，残留对象仍要单独清理</p>
 <h3 id="startup--不-break管理入口才继续存在">不 break，管理入口才继续存在</h3>
 <p>还需清理且 worker 已停止时，本分支没有 break，main 执行 sleep_control_loop 后进入下一轮。管理请求分发根据恢复状态限制可用操作，仍允许恢复查询和清理重试，普通 RULE_APPLY 会被拒绝</p>
 <p>主线程每轮末尾的休眠为 100 ms，再加上本轮实际处理耗时；它不表示另有线程自动清理，也不保证每 100 ms 恰好收到一次命令。成功清理仍需要相应管理请求触发</p>
 <h3 id="startup--清理成功为什么还要退出">清理成功为什么还要退出</h3>
 <p>从管理请求进入 <a href="sources/lib__control__control.c.html#L757">control_reconcile_impl</a>，这里只重试删除残留网卡规则及共享对象。没有重新安装完整配置，因此成功时设置的是 RESTART_REQUIRED，而不是 READY</p>
-<p>回到 <a href="sources/app__dppd__main.c.html#L740">main 的 RESTART_REQUIRED 判断</a>：</p>
+<p>回到 <a href="sources/app__dppd__main.c.html#L739">main 的 RESTART_REQUIRED 判断</a>：</p>
 <pre><code class="language-c">loop_error = -EUCLEAN;
 break;
 </code></pre>
@@ -2350,7 +2350,7 @@ break;
 </table>
 <p>这里仅决定是否允许先标记成功；后续清理失败仍可能把最终退出码改为失败。下一段沿 cleanup_telemetry、cleanup_management、cleanup_control、cleanup_runtime、cleanup_eal，按资源依赖梳理实际释放顺序</p>
 <h2 id="startup--退出时按资源依赖清理">退出时按资源依赖清理</h2>
-<p>上一段走到 main 跳出管理循环。本段沿普通启动路径往下读，从 <a href="sources/app__dppd__main.c.html#L759">main 的退出段</a> 接到资源清理。对应三个子系统，管理面先收回入口，数据面的 worker 结束后，控制面清理规则，最后由 runtime 清理协议资源和网口</p>
+<p>上一段走到 main 跳出管理循环。本段沿普通启动路径往下读，从 <a href="sources/app__dppd__main.c.html#L758">main 的退出段</a> 接到资源清理。对应三个子系统，管理面先收回入口，数据面的 worker 结束后，控制面清理规则，最后由 runtime 清理协议资源和网口</p>
 <pre><code class="language-text">关闭管理 socket → 请求并等待 worker 停止 → 输出最后一次统计
   → 注销 telemetry 查询入口
   → control 清理规则和路由，此时仍可访问网口
@@ -2359,13 +2359,13 @@ break;
   → 关闭监控连接和恢复记录句柄 → rte_eal_cleanup
 </code></pre>
 <h3 id="startup--启动失败也能使用同一组标签">启动失败也能使用同一组标签</h3>
-<p><a href="sources/app__dppd__main.c.html#L773">cleanup_telemetry 到 cleanup_eal</a> 是顺排的 C 标签。跳到其中一个之后，代码继续向下执行。例如 runtime 已初始化成功、但 control 初始化失败时，main 跳到 cleanup_runtime，随后清理 EAL。这一跳跨过了尚未建立的 control、管理 socket 和 telemetry</p>
+<p><a href="sources/app__dppd__main.c.html#L771">cleanup_telemetry 到 cleanup_eal</a> 是顺排的 C 标签。跳到其中一个之后，代码继续向下执行。例如 runtime 已初始化成功、但 control 初始化失败时，main 跳到 cleanup_runtime，随后清理 EAL。这一跳跨过了尚未建立的 control、管理 socket 和 telemetry</p>
 <p>正常退出时管理 socket 已经关闭，往下走到 cleanup_management 会再次调用 stop。函数看到 <code>server-&gt;started</code> 已清除就返回，所以两条路径能共用这段代码</p>
 <h3 id="startup--为什么先清规则再关网口">为什么先清规则，再关网口</h3>
 <p><a href="sources/lib__control__control.c.html#L451">dppd_control_fini</a> 关闭路由服务，在恢复状态允许且配置待保存时尝试补存，再清理已安装的网卡规则和共享对象。网卡规则的销毁仍需访问驱动，所以安排在网口关闭之前。完成后释放软件匹配表和规则记录。路由或网卡规则清理失败会提前返回，main 会把退出结果记为失败</p>
-<p>软件匹配表的最终销毁要求 worker 已停止。读正常路径时，先找到前面的 wait，再读 fini。若 wait 返回错误，当前 main 记录失败后仍向下进入清理标签。runtime 自己有额外检查，如果仍有任务未返回，它会保留自己管理的资源</p>
+<p>软件匹配表的最终销毁要求 worker 已停止。普通模式关闭了 worker 等待超时，因此即使某个工作函数返回错误，主线程也会等其余已提交任务全部返回，再记录失败并进入清理。托管模式若等到配置的期限仍有任务在运行，就以失败状态直接退出。 <a href="sources/lib__runtime__runtime.c.html#L46">普通模式的超时设置</a> · <a href="../../lib/runtime/managed.c#L25">托管模式的超时退出</a></p>
 <h3 id="startup--为什么关闭一个网口后池还要等">为什么关闭一个网口后，池还要等</h3>
-<p><a href="sources/lib__runtime__runtime.c.html#L486">dppd_runtime_destroy</a> 先销毁自己持有的邻居表和会话表。以 ND 为例，等待下一跳 MAC 的报文仍由 ND 表持有，销毁表时会把这些 mbuf 归还。随后 runtime 调用 <a href="sources/lib__device__device.c.html#L1026">dppd_devices_stop</a></p>
+<p><a href="sources/lib__runtime__runtime.c.html#L485">dppd_runtime_destroy</a> 先销毁自己持有的邻居表和会话表。以 ND 为例，等待下一跳 MAC 的报文仍由 ND 表持有，销毁表时会把这些 mbuf 归还。随后 runtime 调用 <a href="sources/lib__device__device.c.html#L1026">dppd_devices_stop</a></p>
 <pre><code class="language-text">例：port 0 和 port 1 共用一个 NUMA 节点的 mbuf 池
   → port 0 已关闭，port 1 仍可能持有池里的收发缓冲
   → port 1 也确认关闭，才释放池
@@ -2427,9 +2427,9 @@ wait_internal → 按任务编号取结果；任务未完成时推进服务后�
 <p>规则快照发布后，<code>dppd_managed_run()</code> 从 <code>store</code> 取出维护快照的 <code>software</code> 对象地址，检查有效后写入 <code>runtime.software_backend</code>，随后启动 worker。赋值只复制指针，多个 worker 通过各自的 <code>worker-&gt;runtime</code> 读到同一个地址。 <a href="sources/lib__control__flow_store.c.html#L1065">取地址</a> · <a href="sources/lib__runtime__runtime.c.html#L158">写入 runtime</a> · <a href="sources/lib__runtime__runtime.c.html#L77">worker 持有 runtime 指针</a></p>
 <pre><code class="language-text">启动时   &amp;store-&gt;software → runtime.software_backend
 收包时   worker-&gt;runtime → runtime.software_backend → software.active → 当前规则快照
-退出时   请求 worker 停止 → 等待 worker 退出 → 关闭 store
+退出时   请求并等待 worker 停止 → 清除 runtime 借用的匹配表地址 → 关闭 store
 </code></pre>
-<p><code>software</code> 和 <code>active</code> 是两层。<code>software</code> 对象由 <code>store</code> 持有，里面的 <code>active</code> 指向当前规则快照。之后发布新规则时，可以更新 <code>active</code>，worker 仍通过原来的 <code>software</code> 地址读当前快照。正常退出时主线程先等 worker 退出，再关闭 <code>store</code>，让 worker 使用期间的对象保持有效。 <a href="sources/lib__dataplane__software_backend.c.html#L1303">发布后的快照读取</a> · <a href="../../lib/runtime/managed.c#L253">退出顺序</a></p>
+<p><code>software</code> 和 <code>active</code> 是两层。<code>software</code> 对象由 <code>store</code> 持有，里面的 <code>active</code> 指向当前规则快照。之后发布新规则时，可以更新 <code>active</code>，worker 仍通过原来的 <code>software</code> 地址读当前快照。正常退出时主线程先等 worker 退出，清除 <code>runtime</code> 对匹配表和路由器的引用，再关闭 <code>store</code>。 <a href="sources/lib__dataplane__software_backend.c.html#L1303">发布后的快照读取</a> · <a href="../../lib/runtime/managed.c#L242">等待 worker</a> · <a href="../../lib/runtime/managed.c#L257">清除借用的引用</a></p>
 <p>用同一条 UDP 9000 规则对照。假设一个正常 IPv4/UDP 包从该规则适用的入口收到，未启用连接跟踪。<code>process_batch()</code> 解析后，把当前包的 <code>packet</code> 交给 <code>routed_decide()</code>。它再把 <code>runtime-&gt;software_backend</code>、入口号和 <code>packet</code> 传给 <code>dppd_pipeline_decide_counted()</code>。进入软件规则分支后，分类函数读取 <code>active</code>，开始用这次启动恢复的快照匹配当前包。 <a href="sources/lib__dataplane__worker.c.html#L401">进入决策</a> · <a href="sources/lib__dataplane__worker.c.html#L126">传入同一个地址</a> · <a href="sources/lib__dataplane__pipeline.c.html#L40">开始查规则</a></p>
 <p>命中 <code>DROP + COUNT</code> 和释放 <code>rx[i]</code> 可回看 <a href="software-rules/software-rules-learning.html">1.3 软件规则</a> 与 <a href="packet-path/software-packet-learning.html">1.1 收发与归属</a>。后续从同一个 <code>process_batch()</code> 进入 <a href="notes.html#conntrack">4.1 连接跟踪怎样认出 UDP 回包</a>。</p>
 <h2 id="startup--怎么对应到代码">怎么对应到代码</h2>
@@ -2489,17 +2489,17 @@ wait_internal → 按任务编号取结果；任务未完成时推进服务后�
 </tr>
 <tr>
 <td>通知停止</td>
-<td><a href="sources/app__dppd__main.c.html#L759">app/dppd/main.c:759</a> · <code>main</code></td>
-<td>关闭管理入口，调用 <code>dppd_runtime_request_stop</code>，再调用 wait</td>
+<td><a href="sources/app__dppd__main.c.html#L758">app/dppd/main.c:758</a> · <code>main</code></td>
+<td>关闭管理入口，再由 <code>dppd_runtime_stop_workers</code> 通知并等待 worker 结束</td>
 </tr>
 <tr>
 <td>等待 worker 返回</td>
-<td><a href="sources/lib__runtime__runtime.c.html#L389">lib/runtime/runtime.c:389</a> · <code>dppd_runtime_wait</code></td>
+<td><a href="sources/lib__runtime__runtime.c.html#L388">lib/runtime/runtime.c:388</a> · <code>dppd_runtime_wait</code></td>
 <td>使用 <code>rte_eal_wait_lcore</code> 确认工作函数返回并取得结果</td>
 </tr>
 <tr>
 <td>清理资源</td>
-<td><a href="sources/app__dppd__main.c.html#L781">app/dppd/main.c:781</a> · <code>main</code></td>
+<td><a href="sources/app__dppd__main.c.html#L779">app/dppd/main.c:779</a> · <code>main</code></td>
 <td><code>control_fini</code> → <code>runtime_destroy</code> → <code>rte_eal_cleanup</code>；设备清理先关闭网口，再释放池</td>
 </tr>
 </tbody>
@@ -2554,7 +2554,7 @@ wait_internal → 按任务编号取结果；任务未完成时推进服务后�
 </code></pre>
 <p>管理入口在分发前会刷新设备事件。发现异常时，它可以先隔离规则操作并停住 worker。<code>DEVICE_RESET</code> 属于隔离期间允许分发的命令，执行时仍要经过复位函数自己的检查。 <a href="sources/app__dppctl__main.c.html#L491">通过 socket 收发</a> · <a href="sources/lib__management__server.c.html#L393">管理入口的事件检查</a> · <a href="sources/lib__management__server.c.html#L420">复位命令分发</a></p>
 <h3 id="device-recovery--复位前要做哪些检查">复位前要做哪些检查</h3>
-<p><code>stable_event()</code> 先读取快照。如果参数是 <code>7</code>，快照已经变成 <code>8</code>，而设备仍存在且回调已结束，就返回 <code>-ESTALE</code>。设备被移除或销毁返回 <code>-ENODEV</code>，回调还在执行或事件跟踪未启用返回 <code>-EBUSY</code>，事件编号溢出返回 <code>-EOVERFLOW</code>。 <a href="sources/lib__runtime__device_recovery.c.html#L142">核对事件快照</a></p>
+<p><code>stable_event()</code> 先读取快照。如果参数是 <code>7</code>，快照已经变成 <code>8</code>，而设备仍存在且回调已结束，就返回 <code>-ESTALE</code>。设备被移除或销毁返回 <code>-ENODEV</code>，回调还在执行或事件跟踪未启用返回 <code>-EBUSY</code>，事件编号溢出返回 <code>-EOVERFLOW</code>。 <a href="sources/lib__runtime__device_recovery.c.html#L140">核对事件快照</a></p>
 <table>
 <thead>
 <tr>
@@ -2581,20 +2581,19 @@ wait_internal → 按任务编号取结果；任务未完成时推进服务后�
 </tr>
 </tbody>
 </table>
-<p>本节例子采用只使用硬件规则的运行实例。若运行实例带有路由、连接跟踪、ND 对象或有软件规则，<code>dppd_control_device_reset_prepare()</code> 返回 <code>-ENOTSUP</code>。 <a href="sources/lib__runtime__device_recovery.c.html#L213">复位预检顺序</a> · <a href="sources/lib__device__safety.c.html#L545">管理网卡比对</a> · <a href="sources/lib__device__device.c.html#L355">网口身份</a> · <a href="sources/lib__device__topology.c.html#L665">拓扑重新发现</a> · <a href="sources/lib__control__reset.c.html#L223">保存恢复计划</a></p>
+<p>本节例子采用只使用硬件规则的运行实例。若运行实例带有路由、连接跟踪、ND 对象或有软件规则，<code>dppd_control_device_reset_prepare()</code> 返回 <code>-ENOTSUP</code>。 <a href="sources/lib__runtime__device_recovery.c.html#L211">复位预检顺序</a> · <a href="sources/lib__device__safety.c.html#L545">管理网卡比对</a> · <a href="sources/lib__device__device.c.html#L355">网口身份</a> · <a href="sources/lib__device__topology.c.html#L665">拓扑重新发现</a> · <a href="sources/lib__control__reset.c.html#L223">保存恢复计划</a></p>
 <h3 id="device-recovery--什么时候可以清理网卡对象">什么时候可以清理网卡对象</h3>
 <p>预检和计划准备通过后，状态进入 <code>QUIESCING</code>。<code>pause_io()</code> 发布 <code>event_io_quiesced=true</code> 并核对设备事件，worker 在收包、发包检查点读到暂停状态就停止提交。已经进入驱动调用的 worker 还可能在执行，所以主线程还要请求停止并等待。 <a href="sources/lib__device__device.c.html#L244">发布暂停标记</a> · <a href="sources/lib__dataplane__worker.c.html#L25">worker 停止条件</a></p>
 <pre><code class="language-text">QUIESCING
   → pause_io 发布暂停标记
-  → request_stop 设置 stop_requested
-  → runtime_wait 等待各 lcore 的工作函数返回
+  → dppd_runtime_stop_workers() 设置 stop_requested，等待各 lcore 的工作函数返回
   → stable_event 再次核对 expected_sequence
   → CLEANING 清理旧网卡对象
   → RESETTING 才进入网口停止、复位和重新配置
 </code></pre>
-<p><code>dppd_runtime_wait()</code> 调用 <code>rte_eal_wait_lcore()</code> 收集工作函数的返回值。至此才知道代码已经离开收发循环。若暂停、等待或第二次事件检查失败，复位进入 <code>failed()</code>，保留计划并停在隔离状态。仓库中的预检用例也验证了序号过期、管理链路冲突和身份不符会在复位函数内提前返回。 <a href="sources/lib__runtime__device_recovery.c.html#L244">停 worker 与二次检查</a> · <a href="sources/lib__runtime__runtime.c.html#L389">等待 lcore 返回</a> · <a href="sources/lib__runtime__device_recovery.c.html#L115">失败处理</a> · <a href="../../tests/unit/test_device_recovery.c#L556">预检用例</a></p>
+<p><code>dppd_runtime_stop_workers()</code> 先请求停止，再由 <code>dppd_runtime_wait()</code> 调用 <code>rte_eal_wait_lcore()</code> 收集各工作函数的返回值。至此才知道代码已经离开收发循环。若暂停、等待或第二次事件检查失败，复位进入 <code>failed()</code>，保留计划并停在隔离状态。仓库中的预检用例也验证了序号过期、管理链路冲突和身份不符会在复位函数内提前返回。 <a href="sources/lib__runtime__device_recovery.c.html#L242">停 worker 与二次检查</a> · <a href="sources/lib__runtime__runtime.c.html#L388">等待 lcore 返回</a> · <a href="sources/lib__runtime__device_recovery.c.html#L114">失败处理</a> · <a href="../../tests/unit/test_device_recovery.c#L556">预检用例</a></p>
 <h2 id="device-recovery--52-为什么要在网口复位前清理旧对象">5.2 为什么要在网口复位前清理旧对象</h2>
-<p>上一节读到 worker 已返回，主线程再次核对事件编号后进入 <code>CLEANING</code>。这时网口还没调用 <code>rte_eth_dev_reset()</code>。清理需要把旧句柄交回驱动，所以要趁设备和句柄仍可确认时完成。旧对象清空后，代码会隔离网卡规则操作，再进入 <code>RESETTING</code>。 <a href="sources/lib__runtime__device_recovery.c.html#L255">进入清理阶段</a> · <a href="sources/lib__offload__rte_flow.c.html#L377">驱动删除规则</a></p>
+<p>上一节读到 worker 已返回，主线程再次核对事件编号后进入 <code>CLEANING</code>。这时网口还没调用 <code>rte_eth_dev_reset()</code>。清理需要把旧句柄交回驱动，所以要趁设备和句柄仍可确认时完成。旧对象清空后，代码会隔离网卡规则操作，再进入 <code>RESETTING</code>。 <a href="sources/lib__runtime__device_recovery.c.html#L252">进入清理阶段</a> · <a href="sources/lib__offload__rte_flow.c.html#L377">驱动删除规则</a></p>
 <h3 id="device-recovery--恢复计划和旧对象分别保存什么">恢复计划和旧对象分别保存什么</h3>
 <p><code>capture_plan()</code> 在停收发前准备恢复计划。它把规则表中的定义复制进 <code>items[]</code>，保留规则 ID 和版本，查询每条定义是否有对应的硬件安装记录。共享计数保存的是定义，包含对象 ID、版本和安装位置。计划还保留规则表版本、共享计数版本和拓扑，重试沿用这些内容。 <a href="sources/lib__control__reset.c.html#L9">恢复计划字段</a> · <a href="sources/lib__control__reset.c.html#L109">捕获规则</a> · <a href="sources/lib__control__reset.c.html#L153">生成恢复计划</a></p>
 <pre><code class="language-text">恢复计划                 规则 10、20、30 的定义 + 共享计数 100 的定义
@@ -2610,9 +2609,9 @@ wait_internal → 按任务编号取结果；任务未完成时推进服务后�
 <p>例如规则 10、20 都引用计数对象 100，最初引用数为 2。两条规则都删成功后，引用数才降到 0。若规则 10 删除失败，扫描仍可处理规则 20 和 30。对象 100 还被规则 10 引用，<code>destroy_shared()</code> 返回 <code>-EBUSY</code>，规则 10 和计数对象 100 都保留。 <a href="sources/lib__offload__rte_flow_backend.c.html#L776">清理循环</a> · <a href="sources/lib__offload__rte_flow_backend.c.html#L297">释放引用</a> · <a href="sources/lib__offload__rte_flow_backend.c.html#L162">共享计数的删除条件</a></p>
 <h3 id="device-recovery--失败后从哪里继续">失败后从哪里继续</h3>
 <p>仓库的 <code>cleanup_retry()</code> 用例就有一次规则删除失败。第一次复位请求返回 <code>-EUCLEAN</code>，设备复位次数仍为 0。计划里保持三条规则和一个计数定义，实际登记的对象剩一条规则和一个计数器。<code>device-status</code> 的 <code>desired-*</code> 和 <code>actual-*</code> 对应这两组数量。 <a href="../../tests/unit/test_device_recovery.c#L586">清理重试用例</a> · <a href="sources/lib__control__reset.c.html#L407">状态计数来源</a></p>
-<p>设备事件仍稳定、剩余旧句柄仍可确认时，下一次 <code>device-reset</code> 继续用原计划，清理仍登记的对象。若新事件让句柄状态无法确认，程序会隔离网卡规则操作。只有清理返回 <code>0</code> 且剩余对象数为 <code>0</code>，runtime 才会把 <code>cleanup_complete</code> 设为真，进入 <code>RESETTING</code>。 <a href="sources/lib__runtime__device_recovery.c.html#L115">失败分支</a> · <a href="sources/lib__control__reset.c.html#L275">清理结果</a> · <a href="sources/lib__runtime__device_recovery.c.html#L255">进 RESETTING 的条件</a></p>
+<p>设备事件仍稳定、剩余旧句柄仍可确认时，下一次 <code>device-reset</code> 继续用原计划，清理仍登记的对象。若新事件让句柄状态无法确认，程序会隔离网卡规则操作。只有清理返回 <code>0</code> 且剩余对象数为 <code>0</code>，runtime 才会把 <code>cleanup_complete</code> 设为真，进入 <code>RESETTING</code>。 <a href="sources/lib__runtime__device_recovery.c.html#L114">失败分支</a> · <a href="sources/lib__control__reset.c.html#L275">清理结果</a> · <a href="sources/lib__runtime__device_recovery.c.html#L252">进 RESETTING 的条件</a></p>
 <h2 id="device-recovery--53-网口怎样停止复位和重新配置">5.3 网口怎样停止、复位和重新配置</h2>
-<p>上一节已清空旧网卡对象，runtime 进入 <code>RESETTING</code>，把设备集合、启动配置和当前事件编号传给 <code>dppd_devices_reset_reconfigure()</code>。本节用仓库里的两个网口 <code>5</code> 和 <code>11</code> 对照。 <a href="sources/lib__runtime__device_recovery.c.html#L266">runtime 调用</a> · <a href="../../tests/unit/test_device_reset.c#L426">两个网口的测试配置</a></p>
+<p>上一节已清空旧网卡对象，runtime 进入 <code>RESETTING</code>，把设备集合、启动配置和当前事件编号传给 <code>dppd_devices_reset_reconfigure()</code>。本节用仓库里的两个网口 <code>5</code> 和 <code>11</code> 对照。 <a href="sources/lib__runtime__device_recovery.c.html#L263">runtime 调用</a> · <a href="../../tests/unit/test_device_reset.c#L426">两个网口的测试配置</a></p>
 <h3 id="device-recovery--整组先做一阶段再进入下一阶段">整组先做一阶段，再进入下一阶段</h3>
 <table>
 <thead>
@@ -2661,11 +2660,11 @@ devices-&gt;ports[1] = 网口 11  → bit 1 → 0x2
 两口都完成对应操作         → 0x3
 </code></pre>
 <p>测试中网口 5 停止失败、网口 11 停止成功，返回 <code>-EIO</code>，结果里是 <code>phase=STOP</code>、<code>port_id=5</code>、<code>stopped_ports=0x2</code>。位图按数组下标编码。<code>configured_ports</code> 反映基础端口配置已经提交，后续建队列失败时也会留下该位。<code>started_ports</code> 记录驱动已启动该端口，随后核对 MAC 失败也会保留。这些位帮助定位部分完成的操作。 <a href="../../tests/unit/test_device_reset.c#L591">失败用例</a> · <a href="sources/lib__device__device.c.html#L768">配置与启动位图</a> · <a href="../../include/dppd/device.h#L89">结果结构体</a></p>
-<p>失败时 <code>reset_failure()</code> 保持 I/O 暂停，记录错误和当前观测到的事件编号，已有位图原样交回。runtime 记录阶段和位图后进入失败处理，<code>device-status</code> 可以看到 <code>device-stages</code>。 <a href="sources/lib__device__device.c.html#L655">失败结果</a> · <a href="sources/lib__runtime__device_recovery.c.html#L267">runtime 记录结果</a> · <a href="sources/app__dppctl__main.c.html#L1998">CLI 阶段输出</a></p>
+<p>失败时 <code>reset_failure()</code> 保持 I/O 暂停，记录错误和当前观测到的事件编号，已有位图原样交回。runtime 记录阶段和位图后进入失败处理，<code>device-status</code> 可以看到 <code>device-stages</code>。 <a href="sources/lib__device__device.c.html#L655">失败结果</a> · <a href="sources/lib__runtime__device_recovery.c.html#L264">runtime 记录结果</a> · <a href="sources/app__dppctl__main.c.html#L1998">CLI 阶段输出</a></p>
 <h3 id="device-recovery--网口启动后还要等什么">网口启动后还要等什么</h3>
-<p><code>DPPD_DEVICE_RESET_READY</code> 表示设备函数已完成网口操作。runtime 仍保持业务 I/O 暂停，<code>wait_links_ready()</code> 按 2 秒预算轮询，要求所有网口可以发送，并持续核对事件编号。链路、拓扑和序号都通过后，runtime 才写入 <code>approved_sequence</code>，恢复网卡规则操作并进入 <code>REBUILDING</code>。 <a href="sources/lib__runtime__device_recovery.c.html#L178">等待链路</a> · <a href="sources/lib__runtime__device_recovery.c.html#L275">写入确认编号并进入重建</a></p>
+<p><code>DPPD_DEVICE_RESET_READY</code> 表示设备函数已完成网口操作。runtime 仍保持业务 I/O 暂停，<code>wait_links_ready()</code> 按 2 秒预算轮询，要求所有网口可以发送，并持续核对事件编号。链路、拓扑和序号都通过后，runtime 才写入 <code>approved_sequence</code>，恢复网卡规则操作并进入 <code>REBUILDING</code>。 <a href="sources/lib__runtime__device_recovery.c.html#L176">等待链路</a> · <a href="sources/lib__runtime__device_recovery.c.html#L272">写入确认编号并进入重建</a></p>
 <h2 id="device-recovery--54-网口恢复后怎样重建硬件规则">5.4 网口恢复后怎样重建硬件规则</h2>
-<p>两口链路、拓扑和复位后的事件编号均已核对。runtime 写入 <code>approved_sequence</code>，调用 <code>dppd_rte_flow_backend_resume_empty()</code> 检查旧规则对象、共享计数对象和索引都已清空，再允许操作网卡规则。状态进入 <code>REBUILDING</code> 时，业务收发仍暂停。 <a href="sources/lib__offload__rte_flow_backend.c.html#L107">允许操作空的网卡规则表</a> · <a href="sources/lib__runtime__device_recovery.c.html#L287">进入重建</a></p>
+<p>两口链路、拓扑和复位后的事件编号均已核对。runtime 写入 <code>approved_sequence</code>，调用 <code>dppd_rte_flow_backend_resume_empty()</code> 检查旧规则对象、共享计数对象和索引都已清空，再允许操作网卡规则。状态进入 <code>REBUILDING</code> 时，业务收发仍暂停。 <a href="sources/lib__offload__rte_flow_backend.c.html#L107">允许操作空的网卡规则表</a> · <a href="sources/lib__runtime__device_recovery.c.html#L284">进入重建</a></p>
 <p><code>dppd_control_device_reset_rebuild()</code> 进入 <code>recover_plan()</code>。它核对保存的版本、规则数、拓扑和重建能力，再把计划中的所有规则重新规划为 <code>RTE_FLOW</code>。全部规划通过后才创建硬件对象。如果仍有已知的残留对象，先清理再重建。 <a href="sources/lib__control__reset.c.html#L293">计划与拓扑核对</a> · <a href="sources/lib__control__reset.c.html#L317">逐条重新规划</a></p>
 <pre><code class="language-text">恢复计划中原有的定义
   → 用 plan-&gt;shared[] 创建共享计数对象 100，驱动给出新句柄
@@ -2684,10 +2683,10 @@ devices-&gt;ports[1] = 网口 11  → bit 1 → 0x2
   → device_reset_commit 核对版本、对象数量和设备状态
   → 释放恢复计划，控制面 READY，设备恢复状态 RUNNING
 </code></pre>
-<p>以两个 worker 为例，<code>runtime_start()</code> 把任务交给各自的 lcore，并先发布 <code>STARTING</code>。如果 worker 0 已经 <code>RUNNING</code>，worker 1 仍是 <code>STARTING</code>，<code>wait_workers_ready()</code> 就继续等。任务报告 <code>FAILED</code> 或 <code>STOPPED</code> 返回 <code>-EIO</code>，等待超时返回 <code>-ETIMEDOUT</code>，期间收发再次暂停返回 <code>-EUCLEAN</code>。 <a href="sources/lib__runtime__runtime.c.html#L286">提交 worker</a> · <a href="sources/lib__dataplane__worker.c.html#L684">worker 发布 RUNNING</a> · <a href="sources/lib__runtime__device_recovery.c.html#L156">主线程等待</a></p>
-<p>全部 worker 就绪后，<code>dppd_control_device_reset_commit()</code> 还要核对规则表与计划版本、网卡规则数与共享计数对象数，并确认驱动仍可操作。通过后才释放计划、恢复普通规则处理，并由 runtime 记录本次 <code>recoveries</code>。 <a href="sources/lib__control__reset.c.html#L385">最终核对与发布 READY</a> · <a href="sources/lib__runtime__device_recovery.c.html#L293">runtime 的完成顺序</a></p>
+<p>以两个 worker 为例，<code>runtime_start()</code> 把任务交给各自的 lcore，并先发布 <code>STARTING</code>。如果 worker 0 已经 <code>RUNNING</code>，worker 1 仍是 <code>STARTING</code>，<code>wait_workers_ready()</code> 就继续等。任务报告 <code>FAILED</code> 或 <code>STOPPED</code> 返回 <code>-EIO</code>，等待超时返回 <code>-ETIMEDOUT</code>，期间收发再次暂停返回 <code>-EUCLEAN</code>。 <a href="sources/lib__runtime__runtime.c.html#L286">提交 worker</a> · <a href="sources/lib__dataplane__worker.c.html#L684">worker 发布 RUNNING</a> · <a href="sources/lib__runtime__device_recovery.c.html#L154">主线程等待</a></p>
+<p>全部 worker 就绪后，<code>dppd_control_device_reset_commit()</code> 还要核对规则表与计划版本、网卡规则数与共享计数对象数，并确认驱动仍可操作。通过后才释放计划、恢复普通规则处理，并由 runtime 记录本次 <code>recoveries</code>。 <a href="sources/lib__control__reset.c.html#L385">最终核对与发布 READY</a> · <a href="sources/lib__runtime__device_recovery.c.html#L290">runtime 的完成顺序</a></p>
 <h2 id="device-recovery--56-设备复位失败后怎样判断能否重试">5.6 设备复位失败后怎样判断能否重试</h2>
-<p><code>dppd_runtime_device_reset()</code> 进入失败处理后，会再次请求并等待 worker 停止，记录错误并保持 I/O 暂停。它用当前设备事件与 <code>approved_sequence</code> 对照，判断已登记的网卡句柄能否继续使用。 <a href="sources/lib__runtime__device_recovery.c.html#L115">失败处理</a></p>
+<p><code>dppd_runtime_device_reset()</code> 进入失败处理后，会再次请求并等待 worker 停止，记录错误并保持 I/O 暂停。它用当前设备事件与 <code>approved_sequence</code> 对照，判断已登记的网卡句柄能否继续使用。 <a href="sources/lib__runtime__device_recovery.c.html#L114">失败处理</a></p>
 <table>
 <thead>
 <tr>
@@ -2719,8 +2718,8 @@ devices-&gt;ports[1] = 网口 11  → bit 1 → 0x2
 </tr>
 </tbody>
 </table>
-<p>前三种用例分别断言了原错误、回滚残留和 worker 就绪失败。第四种用例还断言，发生新事件且有残留后，用新编号再次发起请求也不会增加删除次数或复位次数。若设备已移除，入口的 <code>stable_event()</code> 会返回 <code>-ENODEV</code>。 <a href="../../tests/unit/test_device_recovery.c#L602">清理成功后重试</a> · <a href="../../tests/unit/test_device_recovery.c#L618">回滚残留</a> · <a href="../../tests/unit/test_device_recovery.c#L699">worker 未就绪</a> · <a href="../../tests/unit/test_device_recovery.c#L675">新事件时隔离</a> · <a href="sources/lib__runtime__device_recovery.c.html#L213">隔离入口约束</a></p>
-<p><code>device-status</code> 里的 <code>planned</code> 表示恢复计划仍在，<code>actual-rules</code> 与 <code>actual-shared</code> 是登记的硬件对象数，<code>quarantined</code> 表示驱动对象操作是否已被隔离。<code>sequence</code> 和 <code>approved-sequence</code> 的差异可以帮助定位新出现的设备事件。 <a href="sources/app__dppctl__main.c.html#L1983">状态输出</a> · <a href="sources/lib__runtime__device_recovery.c.html#L310">状态采集</a></p>
+<p>前三种用例分别断言了原错误、回滚残留和 worker 就绪失败。第四种用例还断言，发生新事件且有残留后，用新编号再次发起请求也不会增加删除次数或复位次数。若设备已移除，入口的 <code>stable_event()</code> 会返回 <code>-ENODEV</code>。 <a href="../../tests/unit/test_device_recovery.c#L602">清理成功后重试</a> · <a href="../../tests/unit/test_device_recovery.c#L618">回滚残留</a> · <a href="../../tests/unit/test_device_recovery.c#L699">worker 未就绪</a> · <a href="../../tests/unit/test_device_recovery.c#L675">新事件时隔离</a> · <a href="sources/lib__runtime__device_recovery.c.html#L211">隔离入口约束</a></p>
+<p><code>device-status</code> 里的 <code>planned</code> 表示恢复计划仍在，<code>actual-rules</code> 与 <code>actual-shared</code> 是登记的硬件对象数，<code>quarantined</code> 表示驱动对象操作是否已被隔离。<code>sequence</code> 和 <code>approved-sequence</code> 的差异可以帮助定位新出现的设备事件。 <a href="sources/app__dppctl__main.c.html#L1983">状态输出</a> · <a href="sources/lib__runtime__device_recovery.c.html#L307">状态采集</a></p>
 <p>设备复位主线走完后，从 5.4 的重建流程接到 <a href="notes.html#hardware-rules--61-项目规则怎样转成-dpdk-硬件规则">6.1 项目规则怎样转成 DPDK 硬件规则</a>，看项目里的 <code>dppd_rule</code> 怎样转成传给 DPDK 的 <code>attr</code>、<code>pattern</code> 和 <code>actions</code></p></div></article>
 <article class="note" id="hardware-rules" hidden><details class="contents"><summary>本篇目录</summary><div class="toc">
 <ul>
@@ -3031,7 +3030,7 @@ dppctl apply-filter 20 0 0   udp any any any 9000 drop
 </code></pre>
 <p>软件路径的连接点是 <code>active</code>。规则安装事务发布匹配表，worker 在下一次查表时读当前版本。命中这条 ACL 后，<code>pipeline</code> 填好 <code>decision.action</code> 和 <code>drop_reason</code>，<code>process_batch()</code> 更新计数并释放 <code>rx[i]</code>。驱动路径沿第 6 章的普通同步安装示例，假设端口和驱动支持该规则并成功卸载。 <a href="sources/lib__dataplane__software_backend.c.html#L323">发布软件表</a> · <a href="sources/lib__dataplane__software_backend.c.html#L1308">ACL 查表</a> · <a href="sources/lib__dataplane__pipeline.c.html#L40">设置丢弃决定</a> · <a href="sources/lib__dataplane__worker.c.html#L481">释放报文</a> · <a href="sources/lib__offload__rte_flow.c.html#L261">驱动校验</a> · <a href="sources/lib__offload__rte_flow.c.html#L295">驱动创建</a> · <a href="https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html#action-drop">DPDK DROP 动作</a></p>
 <h3 id="project-review--回到设备恢复">回到设备恢复</h3>
-<p>沿第 5 章的普通硬件复位场景，假设规则 20 已由驱动安装，且环境通过复位预检。<code>capture_rules()</code> 保存规则定义和版本。runtime 停掉 worker、清理旧驱动对象、重新配置网口并核对链路和事件编号。<code>recover_plan()</code> 用保存的定义再走一遍驱动安装，取得本次恢复的句柄，然后等 worker 就绪才提交恢复计划。复位预检会拒绝已有软件规则，或启用了路由、连接跟踪、IPv6 ND 的场景。 <a href="sources/lib__control__reset.c.html#L223">复位预检</a> · <a href="sources/lib__control__reset.c.html#L109">保存规则定义</a> · <a href="sources/lib__runtime__device_recovery.c.html#L264">重新配置端口</a> · <a href="sources/lib__control__reset.c.html#L317">重建驱动规则</a> · <a href="sources/lib__runtime__device_recovery.c.html#L287">恢复 worker 和提交计划</a></p>
+<p>沿第 5 章的普通硬件复位场景，假设规则 20 已由驱动安装，且环境通过复位预检。<code>capture_rules()</code> 保存规则定义和版本。runtime 停掉 worker、清理旧驱动对象、重新配置网口并核对链路和事件编号。<code>recover_plan()</code> 用保存的定义再走一遍驱动安装，取得本次恢复的句柄，然后等 worker 就绪才提交恢复计划。复位预检会拒绝已有软件规则，或启用了路由、连接跟踪、IPv6 ND 的场景。 <a href="sources/lib__control__reset.c.html#L223">复位预检</a> · <a href="sources/lib__control__reset.c.html#L109">保存规则定义</a> · <a href="sources/lib__runtime__device_recovery.c.html#L261">重新配置端口</a> · <a href="sources/lib__control__reset.c.html#L317">重建驱动规则</a> · <a href="sources/lib__runtime__device_recovery.c.html#L284">恢复 worker 和提交计划</a></p>
 <p>软件规则如果要从进程重启恢复，回看第 3 章的启动重放和匹配表发布。 <a href="notes.html#startup--从配置文件重放软件规则">启动时重放软件规则</a></p>
 <h2 id="project-review--源码定位练习">源码定位练习</h2>
 <p>每题先从现象找入口，再用一句话写出自己查到的条件。</p>
@@ -3044,7 +3043,7 @@ dppctl apply-filter 20 0 0   udp any any any 9000 drop
 <ol>
 <li><code>backend</code> 来自指定 ID 和版本的实际安装记录，<code>fallback</code> 是规则策略。进一步区分原因时，看第一次 <code>dppd_plan_rule()</code> 选了什么，以及事务是否进入校验失败后的重新规划分支。 <a href="sources/lib__control__control.c.html#L1635">状态查询</a> · <a href="sources/lib__control__control.c.html#L892">第一次规划</a> · <a href="sources/lib__control__control.c.html#L916">重新规划</a></li>
 <li><code>dppd_pipeline_decide_counted()</code> 设 <code>DROP</code> 和 <code>DPPD_DROP_POLICY</code>。<code>process_batch()</code> 读到决定后释放当前 <code>rx[i]</code>。 <a href="sources/lib__dataplane__pipeline.c.html#L40">策略判定</a> · <a href="sources/lib__dataplane__worker.c.html#L481">释放位置</a></li>
-<li>对照 <code>state</code>、<code>phase</code>、<code>last-error</code> 和 <code>cleanup-error</code>，再看 <code>desired-rules</code>、<code>actual-rules</code> 与网口阶段位图。若状态已是 <code>isolated</code>，这些字段能缩小范围，进一步对照复位失败记录定位具体调用。 <a href="sources/app__dppctl__main.c.html#L1982">状态输出</a> · <a href="sources/lib__runtime__device_recovery.c.html#L310">复位状态采集</a> · <a href="notes.html#device-recovery--56-设备复位失败后怎样判断能否重试">失败场景对照</a></li>
+<li>对照 <code>state</code>、<code>phase</code>、<code>last-error</code> 和 <code>cleanup-error</code>，再看 <code>desired-rules</code>、<code>actual-rules</code> 与网口阶段位图。若状态已是 <code>isolated</code>，这些字段能缩小范围，进一步对照复位失败记录定位具体调用。 <a href="sources/app__dppctl__main.c.html#L1982">状态输出</a> · <a href="sources/lib__runtime__device_recovery.c.html#L307">复位状态采集</a> · <a href="notes.html#device-recovery--56-设备复位失败后怎样判断能否重试">失败场景对照</a></li>
 </ol></div></article>
 <article class="note" id="ipv4-arp" hidden><details class="contents"><summary>本篇目录</summary><div class="toc">
 <ul>

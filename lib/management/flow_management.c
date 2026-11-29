@@ -120,8 +120,7 @@ static int quiesce_neighbors(struct dppd_runtime *runtime)
 {
     if (runtime == NULL || !runtime->workers_started)
         return 0;
-    dppd_runtime_request_stop(runtime);
-    int rc = dppd_runtime_wait(runtime);
+    int rc = dppd_runtime_stop_workers(runtime);
     return rc != 0 ? rc : runtime->workers_started ? -EBUSY : 0;
 }
 

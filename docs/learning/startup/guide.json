@@ -134,18 +134,22 @@
       "id": "stage-5",
       "title": "停止收包任务，再释放资源",
       "question": "为什么发出停止请求后，不能马上释放内存？",
-      "plain": "按 Ctrl+C 后，信号处理函数设置 stop_signal，让主线程结束管理循环。主线程随后调用 request_stop，设置 runtime.stop_requested，worker 才能看到停止请求。worker 退出循环、注销读者并返回后，主线程通过 wait 确认工作函数已经结束，再清理资源。",
-      "flow": "正常退出示例：按 Ctrl+C\n  → handle_signal：stop_signal = 1\n  → 主线程结束管理循环，关闭管理 socket\n  → request_stop：runtime.stop_requested = true\n       │\n       └─ worker_io_quiesced 读到 true\n            → 退出收包循环 → 注销规则和路由读者\n            → 发布 STOPPED → dppd_worker_main 返回\n  → wait：逐个等待已提交的工作函数返回，取得结果\n  → 清理 control：规则表、计数器、网卡规则和路由\n  → 清理 runtime：等待报文、会话与设备；网口关闭后释放 mbuf 池\n  → 清理 EAL，进程退出",
+      "plain": "按 Ctrl+C 后，信号处理函数设置 stop_signal，让主线程结束管理循环。主线程随后调用 dppd_runtime_stop_workers()。它先设置 runtime.stop_requested，再等待各 lcore 的工作函数返回。worker 退出循环、注销读者并返回后，主线程才开始释放规则和设备。",
+      "flow": "正常退出示例：按 Ctrl+C\n  → handle_signal：stop_signal = 1\n  → 主线程结束管理循环，关闭管理 socket，调用 dppd_runtime_stop_workers()\n  → request_stop：runtime.stop_requested = true\n       │\n       └─ worker_io_quiesced 读到 true\n            → 退出收包循环 → 注销规则和路由读者\n            → 发布 STOPPED → dppd_worker_main 返回\n  → wait：逐个等待已提交的工作函数返回，取得结果\n  → 清理 control：规则表、计数器、网卡规则和路由\n  → 清理 runtime：等待报文、会话与设备；网口关闭后释放 mbuf 池\n  → 清理 EAL，进程退出",
       "result": "正常路径中，所有工作函数先返回，规则、设备和池再依次清理，最后结束 DPDK 环境",
       "next": "接下来用同一个启动例子，串起参数、线程、队列、报文处理和停止顺序，核对各部分的联系",
-      "boundary": "stop_signal、停止请求、STOPPED 标记和工作函数返回是不同步骤；wait 超时仍不能证明任务结束。网口关闭前驱动可能持有 mbuf，池必须后释放。cleanup_* 是跳转标签，执行后会继续向下清理",
+      "boundary": "普通模式会一直等待已提交的工作函数返回。托管模式启用等待超时后，若任务仍未返回，进程以失败状态直接退出。网口关闭前驱动可能持有 mbuf，池必须后释放。cleanup_* 是跳转标签，执行后会继续向下清理",
       "code": {
         "file": "app/dppd/main.c",
         "fn": "main",
         "anchor": "dppd_management_stop(&management);",
-        "n": 5
+        "n": 4
       },
       "related": [
+        [
+          "include/dppd/runtime.h",
+          "dppd_runtime_stop_workers"
+        ],
         [
           "lib/runtime/runtime.c",
           "dppd_runtime_request_stop"

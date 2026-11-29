@@ -41,7 +41,7 @@ dppctl apply-filter 20 0 0   udp any any any 9000 drop
 
 ### 回到设备恢复
 
-沿第 5 章的普通硬件复位场景，假设规则 20 已由驱动安装，且环境通过复位预检。`capture_rules()` 保存规则定义和版本。runtime 停掉 worker、清理旧驱动对象、重新配置网口并核对链路和事件编号。`recover_plan()` 用保存的定义再走一遍驱动安装，取得本次恢复的句柄，然后等 worker 就绪才提交恢复计划。复位预检会拒绝已有软件规则，或启用了路由、连接跟踪、IPv6 ND 的场景。 [复位预检](../../lib/control/reset.c#L223) · [保存规则定义](../../lib/control/reset.c#L109) · [重新配置端口](../../lib/runtime/device_recovery.c#L264) · [重建驱动规则](../../lib/control/reset.c#L317) · [恢复 worker 和提交计划](../../lib/runtime/device_recovery.c#L287)
+沿第 5 章的普通硬件复位场景，假设规则 20 已由驱动安装，且环境通过复位预检。`capture_rules()` 保存规则定义和版本。runtime 停掉 worker、清理旧驱动对象、重新配置网口并核对链路和事件编号。`recover_plan()` 用保存的定义再走一遍驱动安装，取得本次恢复的句柄，然后等 worker 就绪才提交恢复计划。复位预检会拒绝已有软件规则，或启用了路由、连接跟踪、IPv6 ND 的场景。 [复位预检](../../lib/control/reset.c#L223) · [保存规则定义](../../lib/control/reset.c#L109) · [重新配置端口](../../lib/runtime/device_recovery.c#L261) · [重建驱动规则](../../lib/control/reset.c#L317) · [恢复 worker 和提交计划](../../lib/runtime/device_recovery.c#L284)
 
 软件规则如果要从进程重启恢复，回看第 3 章的启动重放和匹配表发布。 [启动时重放软件规则](startup/startup-stop.md#从配置文件重放软件规则)
 
@@ -57,4 +57,4 @@ dppctl apply-filter 20 0 0   udp any any any 9000 drop
 
 1. `backend` 来自指定 ID 和版本的实际安装记录，`fallback` 是规则策略。进一步区分原因时，看第一次 `dppd_plan_rule()` 选了什么，以及事务是否进入校验失败后的重新规划分支。 [状态查询](../../lib/control/control.c#L1635) · [第一次规划](../../lib/control/control.c#L892) · [重新规划](../../lib/control/control.c#L916)
 2. `dppd_pipeline_decide_counted()` 设 `DROP` 和 `DPPD_DROP_POLICY`。`process_batch()` 读到决定后释放当前 `rx[i]`。 [策略判定](../../lib/dataplane/pipeline.c#L40) · [释放位置](../../lib/dataplane/worker.c#L481)
-3. 对照 `state`、`phase`、`last-error` 和 `cleanup-error`，再看 `desired-rules`、`actual-rules` 与网口阶段位图。若状态已是 `isolated`，这些字段能缩小范围，进一步对照复位失败记录定位具体调用。 [状态输出](../../app/dppctl/main.c#L1982) · [复位状态采集](../../lib/runtime/device_recovery.c#L310) · [失败场景对照](device-recovery.md#56-设备复位失败后怎样判断能否重试)
+3. 对照 `state`、`phase`、`last-error` 和 `cleanup-error`，再看 `desired-rules`、`actual-rules` 与网口阶段位图。若状态已是 `isolated`，这些字段能缩小范围，进一步对照复位失败记录定位具体调用。 [状态输出](../../app/dppctl/main.c#L1982) · [复位状态采集](../../lib/runtime/device_recovery.c#L307) · [失败场景对照](device-recovery.md#56-设备复位失败后怎样判断能否重试)

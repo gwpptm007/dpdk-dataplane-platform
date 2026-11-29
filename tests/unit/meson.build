@@ -214,6 +214,11 @@ runtime_nd6_test = executable('test_runtime_nd6', 'test_runtime_nd6.c', dependen
               '-Wl,--wrap=rte_eth_allmulticast_disable'])
 test('managed ND multicast preparation and rollback', runtime_nd6_test)
 
+runtime_workers_test = executable('test_runtime_workers', 'test_runtime_workers.c', dependencies: dppd_core_dep,
+  link_args: ['-Wl,--wrap=dppd_monotonic_ms', '-Wl,--wrap=rte_eal_get_lcore_state',
+              '-Wl,--wrap=rte_eal_wait_lcore', '-Wl,--wrap=dppd_devices_stop'])
+test('runtime worker stop, join and resource lifetime', runtime_workers_test)
+
 config_test = executable(
   'test_config',
   'test_config.c',

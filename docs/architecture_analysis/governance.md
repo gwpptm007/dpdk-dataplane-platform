@@ -1,6 +1,6 @@
 # 架构治理进度
 
-起点为 `bc27820`，开发分支为 `refactor/architecture-governance`。模块与调用关系见[依赖图](dependencies.md)，写入者及生命周期见[所有权表](ownership.md)，方案取舍见[决策记录](decisions.md)，独立任务与待确认事项见[任务池](backlog.md)。
+前两轮从 `bc27820` 开始，已合入 `main` 的 `4f2b1ca`。模块与调用关系见[依赖图](dependencies.md)，写入者及生命周期见[所有权表](ownership.md)，方案取舍见[决策记录](decisions.md)，独立任务与待确认事项见[任务池](backlog.md)。
 
 软件转发、控制请求和故障恢复已有可重复执行的行为基线，适合按契约逐项重构。对同一策略改动，最容易出错的三个边界是持久文件与历史版本的互读、管理请求重试后看到的结果，以及 worker 停止前借用的运行对象。前两项已在本轮增加差分与契约验证；后者仍是拆分组件前需要确定的生命周期。
 
@@ -56,3 +56,19 @@ Linux 基线使用 Meson 0.61.2、GCC 11.4 和 DPDK 21.11.9，`bc27820` 的 100 
 测试机的第二轮临时材料包括 `/tmp/dppd-governance.gOCbL7ij/final-m5/report.json`、`/tmp/dppd-final-modern.jyRessKr/summary.json` 和 `/tmp/dppd-round2-asan.bphXrCMl/`。前两份报告的 SHA-256 分别为 `d5b335c294f4a7dd4c250aa72baf95538ab10534af09bd5fcb28e2bba2703096` 和 `e430f339b264742e17790f8b1c2d2f861ddcbf3590ec9289d13cf4b8518892ba`。
 
 三处测试修订合入后，在 `2030d72` 的同一份源码上以 DPDK 21.11.9 优化配置复跑。M5 单配置的五项检查通过，四个 managed TAP 脚本的 35 个场景全部通过。五份报告的源码清单相同，逐项核对的 371 个 SHA-256 均匹配该提交中的 Git 文件。测试机报告目录为 `/tmp/dppd-verified-tree.3vnhLtUZ/`，其中 `m5/report.json` 的 SHA-256 为 `0edd983261a51697695a0530b55148132499ff990f4b70e549721e6bad55d648`。
+
+### 第三轮停止 worker 与归还借用对象（基线 `4f2b1ca`）
+
+同步停机的调用方共用 `dppd_runtime_stop_workers`。managed 正常退出时在清理待处理的管理请求前等待一次，随后归还邻居等待包、解除对 store 容器的引用，最后关闭 store 并清理设备。启动准备阶段的失败直接进入资源清理，此时尚未提交 worker。设备回调、管理命令和进程退出各自的错误策略见[决策 10](decisions.md)。
+
+软件 backend 的绑定接口现在只在全部 worker 停止后接受换绑，符合该接口原有约定。新增的 [worker 生命周期测试](../../tests/unit/test_runtime_workers.c) 以两个 lcore 覆盖部分收回、等待超时、错误返回和重试，核对仍在使用的 backend 和会话表。相同测试在加入新停机入口的基线代码上命中换绑断言，修正后在 DPDK 21.11.9 上连续通过五次。
+
+| 验证环境及范围 | 结果 |
+| --- | --- |
+| DPDK 21.11.9 优化构建基线 | `4f2b1ca` 通过原有 102/102 项。候选与基线的静态库均导出同一组 518 个 `dppd_*` 全局定义。 |
+| DPDK 21.11.9 优化构建候选 | 全量 103/103，定向 35/35。M5 单配置五项通过；正式进程在 worker 卡死和收到 SIGTERM 后等待卡死的两种情况下，分别在 0.469 秒与 1.024 秒后按预期退出。 |
+| 21.11.9，managed 三 TAP | ARP 10/10，41 帧中转发 25 帧、丢弃 16 帧。ND 11/11，注入 47 帧，包括 30 帧转发、16 帧丢弃和 1 帧在 DAD 期间缓存后丢弃。两个脚本的子进程均已退出。 |
+| DPDK 24.11.8，ASan/UBSan | 103/103 项通过。全套使用 `detect_leaks=0`；新增生命周期用例开启泄漏检查后另行通过 3/3 次。测试机日志位于 `/tmp/dppd-worker-sdk24.Jn8wXW6w/asan/meson-logs/`。 |
+| 学习资料与 VS Code 扩展 | 更新 33 处已有源码行引用，核对 43 份源码视图和 160 个摘录。连续两次生成一致，9 条路线的 151 个锚点均通过扩展测试。 |
+
+两套构建使用相同的 372 项源码与测试清单。21.11.9 的报告索引位于测试机 `/tmp/dppd-worker-baseline.ogTsJIBe/candidate-summary.json`，SHA-256 为 `16508b4377731784c73900a6a1b3e1c085150611fa1e06a78afc279fac4dbd01`。本轮验收覆盖 Linux 虚拟机上的软件行为与 TAP 报文。

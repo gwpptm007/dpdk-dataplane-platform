@@ -729,8 +729,7 @@ int main(int argc, char **argv)
         if (control.recovery_state != DPPD_CONTROL_RECOVERY_READY) {
             if (!recovery_isolation) {
                 /** 停止 worker 后，网卡中的残留规则仍需单独清理 */
-                dppd_runtime_request_stop(&runtime);
-                if (dppd_runtime_wait(&runtime) != 0) {
+                if (dppd_runtime_stop_workers(&runtime) != 0) {
                     loop_error = -EIO;
                     break;
                 }
@@ -757,8 +756,7 @@ int main(int argc, char **argv)
      * stop_signal 供主线程检查，stop_requested 供 worker 检查；发出请求时任务可能还未结束
      */
     dppd_management_stop(&management);
-    dppd_runtime_request_stop(&runtime);
-    if (dppd_runtime_wait(&runtime) != 0)
+    if (dppd_runtime_stop_workers(&runtime) != 0)
         loop_error = -EIO;
     dppd_runtime_stats_dump(&runtime);
     /** 隔离期间即使由用户发信号结束，也不能把这次故障退出报告为正常运行成功 */

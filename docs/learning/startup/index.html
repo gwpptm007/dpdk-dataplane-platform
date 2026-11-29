@@ -108,9 +108,9 @@ dppctl ──Unix socket──→ management ──处理请求──→ control
     if (worker == NULL || worker-&gt;runtime == NULL)
         return -1;
     runtime = worker-&gt;runtime;</code></pre></div><div class="code-block"><p class="source"><a href="../sources/lib__dataplane__worker.c.html#L594">lib/dataplane/worker.c:594 · process_ingress</a></p><pre><code>    uint16_t count = rte_eth_rx_burst(ingress-&gt;port_id, worker-&gt;queue_id, packets, worker-&gt;runtime-&gt;config.burst_size);
-    process_batch(worker, ingress, packets, count, false, 0);</code></pre></div></details><a class="back-top" href="#overview">回到全景 ↑</a></article><article class="card step-card" id="stage-5"><div class="stage-label">阶段 5</div><h2>停止收包任务，再释放资源</h2><p class="question">为什么发出停止请求后，不能马上释放内存？</p><p>按 Ctrl+C 后，信号处理函数设置 stop_signal，让主线程结束管理循环。主线程随后调用 request_stop，设置 runtime.stop_requested，worker 才能看到停止请求。worker 退出循环、注销读者并返回后，主线程通过 wait 确认工作函数已经结束，再清理资源。</p><pre>正常退出示例：按 Ctrl+C
+    process_batch(worker, ingress, packets, count, false, 0);</code></pre></div></details><a class="back-top" href="#overview">回到全景 ↑</a></article><article class="card step-card" id="stage-5"><div class="stage-label">阶段 5</div><h2>停止收包任务，再释放资源</h2><p class="question">为什么发出停止请求后，不能马上释放内存？</p><p>按 Ctrl+C 后，信号处理函数设置 stop_signal，让主线程结束管理循环。主线程随后调用 dppd_runtime_stop_workers()。它先设置 runtime.stop_requested，再等待各 lcore 的工作函数返回。worker 退出循环、注销读者并返回后，主线程才开始释放规则和设备。</p><pre>正常退出示例：按 Ctrl+C
   → handle_signal：stop_signal = 1
-  → 主线程结束管理循环，关闭管理 socket
+  → 主线程结束管理循环，关闭管理 socket，调用 dppd_runtime_stop_workers()
   → request_stop：runtime.stop_requested = true
        │
        └─ worker_io_quiesced 读到 true
@@ -119,11 +119,14 @@ dppctl ──Unix socket──→ management ──处理请求──→ control
   → wait：逐个等待已提交的工作函数返回，取得结果
   → 清理 control：规则表、计数器、网卡规则和路由
   → 清理 runtime：等待报文、会话与设备；网口关闭后释放 mbuf 池
-  → 清理 EAL，进程退出</pre><div class="result"><strong>走到这里：</strong>正常路径中，所有工作函数先返回，规则、设备和池再依次清理，最后结束 DPDK 环境</div><div class="boundary">stop_signal、停止请求、STOPPED 标记和工作函数返回是不同步骤；wait 超时仍不能证明任务结束。网口关闭前驱动可能持有 mbuf，池必须后释放。cleanup_* 是跳转标签，执行后会继续向下清理</div><p class="handoff"><strong>怎么接下一步：</strong>接下来用同一个启动例子，串起参数、线程、队列、报文处理和停止顺序，核对各部分的联系</p><details class="source-detail"><summary>源码对照（可选展开）</summary><p class="source-note">这里先关闭入口、通知停止，再等待。失败与恢复隔离有额外约束，本页先掌握正常退出的依赖顺序</p><div class="code-block"><p class="source"><a href="../sources/app__dppd__main.c.html#L759">app/dppd/main.c:759 · main</a></p><pre><code>    dppd_management_stop(&amp;management);
-    dppd_runtime_request_stop(&amp;runtime);
-    if (dppd_runtime_wait(&amp;runtime) != 0)
+  → 清理 EAL，进程退出</pre><div class="result"><strong>走到这里：</strong>正常路径中，所有工作函数先返回，规则、设备和池再依次清理，最后结束 DPDK 环境</div><div class="boundary">普通模式会一直等待已提交的工作函数返回。托管模式启用等待超时后，若任务仍未返回，进程以失败状态直接退出。网口关闭前驱动可能持有 mbuf，池必须后释放。cleanup_* 是跳转标签，执行后会继续向下清理</div><p class="handoff"><strong>怎么接下一步：</strong>接下来用同一个启动例子，串起参数、线程、队列、报文处理和停止顺序，核对各部分的联系</p><details class="source-detail"><summary>源码对照（可选展开）</summary><p class="source-note">这里先关闭入口、通知停止，再等待。失败与恢复隔离有额外约束，本页先掌握正常退出的依赖顺序</p><div class="code-block"><p class="source"><a href="../sources/app__dppd__main.c.html#L758">app/dppd/main.c:758 · main</a></p><pre><code>    dppd_management_stop(&amp;management);
+    if (dppd_runtime_stop_workers(&amp;runtime) != 0)
         loop_error = -EIO;
-    dppd_runtime_stats_dump(&amp;runtime);</code></pre></div><div class="code-block"><p class="source"><a href="../sources/lib__runtime__runtime.c.html#L378">lib/runtime/runtime.c:378 · dppd_runtime_request_stop</a></p><pre><code>void dppd_runtime_request_stop(struct dppd_runtime *runtime)
+    dppd_runtime_stats_dump(&amp;runtime);</code></pre></div><div class="code-block"><p class="source"><a href="../sources/include__dppd__runtime.h.html#L109">include/dppd/runtime.h:109 · dppd_runtime_stop_workers</a></p><pre><code>static inline int dppd_runtime_stop_workers(struct dppd_runtime *runtime)
+{
+    dppd_runtime_request_stop(runtime);
+    return dppd_runtime_wait(runtime);
+}</code></pre></div><div class="code-block"><p class="source"><a href="../sources/lib__runtime__runtime.c.html#L377">lib/runtime/runtime.c:377 · dppd_runtime_request_stop</a></p><pre><code>void dppd_runtime_request_stop(struct dppd_runtime *runtime)
 {
     if (runtime != NULL)
         atomic_store_explicit(&amp;runtime-&gt;stop_requested, true, memory_order_release);
@@ -135,7 +138,7 @@ dppctl ──Unix socket──→ management ──处理请求──→ control
     dppd_software_backend_worker_unregister(runtime-&gt;software_backend, worker-&gt;queue_id);
     /** 注销读者后发布 STOPPED，下面才返回；主线程仍须 wait 确认工作函数已经返回 */
     atomic_store_explicit(&amp;worker-&gt;state, DPPD_WORKER_STOPPED, memory_order_release);
-    return 0;</code></pre></div><div class="code-block"><p class="source"><a href="../sources/lib__runtime__runtime.c.html#L411">lib/runtime/runtime.c:411 · dppd_runtime_wait</a></p><pre><code>        rc = rte_eal_wait_lcore(worker-&gt;lcore_id);
+    return 0;</code></pre></div><div class="code-block"><p class="source"><a href="../sources/lib__runtime__runtime.c.html#L410">lib/runtime/runtime.c:410 · dppd_runtime_wait</a></p><pre><code>        rc = rte_eal_wait_lcore(worker-&gt;lcore_id);
         worker-&gt;launched = false;</code></pre></div></details><a class="back-top" href="#overview">回到全景 ↑</a></article></section>
 <section class="card" id="boundaries"><h2>每走完一段，程序到底变成了什么状态？</h2><div class="table-wrap"><table><thead><tr><th>走到哪里</th><th>已经完成什么</th><th>后面还要做什么</th></tr></thead><tbody>
 <tr><td>EAL 返回</td><td>DPDK 基础环境和设备探测完成</td><td>建立项目的池、队列和业务对象</td></tr>

@@ -237,7 +237,7 @@ dppctl conntrack-list [AFTER_ID [REVISION [EPOCH]]]
 
 首页可以只传命令名。`initialize_request()` 已清零整个请求，所以三个分页字段都是 `0`。续页按 `AFTER_ID`、`REVISION`、`EPOCH` 的顺序放进 `request.payload.conntrack`，主线程再从这些具名字段取出参数。 [命令构造](../../app/dppctl/conntrack_cli.c#L241) · [清零请求](../../app/dppctl/main.c#L459) · [收发请求](../../app/dppctl/main.c#L491)
 
-普通模式由 `server.c` 查询 `control->conntrack`，可只带修订号续查，带 `epoch` 时同时核对实例。统一配置模式通过 `flow_store` 使用带版本校验的查询，续页必须同时带上 `revision` 和 `epoch`。两条路径都把结果写到 `response.payload.connections`。 [接收与分发](../../lib/management/server.c#L908) · [普通入口](../../lib/management/server.c#L727) · [统一配置入口](../../lib/management/flow_management.c#L210) · [flow store 取会话表](../../lib/control/flow_store.c#L1004)
+普通模式由 `server.c` 查询 `control->conntrack`，可只带修订号续查，带 `epoch` 时同时核对实例。统一配置模式通过 `flow_store` 使用带版本校验的查询，续页必须同时带上 `revision` 和 `epoch`。两条路径都把结果写到 `response.payload.connections`。 [接收与分发](../../lib/management/server.c#L908) · [普通入口](../../lib/management/server.c#L727) · [统一配置入口](../../lib/management/flow_management.c#L209) · [flow store 取会话表](../../lib/control/flow_store.c#L1004)
 
 ### 为什么要用上一页的版本续查
 

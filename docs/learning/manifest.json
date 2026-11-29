@@ -1223,18 +1223,26 @@
     {
       "file": "app/dppd/main.c",
       "fn": "main",
-      "line": 759,
-      "endLine": 763,
-      "code": "    dppd_management_stop(&management);\n    dppd_runtime_request_stop(&runtime);\n    if (dppd_runtime_wait(&runtime) != 0)\n        loop_error = -EIO;\n    dppd_runtime_stats_dump(&runtime);",
-      "sourceHref": "sources/app__dppd__main.c.html#L759"
+      "line": 758,
+      "endLine": 761,
+      "code": "    dppd_management_stop(&management);\n    if (dppd_runtime_stop_workers(&runtime) != 0)\n        loop_error = -EIO;\n    dppd_runtime_stats_dump(&runtime);",
+      "sourceHref": "sources/app__dppd__main.c.html#L758"
+    },
+    {
+      "file": "include/dppd/runtime.h",
+      "fn": "dppd_runtime_stop_workers",
+      "line": 109,
+      "endLine": 113,
+      "code": "static inline int dppd_runtime_stop_workers(struct dppd_runtime *runtime)\n{\n    dppd_runtime_request_stop(runtime);\n    return dppd_runtime_wait(runtime);\n}",
+      "sourceHref": "sources/include__dppd__runtime.h.html#L109"
     },
     {
       "file": "lib/runtime/runtime.c",
       "fn": "dppd_runtime_request_stop",
-      "line": 378,
-      "endLine": 382,
+      "line": 377,
+      "endLine": 381,
       "code": "void dppd_runtime_request_stop(struct dppd_runtime *runtime)\n{\n    if (runtime != NULL)\n        atomic_store_explicit(&runtime->stop_requested, true, memory_order_release);\n}",
-      "sourceHref": "sources/lib__runtime__runtime.c.html#L378"
+      "sourceHref": "sources/lib__runtime__runtime.c.html#L377"
     },
     {
       "file": "lib/dataplane/worker.c",
@@ -1255,10 +1263,10 @@
     {
       "file": "lib/runtime/runtime.c",
       "fn": "dppd_runtime_wait",
-      "line": 411,
-      "endLine": 412,
+      "line": 410,
+      "endLine": 411,
       "code": "        rc = rte_eal_wait_lcore(worker->lcore_id);\n        worker->launched = false;",
-      "sourceHref": "sources/lib__runtime__runtime.c.html#L411"
+      "sourceHref": "sources/lib__runtime__runtime.c.html#L410"
     },
     {
       "file": "lib/dataplane/arp.c",
@@ -1290,6 +1298,7 @@
     "app/dppctl/main.c",
     "app/dppd/main.c",
     "include/dppd/capability.h",
+    "include/dppd/runtime.h",
     "include/dppd/shared_count.h",
     "lib/control/async_flow.c",
     "lib/control/control.c",

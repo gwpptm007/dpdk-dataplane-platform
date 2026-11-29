@@ -157,7 +157,7 @@ int dppd_runtime_init(struct dppd_runtime *runtime, const struct dppd_config *cf
  */
 void dppd_runtime_set_software_backend(struct dppd_runtime *runtime, struct dppd_software_backend *software_backend)
 {
-    if (runtime != NULL)
+    if (runtime != NULL && !runtime->workers_started)
         runtime->software_backend = software_backend;
 }
 
@@ -316,8 +316,7 @@ int dppd_runtime_start(struct dppd_runtime *runtime)
         if (rc != 0) {
             atomic_store_explicit(&worker->state, DPPD_WORKER_FAILED, memory_order_release);
             fprintf(stderr, "[dppd] cannot launch queue %u on lcore %u: %d\n", worker->queue_id, worker->lcore_id, rc);
-            dppd_runtime_request_stop(runtime);
-            int waited = dppd_runtime_wait(runtime);
+            int waited = dppd_runtime_stop_workers(runtime);
             return waited == -ETIMEDOUT ? waited : rc;
         }
         worker->launched = true;
@@ -489,8 +488,7 @@ int dppd_runtime_destroy(struct dppd_runtime *runtime)
         return -EINVAL;
     /** 尚有 worker 任务时先通知并等待，确认全部返回后才允许继续释放资源 */
     if (runtime->workers_started) {
-        dppd_runtime_request_stop(runtime);
-        int waited = dppd_runtime_wait(runtime);
+        int waited = dppd_runtime_stop_workers(runtime);
         /** 还有任务未返回时，保留它可能使用的 runtime 资源 */
         if (runtime->workers_started)
             return waited != 0 ? waited : -EBUSY;

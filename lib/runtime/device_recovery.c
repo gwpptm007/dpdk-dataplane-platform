@@ -98,8 +98,7 @@ int dppd_runtime_device_poll(struct dppd_runtime *runtime)
         ? -ENODEV
         : -EUCLEAN;
     dppd_control_device_isolate(recovery->control, error);
-    dppd_runtime_request_stop(runtime);
-    int rc = dppd_runtime_wait(runtime);
+    int rc = dppd_runtime_stop_workers(runtime);
     recovery->status.state = DPPD_DEVICE_RECOVERY_ISOLATED;
     recovery->status.workers_stopped = !runtime->workers_started;
     if (!recovery->status.planned || recovery->status.last_error == 0)
@@ -115,8 +114,7 @@ int dppd_runtime_device_poll(struct dppd_runtime *runtime)
 static int failed(struct dppd_runtime *runtime, int error)
 {
     struct dppd_device_recovery *recovery = &runtime->device_recovery;
-    dppd_runtime_request_stop(runtime);
-    int stopped = dppd_runtime_wait(runtime);
+    int stopped = dppd_runtime_stop_workers(runtime);
     struct dppd_device_event_snapshot event;
     observe(runtime, &event);
     /**
@@ -244,8 +242,7 @@ int dppd_runtime_device_reset(struct dppd_runtime *runtime, uint64_t expected_se
     rc = dppd_devices_pause_io(&runtime->devices, expected_sequence);
     if (rc != 0)
         return failed(runtime, rc);
-    dppd_runtime_request_stop(runtime);
-    rc = dppd_runtime_wait(runtime);
+    rc = dppd_runtime_stop_workers(runtime);
     recovery->status.workers_stopped = !runtime->workers_started;
     if (rc != 0)
         return failed(runtime, rc);

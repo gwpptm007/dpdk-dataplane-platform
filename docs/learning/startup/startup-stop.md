@@ -1746,7 +1746,7 @@ now=6000 → 输出统计，再安排下一次期限
 
 ### 主线程怎样知道 worker 还在运行
 
-本轮先检查设备事件、管理作用域、外部恢复监控，再判断运行时长和链路，随后调用 [dppd_runtime_check_workers](../../../lib/runtime/runtime.c#L335)。任一必须通过的检查失败，main 就跳出管理循环，走停止与清理流程
+本轮先检查设备事件、管理作用域、外部恢复监控，再判断运行时长和链路，随后调用 [dppd_runtime_check_workers](../../../lib/runtime/runtime.c#L334)。任一必须通过的检查失败，main 就跳出管理循环，走停止与清理流程
 
 为什么 runtime_start 已返回成功，还要再检查？提交成功后，worker 仍可能在读者注册阶段失败，或运行中停止前进
 
@@ -1868,7 +1868,7 @@ poll 返回非 0 → main 跳出循环 → 停止并清理
 
 ### 为什么请求停止之后还要 wait
 
-[main 的恢复判断](../../../app/dppd/main.c#L729) 先检查是否已经隔离。尚未隔离时依次调用：
+[main 的恢复判断](../../../app/dppd/main.c#L729) 先检查是否已经隔离。尚未隔离时，main 调用 `dppd_runtime_stop_workers()`，由这个函数依次发出停止请求并等待返回。 [停止与等待的实现](../../../include/dppd/runtime.h#L109)
 
 ```text
 runtime_request_stop
@@ -1880,7 +1880,7 @@ runtime_wait
   → 返回 0 后，main 才设置 recovery_isolation=true
 ```
 
-[request_stop](../../../lib/runtime/runtime.c#L378) 只设置原子标记，不强行终止线程。[wait](../../../lib/runtime/runtime.c#L389) 返回错误时，此分支记录 -EIO 并跳出管理循环，不能当作已经完成隔离。停止 worker 也不会自动删除网卡中已经安装的规则，残留对象仍要单独清理
+[request_stop](../../../lib/runtime/runtime.c#L377) 只设置原子标记，不强行终止线程。[wait](../../../lib/runtime/runtime.c#L388) 返回错误时，此分支记录 -EIO 并跳出管理循环，不能当作已经完成隔离。停止 worker 也不会自动删除网卡中已经安装的规则，残留对象仍要单独清理
 
 ### 不 break，管理入口才继续存在
 
@@ -1892,7 +1892,7 @@ runtime_wait
 
 从管理请求进入 [control_reconcile_impl](../../../lib/control/control.c#L757)，这里只重试删除残留网卡规则及共享对象。没有重新安装完整配置，因此成功时设置的是 RESTART_REQUIRED，而不是 READY
 
-回到 [main 的 RESTART_REQUIRED 判断](../../../app/dppd/main.c#L740)：
+回到 [main 的 RESTART_REQUIRED 判断](../../../app/dppd/main.c#L739)：
 
 ```c
 loop_error = -EUCLEAN;
@@ -1914,7 +1914,7 @@ break;
 
 ## 退出时按资源依赖清理
 
-上一段走到 main 跳出管理循环。本段沿普通启动路径往下读，从 [main 的退出段](../../../app/dppd/main.c#L759) 接到资源清理。对应三个子系统，管理面先收回入口，数据面的 worker 结束后，控制面清理规则，最后由 runtime 清理协议资源和网口
+上一段走到 main 跳出管理循环。本段沿普通启动路径往下读，从 [main 的退出段](../../../app/dppd/main.c#L758) 接到资源清理。对应三个子系统，管理面先收回入口，数据面的 worker 结束后，控制面清理规则，最后由 runtime 清理协议资源和网口
 
 ```text
 关闭管理 socket → 请求并等待 worker 停止 → 输出最后一次统计
@@ -1927,7 +1927,7 @@ break;
 
 ### 启动失败也能使用同一组标签
 
-[cleanup_telemetry 到 cleanup_eal](../../../app/dppd/main.c#L773) 是顺排的 C 标签。跳到其中一个之后，代码继续向下执行。例如 runtime 已初始化成功、但 control 初始化失败时，main 跳到 cleanup_runtime，随后清理 EAL。这一跳跨过了尚未建立的 control、管理 socket 和 telemetry
+[cleanup_telemetry 到 cleanup_eal](../../../app/dppd/main.c#L771) 是顺排的 C 标签。跳到其中一个之后，代码继续向下执行。例如 runtime 已初始化成功、但 control 初始化失败时，main 跳到 cleanup_runtime，随后清理 EAL。这一跳跨过了尚未建立的 control、管理 socket 和 telemetry
 
 正常退出时管理 socket 已经关闭，往下走到 cleanup_management 会再次调用 stop。函数看到 `server->started` 已清除就返回，所以两条路径能共用这段代码
 
@@ -1935,11 +1935,11 @@ break;
 
 [dppd_control_fini](../../../lib/control/control.c#L451) 关闭路由服务，在恢复状态允许且配置待保存时尝试补存，再清理已安装的网卡规则和共享对象。网卡规则的销毁仍需访问驱动，所以安排在网口关闭之前。完成后释放软件匹配表和规则记录。路由或网卡规则清理失败会提前返回，main 会把退出结果记为失败
 
-软件匹配表的最终销毁要求 worker 已停止。读正常路径时，先找到前面的 wait，再读 fini。若 wait 返回错误，当前 main 记录失败后仍向下进入清理标签。runtime 自己有额外检查，如果仍有任务未返回，它会保留自己管理的资源
+软件匹配表的最终销毁要求 worker 已停止。普通模式关闭了 worker 等待超时，因此即使某个工作函数返回错误，主线程也会等其余已提交任务全部返回，再记录失败并进入清理。托管模式若等到配置的期限仍有任务在运行，就以失败状态直接退出。 [普通模式的超时设置](../../../lib/runtime/runtime.c#L46) · [托管模式的超时退出](../../../lib/runtime/managed.c#L25)
 
 ### 为什么关闭一个网口后，池还要等
 
-[dppd_runtime_destroy](../../../lib/runtime/runtime.c#L486) 先销毁自己持有的邻居表和会话表。以 ND 为例，等待下一跳 MAC 的报文仍由 ND 表持有，销毁表时会把这些 mbuf 归还。随后 runtime 调用 [dppd_devices_stop](../../../lib/device/device.c#L1026)
+[dppd_runtime_destroy](../../../lib/runtime/runtime.c#L485) 先销毁自己持有的邻居表和会话表。以 ND 为例，等待下一跳 MAC 的报文仍由 ND 表持有，销毁表时会把这些 mbuf 归还。随后 runtime 调用 [dppd_devices_stop](../../../lib/device/device.c#L1026)
 
 ```text
 例：port 0 和 port 1 共用一个 NUMA 节点的 mbuf 池
@@ -2010,10 +2010,10 @@ wait_internal → 按任务编号取结果；任务未完成时推进服务后�
 ```text
 启动时   &store->software → runtime.software_backend
 收包时   worker->runtime → runtime.software_backend → software.active → 当前规则快照
-退出时   请求 worker 停止 → 等待 worker 退出 → 关闭 store
+退出时   请求并等待 worker 停止 → 清除 runtime 借用的匹配表地址 → 关闭 store
 ```
 
-`software` 和 `active` 是两层。`software` 对象由 `store` 持有，里面的 `active` 指向当前规则快照。之后发布新规则时，可以更新 `active`，worker 仍通过原来的 `software` 地址读当前快照。正常退出时主线程先等 worker 退出，再关闭 `store`，让 worker 使用期间的对象保持有效。 [发布后的快照读取](../../../lib/dataplane/software_backend.c#L1303) · [退出顺序](../../../lib/runtime/managed.c#L253)
+`software` 和 `active` 是两层。`software` 对象由 `store` 持有，里面的 `active` 指向当前规则快照。之后发布新规则时，可以更新 `active`，worker 仍通过原来的 `software` 地址读当前快照。正常退出时主线程先等 worker 退出，清除 `runtime` 对匹配表和路由器的引用，再关闭 `store`。 [发布后的快照读取](../../../lib/dataplane/software_backend.c#L1303) · [等待 worker](../../../lib/runtime/managed.c#L242) · [清除借用的引用](../../../lib/runtime/managed.c#L257)
 
 用同一条 UDP 9000 规则对照。假设一个正常 IPv4/UDP 包从该规则适用的入口收到，未启用连接跟踪。`process_batch()` 解析后，把当前包的 `packet` 交给 `routed_decide()`。它再把 `runtime->software_backend`、入口号和 `packet` 传给 `dppd_pipeline_decide_counted()`。进入软件规则分支后，分类函数读取 `active`，开始用这次启动恢复的快照匹配当前包。 [进入决策](../../../lib/dataplane/worker.c#L401) · [传入同一个地址](../../../lib/dataplane/worker.c#L126) · [开始查规则](../../../lib/dataplane/pipeline.c#L40)
 
@@ -2032,9 +2032,9 @@ wait_internal → 按任务编号取结果；任务未完成时推进服务后�
 | 主线程的循环 | [app/dppd/main.c:655](../../../app/dppd/main.c#L655) · `main` | 周期检查运行状态，处理管理请求、统计和维护工作 |
 | worker 的循环 | [lib/dataplane/worker.c:651](../../../lib/dataplane/worker.c#L651) · `dppd_worker_main` | 按自己的队列编号扫描各网口，处理包后报告安全点与心跳 |
 | 逐包处理入口 | [lib/dataplane/worker.c:584](../../../lib/dataplane/worker.c#L584) · `process_ingress` | `rte_eth_rx_burst` 取得 mbuf 指针，再进入 `process_batch` |
-| 通知停止 | [app/dppd/main.c:759](../../../app/dppd/main.c#L759) · `main` | 关闭管理入口，调用 `dppd_runtime_request_stop`，再调用 wait |
-| 等待 worker 返回 | [lib/runtime/runtime.c:389](../../../lib/runtime/runtime.c#L389) · `dppd_runtime_wait` | 使用 `rte_eal_wait_lcore` 确认工作函数返回并取得结果 |
-| 清理资源 | [app/dppd/main.c:781](../../../app/dppd/main.c#L781) · `main` | `control_fini` → `runtime_destroy` → `rte_eal_cleanup`；设备清理先关闭网口，再释放池 |
+| 通知停止 | [app/dppd/main.c:758](../../../app/dppd/main.c#L758) · `main` | 关闭管理入口，再由 `dppd_runtime_stop_workers` 通知并等待 worker 结束 |
+| 等待 worker 返回 | [lib/runtime/runtime.c:388](../../../lib/runtime/runtime.c#L388) · `dppd_runtime_wait` | 使用 `rte_eal_wait_lcore` 确认工作函数返回并取得结果 |
+| 清理资源 | [app/dppd/main.c:779](../../../app/dppd/main.c#L779) · `main` | `control_fini` → `runtime_destroy` → `rte_eal_cleanup`；设备清理先关闭网口，再释放池 |
 
 ## 读图时抓住三个联系
 

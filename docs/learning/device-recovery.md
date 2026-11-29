@@ -20,7 +20,7 @@ dppctl device-reset 7
 
 ### 复位前要做哪些检查
 
-`stable_event()` 先读取快照。如果参数是 `7`，快照已经变成 `8`，而设备仍存在且回调已结束，就返回 `-ESTALE`。设备被移除或销毁返回 `-ENODEV`，回调还在执行或事件跟踪未启用返回 `-EBUSY`，事件编号溢出返回 `-EOVERFLOW`。 [核对事件快照](../../lib/runtime/device_recovery.c#L142)
+`stable_event()` 先读取快照。如果参数是 `7`，快照已经变成 `8`，而设备仍存在且回调已结束，就返回 `-ESTALE`。设备被移除或销毁返回 `-ENODEV`，回调还在执行或事件跟踪未启用返回 `-EBUSY`，事件编号溢出返回 `-EOVERFLOW`。 [核对事件快照](../../lib/runtime/device_recovery.c#L140)
 
 | 顺序 | 检查内容 |
 | --- | --- |
@@ -29,7 +29,7 @@ dppctl device-reset 7
 | 网口身份与拓扑 | 核对保存的网口状态、描述符和 mbuf 池，再重新发现拓扑，与启动时的身份比对 |
 | 恢复计划 | 首次准备时保存待恢复的硬件规则和共享计数对象，阻止普通规则操作。已有计划时核对它确实用于设备复位 |
 
-本节例子采用只使用硬件规则的运行实例。若运行实例带有路由、连接跟踪、ND 对象或有软件规则，`dppd_control_device_reset_prepare()` 返回 `-ENOTSUP`。 [复位预检顺序](../../lib/runtime/device_recovery.c#L213) · [管理网卡比对](../../lib/device/safety.c#L545) · [网口身份](../../lib/device/device.c#L355) · [拓扑重新发现](../../lib/device/topology.c#L665) · [保存恢复计划](../../lib/control/reset.c#L223)
+本节例子采用只使用硬件规则的运行实例。若运行实例带有路由、连接跟踪、ND 对象或有软件规则，`dppd_control_device_reset_prepare()` 返回 `-ENOTSUP`。 [复位预检顺序](../../lib/runtime/device_recovery.c#L211) · [管理网卡比对](../../lib/device/safety.c#L545) · [网口身份](../../lib/device/device.c#L355) · [拓扑重新发现](../../lib/device/topology.c#L665) · [保存恢复计划](../../lib/control/reset.c#L223)
 
 ### 什么时候可以清理网卡对象
 
@@ -38,18 +38,17 @@ dppctl device-reset 7
 ```text
 QUIESCING
   → pause_io 发布暂停标记
-  → request_stop 设置 stop_requested
-  → runtime_wait 等待各 lcore 的工作函数返回
+  → dppd_runtime_stop_workers() 设置 stop_requested，等待各 lcore 的工作函数返回
   → stable_event 再次核对 expected_sequence
   → CLEANING 清理旧网卡对象
   → RESETTING 才进入网口停止、复位和重新配置
 ```
 
-`dppd_runtime_wait()` 调用 `rte_eal_wait_lcore()` 收集工作函数的返回值。至此才知道代码已经离开收发循环。若暂停、等待或第二次事件检查失败，复位进入 `failed()`，保留计划并停在隔离状态。仓库中的预检用例也验证了序号过期、管理链路冲突和身份不符会在复位函数内提前返回。 [停 worker 与二次检查](../../lib/runtime/device_recovery.c#L244) · [等待 lcore 返回](../../lib/runtime/runtime.c#L389) · [失败处理](../../lib/runtime/device_recovery.c#L115) · [预检用例](../../tests/unit/test_device_recovery.c#L556)
+`dppd_runtime_stop_workers()` 先请求停止，再由 `dppd_runtime_wait()` 调用 `rte_eal_wait_lcore()` 收集各工作函数的返回值。至此才知道代码已经离开收发循环。若暂停、等待或第二次事件检查失败，复位进入 `failed()`，保留计划并停在隔离状态。仓库中的预检用例也验证了序号过期、管理链路冲突和身份不符会在复位函数内提前返回。 [停 worker 与二次检查](../../lib/runtime/device_recovery.c#L242) · [等待 lcore 返回](../../lib/runtime/runtime.c#L388) · [失败处理](../../lib/runtime/device_recovery.c#L114) · [预检用例](../../tests/unit/test_device_recovery.c#L556)
 
 ## 5.2 为什么要在网口复位前清理旧对象
 
-上一节读到 worker 已返回，主线程再次核对事件编号后进入 `CLEANING`。这时网口还没调用 `rte_eth_dev_reset()`。清理需要把旧句柄交回驱动，所以要趁设备和句柄仍可确认时完成。旧对象清空后，代码会隔离网卡规则操作，再进入 `RESETTING`。 [进入清理阶段](../../lib/runtime/device_recovery.c#L255) · [驱动删除规则](../../lib/offload/rte_flow.c#L377)
+上一节读到 worker 已返回，主线程再次核对事件编号后进入 `CLEANING`。这时网口还没调用 `rte_eth_dev_reset()`。清理需要把旧句柄交回驱动，所以要趁设备和句柄仍可确认时完成。旧对象清空后，代码会隔离网卡规则操作，再进入 `RESETTING`。 [进入清理阶段](../../lib/runtime/device_recovery.c#L252) · [驱动删除规则](../../lib/offload/rte_flow.c#L377)
 
 ### 恢复计划和旧对象分别保存什么
 
@@ -77,11 +76,11 @@ QUIESCING
 
 仓库的 `cleanup_retry()` 用例就有一次规则删除失败。第一次复位请求返回 `-EUCLEAN`，设备复位次数仍为 0。计划里保持三条规则和一个计数定义，实际登记的对象剩一条规则和一个计数器。`device-status` 的 `desired-*` 和 `actual-*` 对应这两组数量。 [清理重试用例](../../tests/unit/test_device_recovery.c#L586) · [状态计数来源](../../lib/control/reset.c#L407)
 
-设备事件仍稳定、剩余旧句柄仍可确认时，下一次 `device-reset` 继续用原计划，清理仍登记的对象。若新事件让句柄状态无法确认，程序会隔离网卡规则操作。只有清理返回 `0` 且剩余对象数为 `0`，runtime 才会把 `cleanup_complete` 设为真，进入 `RESETTING`。 [失败分支](../../lib/runtime/device_recovery.c#L115) · [清理结果](../../lib/control/reset.c#L275) · [进 RESETTING 的条件](../../lib/runtime/device_recovery.c#L255)
+设备事件仍稳定、剩余旧句柄仍可确认时，下一次 `device-reset` 继续用原计划，清理仍登记的对象。若新事件让句柄状态无法确认，程序会隔离网卡规则操作。只有清理返回 `0` 且剩余对象数为 `0`，runtime 才会把 `cleanup_complete` 设为真，进入 `RESETTING`。 [失败分支](../../lib/runtime/device_recovery.c#L114) · [清理结果](../../lib/control/reset.c#L275) · [进 RESETTING 的条件](../../lib/runtime/device_recovery.c#L252)
 
 ## 5.3 网口怎样停止、复位和重新配置
 
-上一节已清空旧网卡对象，runtime 进入 `RESETTING`，把设备集合、启动配置和当前事件编号传给 `dppd_devices_reset_reconfigure()`。本节用仓库里的两个网口 `5` 和 `11` 对照。 [runtime 调用](../../lib/runtime/device_recovery.c#L266) · [两个网口的测试配置](../../tests/unit/test_device_reset.c#L426)
+上一节已清空旧网卡对象，runtime 进入 `RESETTING`，把设备集合、启动配置和当前事件编号传给 `dppd_devices_reset_reconfigure()`。本节用仓库里的两个网口 `5` 和 `11` 对照。 [runtime 调用](../../lib/runtime/device_recovery.c#L263) · [两个网口的测试配置](../../tests/unit/test_device_reset.c#L426)
 
 ### 整组先做一阶段，再进入下一阶段
 
@@ -111,15 +110,15 @@ devices->ports[1] = 网口 11  → bit 1 → 0x2
 
 测试中网口 5 停止失败、网口 11 停止成功，返回 `-EIO`，结果里是 `phase=STOP`、`port_id=5`、`stopped_ports=0x2`。位图按数组下标编码。`configured_ports` 反映基础端口配置已经提交，后续建队列失败时也会留下该位。`started_ports` 记录驱动已启动该端口，随后核对 MAC 失败也会保留。这些位帮助定位部分完成的操作。 [失败用例](../../tests/unit/test_device_reset.c#L591) · [配置与启动位图](../../lib/device/device.c#L768) · [结果结构体](../../include/dppd/device.h#L89)
 
-失败时 `reset_failure()` 保持 I/O 暂停，记录错误和当前观测到的事件编号，已有位图原样交回。runtime 记录阶段和位图后进入失败处理，`device-status` 可以看到 `device-stages`。 [失败结果](../../lib/device/device.c#L655) · [runtime 记录结果](../../lib/runtime/device_recovery.c#L267) · [CLI 阶段输出](../../app/dppctl/main.c#L1998)
+失败时 `reset_failure()` 保持 I/O 暂停，记录错误和当前观测到的事件编号，已有位图原样交回。runtime 记录阶段和位图后进入失败处理，`device-status` 可以看到 `device-stages`。 [失败结果](../../lib/device/device.c#L655) · [runtime 记录结果](../../lib/runtime/device_recovery.c#L264) · [CLI 阶段输出](../../app/dppctl/main.c#L1998)
 
 ### 网口启动后还要等什么
 
-`DPPD_DEVICE_RESET_READY` 表示设备函数已完成网口操作。runtime 仍保持业务 I/O 暂停，`wait_links_ready()` 按 2 秒预算轮询，要求所有网口可以发送，并持续核对事件编号。链路、拓扑和序号都通过后，runtime 才写入 `approved_sequence`，恢复网卡规则操作并进入 `REBUILDING`。 [等待链路](../../lib/runtime/device_recovery.c#L178) · [写入确认编号并进入重建](../../lib/runtime/device_recovery.c#L275)
+`DPPD_DEVICE_RESET_READY` 表示设备函数已完成网口操作。runtime 仍保持业务 I/O 暂停，`wait_links_ready()` 按 2 秒预算轮询，要求所有网口可以发送，并持续核对事件编号。链路、拓扑和序号都通过后，runtime 才写入 `approved_sequence`，恢复网卡规则操作并进入 `REBUILDING`。 [等待链路](../../lib/runtime/device_recovery.c#L176) · [写入确认编号并进入重建](../../lib/runtime/device_recovery.c#L272)
 
 ## 5.4 网口恢复后怎样重建硬件规则
 
-两口链路、拓扑和复位后的事件编号均已核对。runtime 写入 `approved_sequence`，调用 `dppd_rte_flow_backend_resume_empty()` 检查旧规则对象、共享计数对象和索引都已清空，再允许操作网卡规则。状态进入 `REBUILDING` 时，业务收发仍暂停。 [允许操作空的网卡规则表](../../lib/offload/rte_flow_backend.c#L107) · [进入重建](../../lib/runtime/device_recovery.c#L287)
+两口链路、拓扑和复位后的事件编号均已核对。runtime 写入 `approved_sequence`，调用 `dppd_rte_flow_backend_resume_empty()` 检查旧规则对象、共享计数对象和索引都已清空，再允许操作网卡规则。状态进入 `REBUILDING` 时，业务收发仍暂停。 [允许操作空的网卡规则表](../../lib/offload/rte_flow_backend.c#L107) · [进入重建](../../lib/runtime/device_recovery.c#L284)
 
 `dppd_control_device_reset_rebuild()` 进入 `recover_plan()`。它核对保存的版本、规则数、拓扑和重建能力，再把计划中的所有规则重新规划为 `RTE_FLOW`。全部规划通过后才创建硬件对象。如果仍有已知的残留对象，先清理再重建。 [计划与拓扑核对](../../lib/control/reset.c#L293) · [逐条重新规划](../../lib/control/reset.c#L317)
 
@@ -147,13 +146,13 @@ devices->ports[1] = 网口 11  → bit 1 → 0x2
   → 释放恢复计划，控制面 READY，设备恢复状态 RUNNING
 ```
 
-以两个 worker 为例，`runtime_start()` 把任务交给各自的 lcore，并先发布 `STARTING`。如果 worker 0 已经 `RUNNING`，worker 1 仍是 `STARTING`，`wait_workers_ready()` 就继续等。任务报告 `FAILED` 或 `STOPPED` 返回 `-EIO`，等待超时返回 `-ETIMEDOUT`，期间收发再次暂停返回 `-EUCLEAN`。 [提交 worker](../../lib/runtime/runtime.c#L286) · [worker 发布 RUNNING](../../lib/dataplane/worker.c#L684) · [主线程等待](../../lib/runtime/device_recovery.c#L156)
+以两个 worker 为例，`runtime_start()` 把任务交给各自的 lcore，并先发布 `STARTING`。如果 worker 0 已经 `RUNNING`，worker 1 仍是 `STARTING`，`wait_workers_ready()` 就继续等。任务报告 `FAILED` 或 `STOPPED` 返回 `-EIO`，等待超时返回 `-ETIMEDOUT`，期间收发再次暂停返回 `-EUCLEAN`。 [提交 worker](../../lib/runtime/runtime.c#L286) · [worker 发布 RUNNING](../../lib/dataplane/worker.c#L684) · [主线程等待](../../lib/runtime/device_recovery.c#L154)
 
-全部 worker 就绪后，`dppd_control_device_reset_commit()` 还要核对规则表与计划版本、网卡规则数与共享计数对象数，并确认驱动仍可操作。通过后才释放计划、恢复普通规则处理，并由 runtime 记录本次 `recoveries`。 [最终核对与发布 READY](../../lib/control/reset.c#L385) · [runtime 的完成顺序](../../lib/runtime/device_recovery.c#L293)
+全部 worker 就绪后，`dppd_control_device_reset_commit()` 还要核对规则表与计划版本、网卡规则数与共享计数对象数，并确认驱动仍可操作。通过后才释放计划、恢复普通规则处理，并由 runtime 记录本次 `recoveries`。 [最终核对与发布 READY](../../lib/control/reset.c#L385) · [runtime 的完成顺序](../../lib/runtime/device_recovery.c#L290)
 
 ## 5.6 设备复位失败后怎样判断能否重试
 
-`dppd_runtime_device_reset()` 进入失败处理后，会再次请求并等待 worker 停止，记录错误并保持 I/O 暂停。它用当前设备事件与 `approved_sequence` 对照，判断已登记的网卡句柄能否继续使用。 [失败处理](../../lib/runtime/device_recovery.c#L115)
+`dppd_runtime_device_reset()` 进入失败处理后，会再次请求并等待 worker 停止，记录错误并保持 I/O 暂停。它用当前设备事件与 `approved_sequence` 对照，判断已登记的网卡句柄能否继续使用。 [失败处理](../../lib/runtime/device_recovery.c#L114)
 
 | 失败发生在哪里 | 状态怎样留下 | 后续怎样接续 |
 | --- | --- | --- |
@@ -162,8 +161,8 @@ devices->ports[1] = 网口 11  → bit 1 → 0x2
 | worker 启动失败或报告 `FAILED` | 硬件规则已装好，计划保留，控制面仍处于恢复状态 | 已装好的对象会在下一轮按计划清理，之后再次完整复位和重建 |
 | 重建或启动窗口又收到设备事件，现有句柄状态无法确认 | 网卡规则操作被隔离，计划和现有登记保留 | 隔离时只允许已有计划、清理已完成且实际对象为空的路径继续。有残留则返回 `-EUCLEAN` |
 
-前三种用例分别断言了原错误、回滚残留和 worker 就绪失败。第四种用例还断言，发生新事件且有残留后，用新编号再次发起请求也不会增加删除次数或复位次数。若设备已移除，入口的 `stable_event()` 会返回 `-ENODEV`。 [清理成功后重试](../../tests/unit/test_device_recovery.c#L602) · [回滚残留](../../tests/unit/test_device_recovery.c#L618) · [worker 未就绪](../../tests/unit/test_device_recovery.c#L699) · [新事件时隔离](../../tests/unit/test_device_recovery.c#L675) · [隔离入口约束](../../lib/runtime/device_recovery.c#L213)
+前三种用例分别断言了原错误、回滚残留和 worker 就绪失败。第四种用例还断言，发生新事件且有残留后，用新编号再次发起请求也不会增加删除次数或复位次数。若设备已移除，入口的 `stable_event()` 会返回 `-ENODEV`。 [清理成功后重试](../../tests/unit/test_device_recovery.c#L602) · [回滚残留](../../tests/unit/test_device_recovery.c#L618) · [worker 未就绪](../../tests/unit/test_device_recovery.c#L699) · [新事件时隔离](../../tests/unit/test_device_recovery.c#L675) · [隔离入口约束](../../lib/runtime/device_recovery.c#L211)
 
-`device-status` 里的 `planned` 表示恢复计划仍在，`actual-rules` 与 `actual-shared` 是登记的硬件对象数，`quarantined` 表示驱动对象操作是否已被隔离。`sequence` 和 `approved-sequence` 的差异可以帮助定位新出现的设备事件。 [状态输出](../../app/dppctl/main.c#L1983) · [状态采集](../../lib/runtime/device_recovery.c#L310)
+`device-status` 里的 `planned` 表示恢复计划仍在，`actual-rules` 与 `actual-shared` 是登记的硬件对象数，`quarantined` 表示驱动对象操作是否已被隔离。`sequence` 和 `approved-sequence` 的差异可以帮助定位新出现的设备事件。 [状态输出](../../app/dppctl/main.c#L1983) · [状态采集](../../lib/runtime/device_recovery.c#L307)
 
 设备复位主线走完后，从 5.4 的重建流程接到 [6.1 项目规则怎样转成 DPDK 硬件规则](hardware-rules.md#61-项目规则怎样转成-dpdk-硬件规则)，看项目里的 `dppd_rule` 怎样转成传给 DPDK 的 `attr`、`pattern` 和 `actions`

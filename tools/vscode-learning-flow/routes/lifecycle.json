@@ -83,10 +83,10 @@
     "id": "stop",
     "title": "等待 worker 返回",
     "summary": "发停止请求后必须等待线程结束",
-    "symbol": "dppd_runtime_wait()",
+    "symbol": "dppd_runtime_stop_workers()",
     "detail": "退出信号先让主线程离开循环。主线程设置 worker 停止标记，再等待工作函数返回。",
     "file": "app/dppd/main.c",
-    "start": "if (dppd_runtime_wait(&runtime) != 0)",
+    "start": "if (dppd_runtime_stop_workers(&runtime) != 0)",
     "end": "dppd_runtime_stats_dump(&runtime);"
   },
   {

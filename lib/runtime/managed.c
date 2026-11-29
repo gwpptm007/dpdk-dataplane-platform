@@ -32,9 +32,9 @@ static void timeout_exit(int rc, struct dppd_flow_store *store)
     _Exit(EXIT_FAILURE);
 }
 
-static int wait_workers(struct dppd_runtime *runtime, struct dppd_flow_store *store)
+static int stop_managed_workers(struct dppd_runtime *runtime, struct dppd_flow_store *store)
 {
-    int rc = dppd_runtime_wait(runtime);
+    int rc = dppd_runtime_stop_workers(runtime);
     timeout_exit(rc, store);
     return rc;
 }
@@ -215,8 +215,7 @@ int dppd_managed_run(const struct dppd_config *config, struct dppd_recovery_scop
         struct dppd_flow_store_status status;
         dppd_flow_store_status(store, &status);
         if (!status.ready && runtime.workers_started) {
-            dppd_runtime_request_stop(&runtime);
-            rc = wait_workers(&runtime, store);
+            rc = stop_managed_workers(&runtime, store);
         } else if (status.ready && !runtime.workers_started) {
             /** runtime 查软件规则表所用的指针不变，旧读者已全部注销，显式修复成功后允许重新启动软件转发 */
             rc = dppd_runtime_start(&runtime);
@@ -240,8 +239,7 @@ int dppd_managed_run(const struct dppd_config *config, struct dppd_recovery_scop
             ;
     }
     dppd_management_stop(&server);
-    dppd_runtime_request_stop(&runtime);
-    if (wait_workers(&runtime, store) != 0)
+    if (stop_managed_workers(&runtime, store) != 0)
         rc = -EIO;
     dppd_runtime_stats_dump(&runtime);
     int drained = dppd_flow_management_drain(flows);
@@ -249,17 +247,15 @@ int dppd_managed_run(const struct dppd_config *config, struct dppd_recovery_scop
         rc = drained;
 destroy:
     dppd_management_stop(&server);
-    /** 先让所有查询回调失去借用入口，再等待线程并销毁其引用的状态 */
+    /** 启动准备失败时尚未提交 worker；进入过主循环的路径已等待全部任务返回。 */
     dppd_production_stop(&production);
-    /** worker 必须先停止并注销 QSBR，才能清空 classifier 和回收实际流 */
-    dppd_runtime_request_stop(&runtime);
-    if (wait_workers(&runtime, store) != 0)
-        rc = -EIO;
     /** dirty 时 store 会拒绝关闭，先归还其等待包，不能让这些包留到 runtime 释放缓冲池之后 */
     dppd_nd6_discard_pending(runtime.nd6);
     dppd_arp_discard_pending(runtime.arp);
     runtime.arp = NULL;
     /** store 即将释放借出的容器，先清掉已停止 runtime 中的引用，避免清理路径留下悬空指针 */
+    dppd_runtime_set_software_backend(&runtime, NULL);
+    dppd_runtime_set_ipv4_router(&runtime, NULL);
     if (!runtime.conntrack_owned)
         (void)dppd_runtime_set_conntrack(&runtime, NULL);
     if (!runtime.nd6_owned)

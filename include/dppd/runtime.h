@@ -105,6 +105,13 @@ int dppd_runtime_check_workers(const struct dppd_runtime *runtime);
 bool dppd_runtime_worker_stalled(const struct dppd_runtime *runtime, uint16_t worker, uint64_t now_ms);
 void dppd_runtime_request_stop(struct dppd_runtime *runtime);
 int dppd_runtime_wait(struct dppd_runtime *runtime);
+/** 通知所有 worker 停止并等待 EAL 收回任务。返回错误时，workers_started 表示是否仍有任务借用资源。 */
+static inline int dppd_runtime_stop_workers(struct dppd_runtime *runtime)
+{
+    dppd_runtime_request_stop(runtime);
+    return dppd_runtime_wait(runtime);
+}
+
 void dppd_runtime_stats_read(const struct dppd_runtime *runtime, struct dppd_stats_values *total);
 int dppd_runtime_stats_query(const struct dppd_runtime *runtime, uint16_t port_id, uint16_t queue_id,
     struct dppd_stats_values *total);
