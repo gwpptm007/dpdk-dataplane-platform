@@ -591,8 +591,7 @@ static int parse_ipv6_cidr(const char *text, uint8_t address[16], uint8_t mask[1
         return -EINVAL;
     *slash++ = '\0';
     uint64_t depth;
-    if (decimal_range(slash, 0, 128, &depth) != 0 ||
-        inet_pton(AF_INET6, copy, address) != 1)
+    if (decimal_range(slash, 0, 128, &depth) != 0 || inet_pton(AF_INET6, copy, address) != 1)
         return -EINVAL;
     memset(mask, 0, 16);
     for (unsigned int bit = 0; bit < depth; ++bit)

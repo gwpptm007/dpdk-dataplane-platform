@@ -276,27 +276,26 @@ int dppctl_conntrack_build(int argc, char **argv, struct dppd_management_request
         return -ENOSYS;
     initialize(request, operation);
     if (operation == DPPD_MANAGEMENT_DNAT_LIST)
-        return argc == 1 || (argc == 2 && decimal_u64(argv[1], &request->payload.conntrack.after_id) == 0)
-            ? 0
-            : -EINVAL;
+        return argc == 1 || (argc == 2 && decimal_u64(argv[1], &request->payload.conntrack.after_id) == 0) ? 0
+                                                                                                           : -EINVAL;
     if (operation == DPPD_MANAGEMENT_CONNTRACK_FLUSH || operation == DPPD_MANAGEMENT_ND6_FLUSH || operation == DPPD_MANAGEMENT_ARP_FLUSH) {
-        if (argc < 2 || argc > 3 ||
-            decimal_u64(argv[1], &request->payload.conntrack.expected_revision) != 0 ||
+        if (argc < 2 || argc > 3 || decimal_u64(argv[1], &request->payload.conntrack.expected_revision) != 0 ||
             request->payload.conntrack.expected_revision == 0 ||
-            (argc == 3 && (decimal_u64(argv[2], &request->payload.conntrack.expected_epoch) != 0 ||
-                             request->payload.conntrack.expected_epoch == 0)))
+            (argc == 3 &&
+                (decimal_u64(argv[2], &request->payload.conntrack.expected_epoch) != 0 ||
+                    request->payload.conntrack.expected_epoch == 0)))
             return -EINVAL;
         return 0;
     }
     if (operation == DPPD_MANAGEMENT_CONNTRACK_LIST || operation == DPPD_MANAGEMENT_ND6_LIST || operation == DPPD_MANAGEMENT_ARP_LIST) {
         /** 首页可省略参数，续页按 next-id、revision、epoch 的顺序传入上一页结果 */
-        if (argc > 4 ||
-            (argc >= 2 && decimal_u64(argv[1], &request->payload.conntrack.after_id) != 0) ||
+        if (argc > 4 || (argc >= 2 && decimal_u64(argv[1], &request->payload.conntrack.after_id) != 0) ||
             (argc >= 3 &&
                 (decimal_u64(argv[2], &request->payload.conntrack.expected_revision) != 0 ||
                     request->payload.conntrack.expected_revision == 0)) ||
-            (argc == 4 && (decimal_u64(argv[3], &request->payload.conntrack.expected_epoch) != 0 ||
-                             request->payload.conntrack.expected_epoch == 0)))
+            (argc == 4 &&
+                (decimal_u64(argv[3], &request->payload.conntrack.expected_epoch) != 0 ||
+                    request->payload.conntrack.expected_epoch == 0)))
             return -EINVAL;
         return 0;
     }

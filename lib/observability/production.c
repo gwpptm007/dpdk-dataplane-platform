@@ -405,8 +405,8 @@ int dppd_production_poll(struct dppd_production *p, uint64_t now_ms)
     uint32_t count = 0;
     if (refresh && snapshot_error == 0)
         snapshot_error = build_rules(p, status.service.revision, &count);
-    bool changed = !p->published || p->health.ready != health.ready ||
-        p->health.blockers != health.blockers || p->status.last_error != status.last_error;
+    bool changed = !p->published || p->health.ready != health.ready || p->health.blockers != health.blockers ||
+        p->status.last_error != status.last_error;
     if (snapshot_error != 0 && snapshot_error != -EAGAIN && snapshot_error != p->snapshot_error)
         dppd_production_log(DPPD_PRODUCTION_SNAPSHOT_FAILED, snapshot_error, status.service.revision);
     pthread_mutex_lock(&publication_lock);

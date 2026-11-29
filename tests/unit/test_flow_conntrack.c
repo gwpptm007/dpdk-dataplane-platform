@@ -253,8 +253,20 @@ static void test_full_policy(const char *path)
     struct dppd_conntrack_policy decoded = {0};
     /** v4 策略头与第一组 SNAT 配置，包括 16 位端口的小端编码和原始 IPv4 地址 */
     static const uint8_t wire_prefix[68] = {
-        [0] = 16, [8] = 0x2c, 0x01, [16] = 1, [24] = 7, [32] = 9,
-        [40] = 0x40, 0x9c, [48] = 0x4a, 0x9c, [64] = 203, 0, 113, 7,
+        [0] = 16,
+        [8] = 0x2c,
+        0x01,
+        [16] = 1,
+        [24] = 7,
+        [32] = 9,
+        [40] = 0x40,
+        0x9c,
+        [48] = 0x4a,
+        0x9c,
+        [64] = 203,
+        0,
+        113,
+        7,
     };
     assert(dppd_flow_conntrack_encode(p, encoded, sizeof(encoded), &length) == 0);
     assert(length >= sizeof(wire_prefix) && memcmp(encoded, wire_prefix, sizeof(wire_prefix)) == 0);

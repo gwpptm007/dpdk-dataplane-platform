@@ -245,7 +245,8 @@ int main(void)
     assert(dppd_production_poll(production, UINT64_MAX) == 0 && query(0, "") == 0);
     assert(store_status_reads == 1 && !observed.ready && observed.blockers == DPPD_HEALTH_LINK_DOWN);
     struct dppd_management_request request = {.version = DPPD_MANAGEMENT_VERSION,
-        .size = sizeof(request), .operation = DPPD_MANAGEMENT_HEALTH_GET};
+        .size = sizeof(request),
+        .operation = DPPD_MANAGEMENT_HEALTH_GET};
     struct dppd_management_response response;
     assert(dppd_flow_management_handle(&flows, &runtime, &request, &response) == 0 && response.status == 0);
     assert(response.payload.health.blockers == (uint32_t)observed.blockers &&
