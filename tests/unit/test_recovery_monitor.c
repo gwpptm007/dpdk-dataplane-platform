@@ -79,7 +79,7 @@ static void test_encoding(const struct dppd_monitor_record *record)
     for (unsigned int index = 0; index < sizeof(offsets) / sizeof(offsets[0]); ++index) {
         encode(record, bytes);
         bytes[offsets[index]] = 1;
-        put(bytes + 28, checksum(bytes), 4);
+        put_u32_le(bytes + 28, checksum(bytes));
         assert(decode(bytes, &decoded) == -EBADMSG);
     }
     decoded = *record;

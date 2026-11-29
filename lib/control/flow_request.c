@@ -4,6 +4,7 @@
 #include "flow_conntrack_io.h"
 #include "flow_nd6_io.h"
 #include "flow_arp_io.h"
+#include "wire_le.h"
 
 #include <errno.h>
 #include <string.h>
@@ -13,8 +14,8 @@ _Static_assert(24U + 8U * (64U + DPPD_PERSISTENCE_RULE_BYTES) <= DPPD_REQUEST_BY
 
 static void number(uint8_t *data, uint32_t *offset, uint64_t value)
 {
-    for (unsigned int byte = 0; byte < 8; ++byte)
-        data[(*offset)++] = (uint8_t)(value >> (8U * byte));
+    put_u64_le(data + *offset, value);
+    *offset += 8;
 }
 
 /** 复用规范规则编码，临时零版本独立记录，未使用的联合体和填充字节不参与请求比较 */

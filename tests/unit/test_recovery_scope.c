@@ -91,20 +91,20 @@ static void test_exchange(unsigned int mode, int expected)
         unsigned char bytes[DPPD_SCOPE_MESSAGE_SIZE];
         assert(recv(pair[0], bytes, sizeof(bytes), MSG_TRUNC) == sizeof(bytes));
         bytes[32] = (unsigned char)(1 + request);
-        put(bytes + 48, context.st_dev, 8);
-        put(bytes + 56, context.st_ino + (mode == 2), 8);
-        put(bytes + 64, (uint32_t)supervisor, 4);
-        put(bytes + 68, (uint32_t)child, 4);
-        put(bytes + 72, geteuid(), 4);
-        put(bytes + 76, getegid(), 4);
+        put_u64_le(bytes + 48, context.st_dev);
+        put_u64_le(bytes + 56, context.st_ino + (mode == 2));
+        put_u32_le(bytes + 64, (uint32_t)supervisor);
+        put_u32_le(bytes + 68, (uint32_t)child);
+        put_u32_le(bytes + 72, geteuid());
+        put_u32_le(bytes + 76, getegid());
         if (mode == 1)
             bytes[16] ^= 1;
         if (mode == 4)
             bytes[95] = 1;
         if (mode == 5)
-            put(bytes + 12, (uint32_t)-EACCES, 4);
+            put_u32_le(bytes + 12, (uint32_t)-EACCES);
         if (mode == 6)
-            put(bytes + 12, 1, 4);
+            put_u32_le(bytes + 12, 1);
         if (mode == 7)
             assert(poll(NULL, 0, DPPD_SCOPE_TIMEOUT_MS + 100) == 0);
         else

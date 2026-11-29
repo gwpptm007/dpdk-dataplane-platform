@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "dppd/recovery_guard.h"
 #include "crc32.h"
+#include "wire_le.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -29,22 +30,6 @@
 #define RECORD_SIZE (RECORD_V2_SIZE + 32U + DPPD_RECOVERY_ATTEMPT_LIMIT * RECORD_V7_ATTEMPT)
 static const unsigned char magic[8] = {'D', 'P', 'P', 'R', 'E', 'C', '1', 0};
 
-/** 逐字节编码避免对齐和主机字节序影响，宽度只使用 2、4、8 字节 */
-static void put(unsigned char *target, uint64_t value, unsigned int width)
-{
-    for (unsigned int index = 0; index < width; ++index)
-        target[index] = (unsigned char)(value >> (index * 8U));
-}
-
-/** 文件字段不借用结构体指针，先解码为整数再验证含义 */
-static uint64_t get(const unsigned char *source, unsigned int width)
-{
-    uint64_t value = 0;
-    for (unsigned int index = 0; index < width; ++index)
-        value |= (uint64_t)source[index] << (index * 8U);
-    return value;
-}
-
 /** CRC 用于发现截断或部分写入，不作为身份认证，目录仍须由部署方保护 */
 static uint32_t checksum(const unsigned char *bytes, size_t size)
 {
@@ -63,34 +48,34 @@ static size_t encode(const struct dppd_recovery_record *record, unsigned char *b
     size_t stride = record->format == 1 ? RECORD_V1_PORT : RECORD_PORT;
     memset(bytes, 0, RECORD_SIZE);
     memcpy(bytes, magic, sizeof(magic));
-    put(bytes + 8, record->format, 4);
-    put(bytes + 12, size, 4);
-    put(bytes + 16, record->revision, 8);
-    put(bytes + 24, record->count, 4);
+    put_u32_le(bytes + 8, record->format);
+    put_u32_le(bytes + 12, size);
+    put_u64_le(bytes + 16, record->revision);
+    put_u32_le(bytes + 24, record->count);
     memcpy(bytes + RECORD_HEADER, record->state_path, strlen(record->state_path));
     for (uint32_t index = 0; index < record->count; ++index) {
         const struct dppd_recovery_port *port = &record->ports[index];
         unsigned char *row = bytes + RECORD_HEADER + DPPD_STATE_PATH_CAPACITY + index * stride;
-        put(row, port->port_id, 2);
+        put_u16_le(row, port->port_id);
         if (record->format >= 7)
-            put(row + 2, port->first_kind, 2);
-        put(row + 8, port->first_rule, 8);
-        put(row + 16, port->first_generation, 8);
+            put_u16_le(row + 2, port->first_kind);
+        put_u64_le(row + 8, port->first_rule);
+        put_u64_le(row + 16, port->first_generation);
         memcpy(row + 24, port->device, strlen(port->device));
         memcpy(row + 152, port->driver, strlen(port->driver));
         if (record->format >= 2 && port->identity.ifindex != 0) {
-            put(row + 216, port->identity.ifindex, 4);
+            put_u32_le(row + 216, port->identity.ifindex);
             memcpy(row + 220, port->identity.ifname, strlen(port->identity.ifname));
             memcpy(row + 236, port->identity.boot_id, strlen(port->identity.boot_id));
-            put(row + 280, port->identity.netns_device, 8);
-            put(row + 288, port->identity.netns_inode, 8);
+            put_u64_le(row + 280, port->identity.netns_device);
+            put_u64_le(row + 288, port->identity.netns_inode);
         }
     }
     if (record->format >= 3) {
-        put(bytes + RECORD_V2_SIZE, record->last_attempt, 8);
-        put(bytes + RECORD_V2_SIZE + 8, record->attempt_count, 4);
+        put_u64_le(bytes + RECORD_V2_SIZE, record->last_attempt);
+        put_u32_le(bytes + RECORD_V2_SIZE + 8, record->attempt_count);
         if (record->format >= 7)
-            put(bytes + RECORD_V2_SIZE + 12, record->features, 4);
+            put_u32_le(bytes + RECORD_V2_SIZE + 12, record->features);
         if (record->format >= 6)
             memcpy(bytes + RECORD_V2_SIZE + 16, record->monitor_session, DPPD_TAP_COOKIE_SIZE);
         for (uint32_t index = 0; index < record->attempt_count; ++index) {
@@ -101,36 +86,36 @@ static size_t encode(const struct dppd_recovery_record *record, unsigned char *b
                             : record->format == 4 ? RECORD_V4_ATTEMPT
                             : record->format <= 6 ? RECORD_ATTEMPT
                                                   : RECORD_V7_ATTEMPT);
-            put(row, attempt->id, 8);
-            put(row + 8, attempt->rule_id, 8);
-            put(row + 16, attempt->generation, 8);
-            put(row + 24, attempt->port_id, 2);
+            put_u64_le(row, attempt->id);
+            put_u64_le(row + 8, attempt->rule_id);
+            put_u64_le(row + 16, attempt->generation);
+            put_u16_le(row + 24, attempt->port_id);
             if (record->format >= 4)
                 memcpy(row + 96, attempt->owner_cookie, DPPD_TAP_COOKIE_SIZE);
             if (record->format >= 5)
                 dppd_tap_content_encode(&attempt->expected, row + RECORD_V4_ATTEMPT);
             if (record->format >= 7) {
-                put(row + RECORD_ATTEMPT, attempt->kind, 4);
-                put(row + RECORD_ATTEMPT + 4, attempt->domain, 4);
-                put(row + RECORD_ATTEMPT + 8, attempt->shared_id, 8);
-                put(row + RECORD_ATTEMPT + 16, attempt->shared_generation, 8);
+                put_u32_le(row + RECORD_ATTEMPT, attempt->kind);
+                put_u32_le(row + RECORD_ATTEMPT + 4, attempt->domain);
+                put_u64_le(row + RECORD_ATTEMPT + 8, attempt->shared_id);
+                put_u64_le(row + RECORD_ATTEMPT + 16, attempt->shared_generation);
             }
             row[26] = (unsigned char)attempt->phase;
             row[27] = (unsigned char)attempt->evidence;
-            put(row + 28, (uint32_t)attempt->create_error, 4);
-            put(row + 32, (uint32_t)attempt->remove_error, 4);
-            put(row + 36, (uint32_t)attempt->observation_error, 4);
+            put_u32_le(row + 28, (uint32_t)attempt->create_error);
+            put_u32_le(row + 32, (uint32_t)attempt->remove_error);
+            put_u32_le(row + 36, (uint32_t)attempt->observation_error);
             if (attempt->evidence == DPPD_EVIDENCE_SINGLE_ADDITION) {
-                put(row + 40, attempt->candidate.parent, 4);
-                put(row + 44, attempt->candidate.handle, 4);
-                put(row + 48, attempt->candidate.chain, 4);
-                put(row + 52, attempt->candidate.priority, 2);
-                put(row + 54, attempt->candidate.protocol, 2);
+                put_u32_le(row + 40, attempt->candidate.parent);
+                put_u32_le(row + 44, attempt->candidate.handle);
+                put_u32_le(row + 48, attempt->candidate.chain);
+                put_u16_le(row + 52, attempt->candidate.priority);
+                put_u16_le(row + 54, attempt->candidate.protocol);
                 memcpy(row + 56, attempt->candidate.kind, strlen(attempt->candidate.kind));
             }
         }
     }
-    put(bytes + 28, checksum(bytes, size), 4);
+    put_u32_le(bytes + 28, checksum(bytes, size));
     return size;
 }
 
@@ -219,7 +204,7 @@ static bool valid_attempt(const struct dppd_recovery_attempt *attempt)
 static int decode(const unsigned char *bytes, size_t size, struct dppd_recovery_record *record)
 {
     unsigned char canonical[RECORD_SIZE];
-    uint32_t format = (uint32_t)get(bytes + 8, 4);
+    uint32_t format = get_u32_le(bytes + 8);
     size_t stride = format == 1 ? RECORD_V1_PORT : RECORD_PORT;
 
     if (memcmp(bytes, magic, sizeof(magic)) != 0 || (format < 1 || format > 7) ||
@@ -230,12 +215,12 @@ static int decode(const unsigned char *bytes, size_t size, struct dppd_recovery_
                     : format == 4 ? RECORD_V4_SIZE
                     : format <= 6 ? RECORD_V56_SIZE
                                   : RECORD_SIZE) ||
-        get(bytes + 12, 4) != size || get(bytes + 28, 4) != checksum(bytes, size))
+        get_u32_le(bytes + 12) != size || get_u32_le(bytes + 28) != checksum(bytes, size))
         return -EBADMSG;
     memset(record, 0, sizeof(*record));
     record->format = format;
-    record->revision = get(bytes + 16, 8);
-    record->count = (uint32_t)get(bytes + 24, 4);
+    record->revision = get_u64_le(bytes + 16);
+    record->count = get_u32_le(bytes + 24);
     memcpy(record->state_path, bytes + RECORD_HEADER, sizeof(record->state_path));
     if (record->count > DPPD_MAX_PORTS || (record->count != 0 && record->revision == 0) ||
         !valid_string(record->state_path, sizeof(record->state_path)) || record->state_path[0] != '/')
@@ -243,11 +228,11 @@ static int decode(const unsigned char *bytes, size_t size, struct dppd_recovery_
     for (uint32_t index = 0; index < record->count; ++index) {
         struct dppd_recovery_port *port = &record->ports[index];
         const unsigned char *row = bytes + RECORD_HEADER + DPPD_STATE_PATH_CAPACITY + index * stride;
-        port->port_id = (uint16_t)get(row, 2);
+        port->port_id = get_u16_le(row);
         if (format >= 7)
-            port->first_kind = (enum dppd_recovery_object_kind)get(row + 2, 2);
-        port->first_rule = get(row + 8, 8);
-        port->first_generation = get(row + 16, 8);
+            port->first_kind = (enum dppd_recovery_object_kind)get_u16_le(row + 2);
+        port->first_rule = get_u64_le(row + 8);
+        port->first_generation = get_u64_le(row + 16);
         memcpy(port->device, row + 24, sizeof(port->device));
         memcpy(port->driver, row + 152, sizeof(port->driver));
         if (!valid_string(port->device, sizeof(port->device)) || !valid_string(port->driver, sizeof(port->driver)) ||
@@ -259,12 +244,12 @@ static int decode(const unsigned char *bytes, size_t size, struct dppd_recovery_
             return -EBADMSG;
         if (format >= 2) {
             struct dppd_recovery_identity *identity = &port->identity;
-            identity->ifindex = (uint32_t)get(row + 216, 4);
+            identity->ifindex = get_u32_le(row + 216);
             if (identity->ifindex != 0) {
                 memcpy(identity->ifname, row + 220, sizeof(identity->ifname));
                 memcpy(identity->boot_id, row + 236, sizeof(identity->boot_id));
-                identity->netns_device = get(row + 280, 8);
-                identity->netns_inode = get(row + 288, 8);
+                identity->netns_device = get_u64_le(row + 280);
+                identity->netns_inode = get_u64_le(row + 288);
                 if (identity->ifindex > INT32_MAX || strcmp(port->driver, "net_tap") != 0 ||
                     !valid_string(identity->ifname, sizeof(identity->ifname)) || !valid_boot_id(identity->boot_id) ||
                     identity->netns_inode == 0)
@@ -276,10 +261,10 @@ static int decode(const unsigned char *bytes, size_t size, struct dppd_recovery_
                 return -EBADMSG;
     }
     if (format >= 3) {
-        record->last_attempt = get(bytes + RECORD_V2_SIZE, 8);
-        record->attempt_count = (uint32_t)get(bytes + RECORD_V2_SIZE + 8, 4);
+        record->last_attempt = get_u64_le(bytes + RECORD_V2_SIZE);
+        record->attempt_count = get_u32_le(bytes + RECORD_V2_SIZE + 8);
         if (format >= 7) {
-            record->features = (uint32_t)get(bytes + RECORD_V2_SIZE + 12, 4);
+            record->features = get_u32_le(bytes + RECORD_V2_SIZE + 12);
             if ((record->features & ~DPPD_RECOVERY_FEATURE_MONITORED) != 0)
                 return -EBADMSG;
         } else if (format == 6)
@@ -302,16 +287,16 @@ static int decode(const unsigned char *bytes, size_t size, struct dppd_recovery_
                             : format == 4 ? RECORD_V4_ATTEMPT
                             : format <= 6 ? RECORD_ATTEMPT
                                           : RECORD_V7_ATTEMPT);
-            attempt->id = get(row, 8);
-            attempt->rule_id = get(row + 8, 8);
-            attempt->generation = get(row + 16, 8);
-            attempt->port_id = (uint16_t)get(row + 24, 2);
+            attempt->id = get_u64_le(row);
+            attempt->rule_id = get_u64_le(row + 8);
+            attempt->generation = get_u64_le(row + 16);
+            attempt->port_id = get_u16_le(row + 24);
             attempt->domain = DPPD_RECOVERY_DOMAIN_UNKNOWN;
             if (format >= 7) {
-                attempt->kind = (enum dppd_recovery_object_kind)get(row + RECORD_ATTEMPT, 4);
-                attempt->domain = (uint32_t)get(row + RECORD_ATTEMPT + 4, 4);
-                attempt->shared_id = get(row + RECORD_ATTEMPT + 8, 8);
-                attempt->shared_generation = get(row + RECORD_ATTEMPT + 16, 8);
+                attempt->kind = (enum dppd_recovery_object_kind)get_u32_le(row + RECORD_ATTEMPT);
+                attempt->domain = get_u32_le(row + RECORD_ATTEMPT + 4);
+                attempt->shared_id = get_u64_le(row + RECORD_ATTEMPT + 8);
+                attempt->shared_generation = get_u64_le(row + RECORD_ATTEMPT + 16);
             }
             if (format >= 4)
                 memcpy(attempt->owner_cookie, row + 96, DPPD_TAP_COOKIE_SIZE);
@@ -321,14 +306,14 @@ static int decode(const unsigned char *bytes, size_t size, struct dppd_recovery_
                 return -EBADMSG;
             attempt->phase = row[26];
             attempt->evidence = row[27];
-            attempt->create_error = (int32_t)get(row + 28, 4);
-            attempt->remove_error = (int32_t)get(row + 32, 4);
-            attempt->observation_error = (int32_t)get(row + 36, 4);
-            attempt->candidate.parent = (uint32_t)get(row + 40, 4);
-            attempt->candidate.handle = (uint32_t)get(row + 44, 4);
-            attempt->candidate.chain = (uint32_t)get(row + 48, 4);
-            attempt->candidate.priority = (uint16_t)get(row + 52, 2);
-            attempt->candidate.protocol = (uint16_t)get(row + 54, 2);
+            attempt->create_error = (int32_t)get_u32_le(row + 28);
+            attempt->remove_error = (int32_t)get_u32_le(row + 32);
+            attempt->observation_error = (int32_t)get_u32_le(row + 36);
+            attempt->candidate.parent = get_u32_le(row + 40);
+            attempt->candidate.handle = get_u32_le(row + 44);
+            attempt->candidate.chain = get_u32_le(row + 48);
+            attempt->candidate.priority = get_u16_le(row + 52);
+            attempt->candidate.protocol = get_u16_le(row + 54);
             memcpy(attempt->candidate.kind, row + 56, sizeof(attempt->candidate.kind));
             if (!valid_attempt(attempt) || attempt->id > record->last_attempt)
                 return -EBADMSG;

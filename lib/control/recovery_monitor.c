@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "dppd/recovery_monitor.h"
 #include "crc32.h"
+#include "wire_le.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -18,20 +19,6 @@
 #define MONITOR_PORT 96U
 #define MONITOR_SIZE (MONITOR_HEADER + DPPD_STATE_PATH_CAPACITY + MONITOR_PORT * DPPD_MAX_PORTS)
 static const unsigned char magic[8] = {'D', 'P', 'P', 'M', 'O', 'N', '1', 0};
-
-static void put(unsigned char *bytes, uint64_t value, unsigned int width)
-{
-    for (unsigned int index = 0; index < width; ++index)
-        bytes[index] = (unsigned char)(value >> (8U * index));
-}
-
-static uint64_t get(const unsigned char *bytes, unsigned int width)
-{
-    uint64_t value = 0;
-    for (unsigned int index = 0; index < width; ++index)
-        value |= (uint64_t)bytes[index] << (8U * index);
-    return value;
-}
 
 /** 校验和发现部分写入和文件损坏，不承担防伪认证 */
 static uint32_t checksum(const unsigned char *bytes)
@@ -104,67 +91,67 @@ static void encode(const struct dppd_monitor_record *record, unsigned char bytes
 {
     memset(bytes, 0, MONITOR_SIZE);
     memcpy(bytes, magic, sizeof(magic));
-    put(bytes + 8, 1, 4);
-    put(bytes + 12, MONITOR_SIZE, 4);
-    put(bytes + 16, record->sequence, 8);
-    put(bytes + 24, record->count, 4);
+    put_u32_le(bytes + 8, 1);
+    put_u32_le(bytes + 12, MONITOR_SIZE);
+    put_u64_le(bytes + 16, record->sequence);
+    put_u32_le(bytes + 24, record->count);
     memcpy(bytes + 32, record->session, 16);
-    put(bytes + 48, record->state, 4);
-    put(bytes + 52, record->reason, 4);
-    put(bytes + 56, (uint32_t)record->error, 4);
-    put(bytes + 60, record->pid, 4);
-    put(bytes + 64, record->recovery_device, 8);
-    put(bytes + 72, record->recovery_inode, 8);
-    put(bytes + 80, record->baseline_revision, 8);
-    put(bytes + 88, record->baseline_attempt, 8);
-    put(bytes + 96, record->started_ns, 8);
-    put(bytes + 104, record->updated_ns, 8);
+    put_u32_le(bytes + 48, record->state);
+    put_u32_le(bytes + 52, record->reason);
+    put_u32_le(bytes + 56, (uint32_t)record->error);
+    put_u32_le(bytes + 60, record->pid);
+    put_u64_le(bytes + 64, record->recovery_device);
+    put_u64_le(bytes + 72, record->recovery_inode);
+    put_u64_le(bytes + 80, record->baseline_revision);
+    put_u64_le(bytes + 88, record->baseline_attempt);
+    put_u64_le(bytes + 96, record->started_ns);
+    put_u64_le(bytes + 104, record->updated_ns);
     memcpy(bytes + MONITOR_HEADER, record->recovery_path, strlen(record->recovery_path));
     for (uint32_t index = 0; index < record->count; ++index) {
         unsigned char *row = bytes + MONITOR_HEADER + DPPD_STATE_PATH_CAPACITY + index * MONITOR_PORT;
         const struct dppd_recovery_identity *identity = &record->ports[index].identity;
-        put(row, record->ports[index].port_id, 2);
-        put(row + 4, identity->ifindex, 4);
+        put_u16_le(row, record->ports[index].port_id);
+        put_u32_le(row + 4, identity->ifindex);
         memcpy(row + 8, identity->ifname, strlen(identity->ifname));
         memcpy(row + 24, identity->boot_id, strlen(identity->boot_id));
-        put(row + 64, identity->netns_device, 8);
-        put(row + 72, identity->netns_inode, 8);
+        put_u64_le(row + 64, identity->netns_device);
+        put_u64_le(row + 72, identity->netns_inode);
     }
-    put(bytes + 28, checksum(bytes), 4);
+    put_u32_le(bytes + 28, checksum(bytes));
 }
 
 static int decode(const unsigned char bytes[MONITOR_SIZE], struct dppd_monitor_record *record)
 {
     unsigned char canonical[MONITOR_SIZE];
-    if (memcmp(bytes, magic, sizeof(magic)) != 0 || get(bytes + 8, 4) != 1 || get(bytes + 12, 4) != MONITOR_SIZE ||
-        get(bytes + 28, 4) != checksum(bytes))
+    if (memcmp(bytes, magic, sizeof(magic)) != 0 || get_u32_le(bytes + 8) != 1 ||
+        get_u32_le(bytes + 12) != MONITOR_SIZE || get_u32_le(bytes + 28) != checksum(bytes))
         return -EBADMSG;
     memset(record, 0, sizeof(*record));
-    record->sequence = get(bytes + 16, 8);
-    record->count = get(bytes + 24, 4);
+    record->sequence = get_u64_le(bytes + 16);
+    record->count = get_u32_le(bytes + 24);
     if (record->count > DPPD_MAX_PORTS)
         return -EBADMSG;
     memcpy(record->session, bytes + 32, 16);
-    record->state = get(bytes + 48, 4);
-    record->reason = get(bytes + 52, 4);
-    record->error = (int32_t)get(bytes + 56, 4);
-    record->pid = get(bytes + 60, 4);
-    record->recovery_device = get(bytes + 64, 8);
-    record->recovery_inode = get(bytes + 72, 8);
-    record->baseline_revision = get(bytes + 80, 8);
-    record->baseline_attempt = get(bytes + 88, 8);
-    record->started_ns = get(bytes + 96, 8);
-    record->updated_ns = get(bytes + 104, 8);
+    record->state = get_u32_le(bytes + 48);
+    record->reason = get_u32_le(bytes + 52);
+    record->error = (int32_t)get_u32_le(bytes + 56);
+    record->pid = get_u32_le(bytes + 60);
+    record->recovery_device = get_u64_le(bytes + 64);
+    record->recovery_inode = get_u64_le(bytes + 72);
+    record->baseline_revision = get_u64_le(bytes + 80);
+    record->baseline_attempt = get_u64_le(bytes + 88);
+    record->started_ns = get_u64_le(bytes + 96);
+    record->updated_ns = get_u64_le(bytes + 104);
     memcpy(record->recovery_path, bytes + MONITOR_HEADER, sizeof(record->recovery_path));
     for (uint32_t index = 0; index < record->count; ++index) {
         const unsigned char *row = bytes + MONITOR_HEADER + DPPD_STATE_PATH_CAPACITY + index * MONITOR_PORT;
         struct dppd_recovery_identity *identity = &record->ports[index].identity;
-        record->ports[index].port_id = get(row, 2);
-        identity->ifindex = get(row + 4, 4);
+        record->ports[index].port_id = get_u16_le(row);
+        identity->ifindex = get_u32_le(row + 4);
         memcpy(identity->ifname, row + 8, sizeof(identity->ifname));
         memcpy(identity->boot_id, row + 24, sizeof(identity->boot_id));
-        identity->netns_device = get(row + 64, 8);
-        identity->netns_inode = get(row + 72, 8);
+        identity->netns_device = get_u64_le(row + 64);
+        identity->netns_inode = get_u64_le(row + 72);
     }
     if (!valid(record))
         return -EBADMSG;

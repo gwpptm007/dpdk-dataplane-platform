@@ -7,6 +7,7 @@
 #include "flow_arp_io.h"
 #include "persistence_codec.h"
 #include "crc32.h"
+#include "wire_le.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -190,19 +191,18 @@ static void put(struct codec *c, uint64_t value)
         c->error = -EBADMSG;
         return;
     }
-    for (unsigned int b = 0; b < 8; ++b)
-        c->data[c->offset++] = (uint8_t)(value >> (8U * b));
+    put_u64_le(c->data + c->offset, value);
+    c->offset += 8;
 }
 
 static uint64_t get(struct codec *c)
 {
-    uint64_t value = 0;
     if (c->offset > c->size || c->size - c->offset < 8) {
         c->error = -EBADMSG;
         return 0;
     }
-    for (unsigned int b = 0; b < 8; ++b)
-        value |= (uint64_t)c->data[c->offset++] << (8U * b);
+    uint64_t value = get_u64_le(c->data + c->offset);
+    c->offset += 8;
     return value;
 }
 

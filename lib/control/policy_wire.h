@@ -1,6 +1,8 @@
 #ifndef DPPD_POLICY_WIRE_H
 #define DPPD_POLICY_WIRE_H
 
+#include "wire_le.h"
+
 #include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -28,14 +30,11 @@ static inline uint64_t policy_u64(struct policy_cursor *c, uint64_t value)
 {
     if (!policy_has_room(c, 8))
         return 0;
-    if (c->output != NULL) {
-        for (unsigned int i = 0; i < 8; ++i)
-            c->output[c->offset++] = (uint8_t)(value >> (8U * i));
-    } else {
-        value = 0;
-        for (unsigned int i = 0; i < 8; ++i)
-            value |= (uint64_t)c->input[c->offset++] << (8U * i);
-    }
+    if (c->output != NULL)
+        put_u64_le(c->output + c->offset, value);
+    else
+        value = get_u64_le(c->input + c->offset);
+    c->offset += 8;
     return value;
 }
 

@@ -498,6 +498,8 @@ persistence_test = executable(
 )
 test('rule snapshot persistence', persistence_test)
 
+test('little-endian unaligned record fields', executable('test_wire_le', 'test_wire_le.c'))
+
 test('M5 reproducible package and managed deployment safety', python_test,
   args: [meson.current_source_dir() / 'test_m5_release.py'], timeout: 120)
 test('M5 production acceptance evidence boundaries', python_test,

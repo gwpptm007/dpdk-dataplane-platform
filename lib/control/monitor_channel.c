@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "dppd/monitor_channel.h"
 #include "recovery_wait.h"
+#include "wire_le.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -19,20 +20,6 @@
 #define MESSAGE_SIZE 72U
 enum request_type { PROBE = 1, BUSINESS_REGISTER, BUSINESS_CHECK, RECOVERY_ACQUIRE, RECOVERY_CHECK };
 static const unsigned char channel_magic[8] = {'D', 'P', 'P', 'M', 'I', 'P', 'C', '2'};
-
-static void write_number(unsigned char *bytes, uint64_t value, unsigned int width)
-{
-    for (unsigned int index = 0; index < width; ++index)
-        bytes[index] = (unsigned char)(value >> (8U * index));
-}
-
-static uint64_t read_number(const unsigned char *bytes, unsigned int width)
-{
-    uint64_t value = 0;
-    for (unsigned int index = 0; index < width; ++index)
-        value |= (uint64_t)bytes[index] << (8U * index);
-    return value;
-}
 
 /** 抽象 socket 跟随进程关闭，不留下可被下次启动误用的磁盘 socket 路径 */
 static socklen_t address_for(const uint8_t session[16], struct sockaddr_un *address)
@@ -61,11 +48,11 @@ static void make_request(const struct dppd_monitor_record *record, const unsigne
 {
     memset(bytes, 0, MESSAGE_SIZE);
     memcpy(bytes, channel_magic, 8);
-    write_number(bytes + 8, 1, 4);
+    put_u32_le(bytes + 8, 1);
     memcpy(bytes + 16, record->session, 16);
     memcpy(bytes + 32, nonce, 16);
-    write_number(bytes + 48, record->recovery_device, 8);
-    write_number(bytes + 56, record->recovery_inode, 8);
+    put_u64_le(bytes + 48, record->recovery_device);
+    put_u64_le(bytes + 56, record->recovery_inode);
 }
 
 /** 每次请求使用新随机数，旧回复或其他会话的回复即使格式正确也不能通过 */
@@ -83,8 +70,8 @@ static int exchange_request(const struct dppd_monitor_record *record, enum reque
     if (!dppd_tap_cookie_present(nonce))
         return -EIO;
     make_request(record, nonce, request);
-    write_number(request + 8, type, 4);
-    write_number(request + 64, revision, 8);
+    put_u32_le(request + 8, type);
+    put_u64_le(request + 64, revision);
     int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (fd < 0)
         return -errno;
@@ -375,16 +362,15 @@ int dppd_monitor_server_poll(struct dppd_monitor_server *server, const struct dp
         ssize_t size = receive_request(fd, request, &guard_fd);
         if (size < 0 && (errno == EAGAIN || errno == EINTR) && now < server->expires[index])
             continue;
-        enum request_type type = size == sizeof(request) ? (enum request_type)read_number(request + 8, 4) : 0;
+        enum request_type type = size == sizeof(request) ? (enum request_type)get_u32_le(request + 8) : 0;
         bool valid = size == sizeof(request) && memcmp(request, channel_magic, 8) == 0 && type >= PROBE &&
-            type <= RECOVERY_CHECK && read_number(request + 12, 4) == 0 &&
-            memcmp(request + 16, record->session, 16) == 0 && dppd_tap_cookie_present(request + 32) &&
-            read_number(request + 48, 8) == record->recovery_device &&
-            read_number(request + 56, 8) == record->recovery_inode;
+            type <= RECOVERY_CHECK && get_u32_le(request + 12) == 0 && memcmp(request + 16, record->session, 16) == 0 &&
+            dppd_tap_cookie_present(request + 32) && get_u64_le(request + 48) == record->recovery_device &&
+            get_u64_le(request + 56) == record->recovery_inode;
         /* 错误或过期客户端只关闭自己的连接，不能拖住事件循环或使其他会话失效 */
         if (valid && now < server->expires[index]) {
             rc = check(context);
-            int allowed = rc == 0 ? authorize(server, record, type, fd, guard_fd, read_number(request + 64, 8)) : rc;
+            int allowed = rc == 0 ? authorize(server, record, type, fd, guard_fd, get_u64_le(request + 64)) : rc;
             if (allowed == 0 && type == RECOVERY_ACQUIRE) {
                 struct ucred peer;
                 socklen_t length = sizeof(peer);

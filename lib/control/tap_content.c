@@ -1,32 +1,18 @@
 #include "dppd/tap_content.h"
+#include "wire_le.h"
 #include <errno.h>
 #include <string.h>
-
-/** 只有文件中的普通整数使用小端，网络字段用 memcpy 保持原始网络字节序 */
-static void put(uint8_t *bytes, uint32_t value, unsigned int width)
-{
-    for (unsigned int i = 0; i < width; ++i)
-        bytes[i] = (uint8_t)(value >> (8U * i));
-}
-
-/** 逐字节读取避免未对齐访问，也不依赖运行机器的字节序 */
-static uint32_t get(const uint8_t *bytes, unsigned int width)
-{
-    uint32_t value = 0;
-    for (unsigned int i = 0; i < width; ++i)
-        value |= (uint32_t)bytes[i] << (8U * i);
-    return value;
-}
 
 /** 匹配条件占前 36 字节，后面的挂载位置单独比较，便于区分内容变化和范围变化 */
 void dppd_tap_content_encode(const struct dppd_tap_content *c, uint8_t bytes[DPPD_TAP_CONTENT_SIZE])
 {
     memset(bytes, 0, DPPD_TAP_CONTENT_SIZE);
-    put(bytes, c->version, 4);
-    put(bytes + 4, c->eth_type, 2);
-    put(bytes + 6, c->queue, 2);
+    put_u32_le(bytes, c->version);
+    put_u16_le(bytes + 4, c->eth_type);
+    put_u16_le(bytes + 6, c->queue);
     bytes[8] = c->ip_proto;
     bytes[9] = c->action;
+    /** 地址和端口掩码按报文字节顺序保存 */
     memcpy(bytes + 12, &c->ipv4.src_be, 4);
     memcpy(bytes + 16, &c->ipv4.src_mask_be, 4);
     memcpy(bytes + 20, &c->ipv4.dst_be, 4);
@@ -35,10 +21,10 @@ void dppd_tap_content_encode(const struct dppd_tap_content *c, uint8_t bytes[DPP
     memcpy(bytes + 30, &c->l4.src_mask_be, 2);
     memcpy(bytes + 32, &c->l4.dst_be, 2);
     memcpy(bytes + 34, &c->l4.dst_mask_be, 2);
-    put(bytes + 36, c->parent, 4);
-    put(bytes + 40, c->chain, 4);
-    put(bytes + 44, c->priority, 2);
-    put(bytes + 46, c->protocol, 2);
+    put_u32_le(bytes + 36, c->parent);
+    put_u32_le(bytes + 40, c->chain);
+    put_u16_le(bytes + 44, c->priority);
+    put_u16_le(bytes + 46, c->protocol);
 }
 
 /** 被掩码忽略的位必须清零，防止同一规则出现多种磁盘表示 */
@@ -69,9 +55,9 @@ int dppd_tap_content_decode(const uint8_t bytes[DPPD_TAP_CONTENT_SIZE], struct d
 {
     uint8_t canonical[DPPD_TAP_CONTENT_SIZE];
     memset(c, 0, sizeof(*c));
-    c->version = get(bytes, 4);
-    c->eth_type = (uint16_t)get(bytes + 4, 2);
-    c->queue = (uint16_t)get(bytes + 6, 2);
+    c->version = get_u32_le(bytes);
+    c->eth_type = get_u16_le(bytes + 4);
+    c->queue = get_u16_le(bytes + 6);
     c->ip_proto = bytes[8];
     c->action = bytes[9];
     memcpy(&c->ipv4.src_be, bytes + 12, 4);
@@ -82,10 +68,10 @@ int dppd_tap_content_decode(const uint8_t bytes[DPPD_TAP_CONTENT_SIZE], struct d
     memcpy(&c->l4.src_mask_be, bytes + 30, 2);
     memcpy(&c->l4.dst_be, bytes + 32, 2);
     memcpy(&c->l4.dst_mask_be, bytes + 34, 2);
-    c->parent = get(bytes + 36, 4);
-    c->chain = get(bytes + 40, 4);
-    c->priority = (uint16_t)get(bytes + 44, 2);
-    c->protocol = (uint16_t)get(bytes + 46, 2);
+    c->parent = get_u32_le(bytes + 36);
+    c->chain = get_u32_le(bytes + 40);
+    c->priority = get_u16_le(bytes + 44);
+    c->protocol = get_u16_le(bytes + 46);
     dppd_tap_content_encode(c, canonical);
     return dppd_tap_content_valid(c) && memcmp(bytes, canonical, sizeof(canonical)) == 0 ? 0 : -EBADMSG;
 }

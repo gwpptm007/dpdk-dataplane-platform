@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "dppd/recovery_scope.h"
 #include "recovery_wait.h"
+#include "wire_le.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -29,20 +30,6 @@
  */
 static const unsigned char magic[8] = {'D', 'P', 'P', 'S', 'C', 'O', 'P', '1'};
 static int restrict_process(bool bootstrap);
-
-static void put(unsigned char *bytes, uint64_t value, unsigned int width)
-{
-    for (unsigned int i = 0; i < width; ++i)
-        bytes[i] = (unsigned char)(value >> (8U * i));
-}
-
-static uint64_t get(const unsigned char *bytes, unsigned int width)
-{
-    uint64_t value = 0;
-    for (unsigned int i = 0; i < width; ++i)
-        value |= (uint64_t)bytes[i] << (8U * i);
-    return value;
-}
 
 static bool present(const unsigned char bytes[16])
 {
@@ -305,20 +292,20 @@ int dppd_scope_reply(int fd, const struct dppd_scope_authority *authority, pid_t
     }
     if (received != sizeof(bytes) || (message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0 || count != 1 || rights ||
         credentials.pid != child || credentials.uid != authority->uid || credentials.gid != authority->gid ||
-        memcmp(bytes, magic, sizeof(magic)) != 0 || get(bytes + 8, 4) != (uint32_t)role || get(bytes + 12, 4) != 0 ||
-        !present(bytes + 16))
+        memcmp(bytes, magic, sizeof(magic)) != 0 || get_u32_le(bytes + 8) != (uint32_t)role ||
+        get_u32_le(bytes + 12) != 0 || !present(bytes + 16))
         return -EACCES;
     for (size_t i = 32; i < sizeof(bytes); ++i)
         if (bytes[i] != 0)
             return -EPROTO;
-    put(bytes + 12, (uint32_t)error, 4);
+    put_u32_le(bytes + 12, (uint32_t)error);
     memcpy(bytes + 32, authority->id, 16);
-    put(bytes + 48, authority->netns_device, 8);
-    put(bytes + 56, authority->netns_inode, 8);
-    put(bytes + 64, (uint32_t)authority->supervisor, 4);
-    put(bytes + 68, (uint32_t)child, 4);
-    put(bytes + 72, authority->uid, 4);
-    put(bytes + 76, authority->gid, 4);
+    put_u64_le(bytes + 48, authority->netns_device);
+    put_u64_le(bytes + 56, authority->netns_inode);
+    put_u32_le(bytes + 64, (uint32_t)authority->supervisor);
+    put_u32_le(bytes + 68, (uint32_t)child);
+    put_u32_le(bytes + 72, authority->uid);
+    put_u32_le(bytes + 76, authority->gid);
     ssize_t sent = send(fd, bytes, sizeof(bytes), MSG_DONTWAIT | MSG_NOSIGNAL);
     return sent == sizeof(bytes) ? 0 : sent < 0 ? -errno : -EIO;
 }
@@ -327,7 +314,7 @@ static int scope_exchange(struct dppd_recovery_scope *scope)
 {
     unsigned char bytes[DPPD_SCOPE_MESSAGE_SIZE] = {0}, reply[DPPD_SCOPE_MESSAGE_SIZE];
     memcpy(bytes, magic, sizeof(magic));
-    put(bytes + 8, scope->role, 4);
+    put_u32_le(bytes + 8, scope->role);
     uint64_t started;
     int rc = dppd_recovery_now_ms(&started);
     if (rc == 0)
@@ -350,23 +337,23 @@ static int scope_exchange(struct dppd_recovery_scope *scope)
     if (rc != 0 || finished >= started + DPPD_SCOPE_TIMEOUT_MS)
         return rc != 0 ? rc : -ETIMEDOUT;
     if (memcmp(bytes, reply, 12) != 0 || memcmp(bytes + 16, reply + 16, 16) != 0 || !present(reply + 32) ||
-        get(reply + 64, 4) != (uint32_t)scope->supervisor || get(reply + 68, 4) != (uint32_t)getpid() ||
-        get(reply + 72, 4) != geteuid() || get(reply + 76, 4) != getegid())
+        get_u32_le(reply + 64) != (uint32_t)scope->supervisor || get_u32_le(reply + 68) != (uint32_t)getpid() ||
+        get_u32_le(reply + 72) != geteuid() || get_u32_le(reply + 76) != getegid())
         return -EPROTO;
     for (size_t i = 80; i < sizeof(reply); ++i)
         if (reply[i] != 0)
             return -EPROTO;
-    int32_t error = (int32_t)get(reply + 12, 4);
+    int32_t error = (int32_t)get_u32_le(reply + 12);
     if (error != 0)
         return error < 0 && error >= -4095 ? error : -EPROTO;
     struct stat current;
     if (stat("/proc/self/ns/net", &current) != 0)
         return -errno;
-    if ((uint64_t)current.st_dev != get(reply + 48, 8) || (uint64_t)current.st_ino != get(reply + 56, 8))
+    if ((uint64_t)current.st_dev != get_u64_le(reply + 48) || (uint64_t)current.st_ino != get_u64_le(reply + 56))
         return -EXDEV;
     if (present(scope->id) &&
-        (memcmp(scope->id, reply + 32, 16) != 0 || scope->netns_device != get(reply + 48, 8) ||
-            scope->netns_inode != get(reply + 56, 8)))
+        (memcmp(scope->id, reply + 32, 16) != 0 || scope->netns_device != get_u64_le(reply + 48) ||
+            scope->netns_inode != get_u64_le(reply + 56)))
         return -ESTALE;
     memcpy(scope->id, reply + 32, 16);
     scope->netns_device = current.st_dev;

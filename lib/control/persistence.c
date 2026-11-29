@@ -2,6 +2,7 @@
 #include "dppd/persistence.h"
 #include "persistence_codec.h"
 #include "crc32.h"
+#include "wire_le.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -57,49 +58,6 @@ static const uint8_t snapshot_magic[8] = {
     'E',
     '\0',
 };
-
-static void put_u16_le(uint8_t *output, uint16_t value)
-{
-    output[0] = (uint8_t)value;
-    output[1] = (uint8_t)(value >> 8);
-}
-
-/** 小端编码：低位字节放在前面，例如 0x12345678 → 78 56 34 12 */
-static void put_u32_le(uint8_t *output, uint32_t value)
-{
-    output[0] = (uint8_t)value;
-    output[1] = (uint8_t)(value >> 8);
-    output[2] = (uint8_t)(value >> 16);
-    output[3] = (uint8_t)(value >> 24);
-}
-
-static void put_u64_le(uint8_t *output, uint64_t value)
-{
-    uint8_t i;
-
-    for (i = 0; i < 8; ++i)
-        output[i] = (uint8_t)(value >> (8U * i));
-}
-
-static uint16_t get_u16_le(const uint8_t *input)
-{
-    return (uint16_t)input[0] | (uint16_t)((uint16_t)input[1] << 8);
-}
-
-static uint32_t get_u32_le(const uint8_t *input)
-{
-    return (uint32_t)input[0] | ((uint32_t)input[1] << 8) | ((uint32_t)input[2] << 16) | ((uint32_t)input[3] << 24);
-}
-
-static uint64_t get_u64_le(const uint8_t *input)
-{
-    uint64_t value = 0;
-    uint8_t i;
-
-    for (i = 0; i < 8; ++i)
-        value |= (uint64_t)input[i] << (8U * i);
-    return value;
-}
 
 /**
  * 将 rule 编码到调用方提供的 output，match_size 和 action_size 指定当前格式的槽位宽度

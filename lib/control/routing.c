@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "dppd/routing.h"
 #include "crc32.h"
+#include "wire_le.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -43,20 +44,6 @@ struct dppd_routing_service {
     uint8_t expected[DPPD_ROUTING_DUAL_FILE_SIZE];
 };
 
-static void put(uint8_t *target, uint64_t value, unsigned int width)
-{
-    for (unsigned int i = 0; i < width; ++i)
-        target[i] = (uint8_t)(value >> (8U * i));
-}
-
-static uint64_t get(const uint8_t *bytes, unsigned int width)
-{
-    uint64_t value = 0;
-    for (unsigned int i = 0; i < width; ++i)
-        value |= (uint64_t)bytes[i] << (8U * i);
-    return value;
-}
-
 static uint32_t checksum(const uint8_t *bytes, uint32_t size)
 {
     return dppd_crc32_record(bytes, size, 32, 4);
@@ -73,16 +60,16 @@ static uint32_t encode(const struct dppd_routing_service *service, const struct 
         : DPPD_ROUTING_FILE_SIZE;
     memset(bytes, 0, size);
     memcpy(bytes, "DPPIPV41", 8);
-    put(bytes + 8, size == DPPD_ROUTING_FILE_SIZE ? 1 : 2, 4);
-    put(bytes + 12, size, 4);
-    put(bytes + 16, configuration->generation, 8);
-    put(bytes + 24, configuration->route_count, 4);
-    put(bytes + 28, configuration->neighbor_count, 4);
-    put(bytes + 36, service->count, 4);
+    put_u32_le(bytes + 8, size == DPPD_ROUTING_FILE_SIZE ? 1 : 2);
+    put_u32_le(bytes + 12, size);
+    put_u64_le(bytes + 16, configuration->generation);
+    put_u32_le(bytes + 24, configuration->route_count);
+    put_u32_le(bytes + 28, configuration->neighbor_count);
+    put_u32_le(bytes + 36, service->count);
     for (uint16_t i = 0; i < service->count; ++i) {
         uint8_t *entry = bytes + HEADER_SIZE + i * BINDING_SIZE;
         const struct dppd_routing_binding *binding = &service->bindings[i];
-        put(entry, binding->port_id, 2);
+        put_u16_le(entry, binding->port_id);
         memcpy(entry + 8, binding->device, strlen(binding->device));
         memcpy(entry + 136, binding->driver, strlen(binding->driver));
         memcpy(entry + 200, binding->ifname, strlen(binding->ifname));
@@ -92,36 +79,36 @@ static uint32_t encode(const struct dppd_routing_service *service, const struct 
         const struct dppd_ipv4_route *route = &configuration->routes[i];
         memcpy(entry, &route->prefix_be, 4);
         memcpy(entry + 4, &route->gateway_be, 4);
-        put(entry + 8, route->port_id, 2);
+        put_u16_le(entry + 8, route->port_id);
         entry[10] = route->depth;
     }
     for (uint32_t i = 0; i < configuration->neighbor_count; ++i) {
         uint8_t *entry = bytes + NEIGHBOR_OFFSET + 16U * i;
         const struct dppd_ipv4_neighbor *neighbor = &configuration->neighbors[i];
         memcpy(entry, &neighbor->address_be, 4);
-        put(entry + 4, neighbor->port_id, 2);
+        put_u16_le(entry + 4, neighbor->port_id);
         memcpy(entry + 6, neighbor->mac, 6);
     }
     if (size == DPPD_ROUTING_DUAL_FILE_SIZE) {
-        put(bytes + 40, configuration->route6_count, 4);
-        put(bytes + 44, configuration->neighbor6_count, 4);
+        put_u32_le(bytes + 40, configuration->route6_count);
+        put_u32_le(bytes + 44, configuration->neighbor6_count);
         for (uint32_t i = 0; i < configuration->route6_count; ++i) {
             uint8_t *entry = bytes + ROUTE6_OFFSET + 40U * i;
             const struct dppd_ipv6_route *route = &configuration->routes6[i];
             memcpy(entry, route->prefix, 16);
             memcpy(entry + 16, route->gateway, 16);
-            put(entry + 32, route->port_id, 2);
+            put_u16_le(entry + 32, route->port_id);
             entry[34] = route->depth;
         }
         for (uint32_t i = 0; i < configuration->neighbor6_count; ++i) {
             uint8_t *entry = bytes + NEIGHBOR6_OFFSET + 24U * i;
             const struct dppd_ipv6_neighbor *neighbor = &configuration->neighbors6[i];
             memcpy(entry, neighbor->address, 16);
-            put(entry + 16, neighbor->port_id, 2);
+            put_u16_le(entry + 16, neighbor->port_id);
             memcpy(entry + 18, neighbor->mac, 6);
         }
     }
-    put(bytes + 32, checksum(bytes, size), 4);
+    put_u32_le(bytes + 32, checksum(bytes, size));
     return size;
 }
 
@@ -130,46 +117,46 @@ static int decode(struct dppd_routing_service *service, const uint8_t *bytes,
 {
     uint32_t size = service->expected_size;
     bool dual = size == DPPD_ROUTING_DUAL_FILE_SIZE;
-    if (memcmp(bytes, "DPPIPV41", 8) != 0 || get(bytes + 8, 4) != (dual ? 2U : 1U) || get(bytes + 12, 4) != size ||
-        get(bytes + 32, 4) != checksum(bytes, size) || get(bytes + 24, 4) > DPPD_IPV4_ROUTE_LIMIT ||
-        get(bytes + 28, 4) > DPPD_IPV4_NEIGHBOR_LIMIT ||
-        (dual && (get(bytes + 40, 4) > DPPD_IPV4_ROUTE_LIMIT || get(bytes + 44, 4) > DPPD_IPV4_NEIGHBOR_LIMIT)))
+    if (memcmp(bytes, "DPPIPV41", 8) != 0 || get_u32_le(bytes + 8) != (dual ? 2U : 1U) ||
+        get_u32_le(bytes + 12) != size || get_u32_le(bytes + 32) != checksum(bytes, size) ||
+        get_u32_le(bytes + 24) > DPPD_IPV4_ROUTE_LIMIT || get_u32_le(bytes + 28) > DPPD_IPV4_NEIGHBOR_LIMIT ||
+        (dual && (get_u32_le(bytes + 40) > DPPD_IPV4_ROUTE_LIMIT || get_u32_le(bytes + 44) > DPPD_IPV4_NEIGHBOR_LIMIT)))
         return -EBADMSG;
     memset(configuration, 0, sizeof(*configuration));
-    configuration->generation = get(bytes + 16, 8);
-    configuration->route_count = (uint32_t)get(bytes + 24, 4);
-    configuration->neighbor_count = (uint32_t)get(bytes + 28, 4);
+    configuration->generation = get_u64_le(bytes + 16);
+    configuration->route_count = get_u32_le(bytes + 24);
+    configuration->neighbor_count = get_u32_le(bytes + 28);
     for (uint32_t i = 0; i < configuration->route_count; ++i) {
         const uint8_t *entry = bytes + ROUTE_OFFSET + 16U * i;
         struct dppd_ipv4_route *route = &configuration->routes[i];
         memcpy(&route->prefix_be, entry, 4);
         memcpy(&route->gateway_be, entry + 4, 4);
-        route->port_id = (uint16_t)get(entry + 8, 2);
+        route->port_id = get_u16_le(entry + 8);
         route->depth = entry[10];
     }
     for (uint32_t i = 0; i < configuration->neighbor_count; ++i) {
         const uint8_t *entry = bytes + NEIGHBOR_OFFSET + 16U * i;
         struct dppd_ipv4_neighbor *neighbor = &configuration->neighbors[i];
         memcpy(&neighbor->address_be, entry, 4);
-        neighbor->port_id = (uint16_t)get(entry + 4, 2);
+        neighbor->port_id = get_u16_le(entry + 4);
         memcpy(neighbor->mac, entry + 6, 6);
     }
     if (dual) {
-        configuration->route6_count = (uint32_t)get(bytes + 40, 4);
-        configuration->neighbor6_count = (uint32_t)get(bytes + 44, 4);
+        configuration->route6_count = get_u32_le(bytes + 40);
+        configuration->neighbor6_count = get_u32_le(bytes + 44);
         for (uint32_t i = 0; i < configuration->route6_count; ++i) {
             const uint8_t *entry = bytes + ROUTE6_OFFSET + 40U * i;
             struct dppd_ipv6_route *route = &configuration->routes6[i];
             memcpy(route->prefix, entry, 16);
             memcpy(route->gateway, entry + 16, 16);
-            route->port_id = (uint16_t)get(entry + 32, 2);
+            route->port_id = get_u16_le(entry + 32);
             route->depth = entry[34];
         }
         for (uint32_t i = 0; i < configuration->neighbor6_count; ++i) {
             const uint8_t *entry = bytes + NEIGHBOR6_OFFSET + 24U * i;
             struct dppd_ipv6_neighbor *neighbor = &configuration->neighbors6[i];
             memcpy(neighbor->address, entry, 16);
-            neighbor->port_id = (uint16_t)get(entry + 16, 2);
+            neighbor->port_id = get_u16_le(entry + 16);
             memcpy(neighbor->mac, entry + 18, 6);
         }
     }

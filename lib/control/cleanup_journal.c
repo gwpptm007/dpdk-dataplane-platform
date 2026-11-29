@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "dppd/cleanup_journal.h"
 #include "crc32.h"
+#include "wire_le.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -13,20 +14,6 @@
 
 static const unsigned char magic[8] = {'D', 'P', 'P', 'C', 'L', 'N', '1', 0};
 
-static void put(unsigned char *target, uint64_t value, unsigned int width)
-{
-    for (unsigned int i = 0; i < width; ++i)
-        target[i] = (unsigned char)(value >> (8U * i));
-}
-
-static uint64_t get(const unsigned char *bytes, unsigned int width)
-{
-    uint64_t value = 0;
-    for (unsigned int i = 0; i < width; ++i)
-        value |= (uint64_t)bytes[i] << (8U * i);
-    return value;
-}
-
 /** CRC 只发现损坏，私有目录和活着的受控作用域才承担权限边界 */
 static uint32_t checksum(const unsigned char bytes[DPPD_CLEANUP_JOURNAL_SIZE])
 {
@@ -38,23 +25,23 @@ static void encode(const struct dppd_cleanup_journal *journal, unsigned char byt
 {
     memset(bytes, 0, DPPD_CLEANUP_JOURNAL_SIZE);
     memcpy(bytes, magic, sizeof(magic));
-    put(bytes + 8, 1, 4);
-    put(bytes + 12, DPPD_CLEANUP_JOURNAL_SIZE, 4);
-    put(bytes + 16, journal->count, 4);
-    put(bytes + 24, journal->sequence, 8);
-    put(bytes + 32, journal->recovery_device, 8);
-    put(bytes + 40, journal->recovery_inode, 8);
-    put(bytes + 48, journal->revision, 8);
-    put(bytes + 56, journal->recovery_crc, 4);
+    put_u32_le(bytes + 8, 1);
+    put_u32_le(bytes + 12, DPPD_CLEANUP_JOURNAL_SIZE);
+    put_u32_le(bytes + 16, journal->count);
+    put_u64_le(bytes + 24, journal->sequence);
+    put_u64_le(bytes + 32, journal->recovery_device);
+    put_u64_le(bytes + 40, journal->recovery_inode);
+    put_u64_le(bytes + 48, journal->revision);
+    put_u32_le(bytes + 56, journal->recovery_crc);
     memcpy(bytes + 64, journal->scope, 16);
     memcpy(bytes + 80, journal->session, 16);
     for (uint32_t i = 0; i < journal->count; ++i) {
         unsigned char *entry = bytes + 128 + 16U * i;
-        put(entry, journal->entries[i].attempt, 8);
-        put(entry + 8, journal->entries[i].state, 4);
-        put(entry + 12, (uint32_t)journal->entries[i].error, 4);
+        put_u64_le(entry, journal->entries[i].attempt);
+        put_u32_le(entry + 8, journal->entries[i].state);
+        put_u32_le(entry + 12, (uint32_t)journal->entries[i].error);
     }
-    put(bytes + 20, checksum(bytes), 4);
+    put_u32_le(bytes + 20, checksum(bytes));
 }
 
 static bool valid_entry(enum dppd_cleanup_state state, int error)
@@ -171,7 +158,7 @@ int dppd_cleanup_journal_open(struct dppd_cleanup_journal *journal, const struct
         return size < 0 ? -errno : -EIO;
     journal->recovery_device = info.st_dev;
     journal->recovery_inode = info.st_ino;
-    journal->recovery_crc = (uint32_t)get(header + 28, 4);
+    journal->recovery_crc = get_u32_le(header + 28);
     memcpy(journal->scope, scope->id, 16);
     memcpy(journal->session, guard->record.monitor_session, 16);
     for (uint32_t i = 0; i < journal->count; ++i) {
@@ -200,17 +187,17 @@ int dppd_cleanup_journal_open(struct dppd_cleanup_journal *journal, const struct
     }
     encode(journal, canonical);
     /* 绑定字段必须与当前恢复事故完全相同，序号和进展槽位单独解码 */
-    if (memcmp(bytes, canonical, 20) != 0 || get(bytes + 20, 4) != checksum(bytes) ||
-        memcmp(bytes + 32, canonical + 32, 96) != 0 || get(bytes + 24, 8) == 0) {
+    if (memcmp(bytes, canonical, 20) != 0 || get_u32_le(bytes + 20) != checksum(bytes) ||
+        memcmp(bytes + 32, canonical + 32, 96) != 0 || get_u64_le(bytes + 24) == 0) {
         rc = -ESTALE;
         goto fail;
     }
-    journal->sequence = get(bytes + 24, 8);
+    journal->sequence = get_u64_le(bytes + 24);
     for (uint32_t i = 0; i < journal->count; ++i) {
         const unsigned char *entry = bytes + 128 + 16U * i;
-        enum dppd_cleanup_state state = (enum dppd_cleanup_state)get(entry + 8, 4);
-        int error = (int32_t)get(entry + 12, 4);
-        if (get(entry, 8) != journal->entries[i].attempt || !valid_entry(state, error)) {
+        enum dppd_cleanup_state state = (enum dppd_cleanup_state)get_u32_le(entry + 8);
+        int error = (int32_t)get_u32_le(entry + 12);
+        if (get_u64_le(entry) != journal->entries[i].attempt || !valid_entry(state, error)) {
             rc = -EBADMSG;
             goto fail;
         }

@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "dppd/recovery_cleanup.h"
+#include "wire_le.h"
 #include "dppd/cleanup_journal.h"
 #include "dppd/monitor_channel.h"
 #include "dppd/recovery_plan.h"
@@ -95,12 +96,8 @@ static int preflight(struct dppd_recovery_guard *guard, struct dppd_recovery_sco
         ssize_t size = pread(guard->fd, crc, sizeof(crc), 28);
         if (size != sizeof(crc))
             rc = size < 0 ? -errno : -EIO;
-        else {
-            uint32_t current =
-                (uint32_t)crc[0] | (uint32_t)crc[1] << 8 | (uint32_t)crc[2] << 16 | (uint32_t)crc[3] << 24;
-            if (current != journal->recovery_crc)
-                rc = -ESTALE;
-        }
+        else if (get_u32_le(crc) != journal->recovery_crc)
+            rc = -ESTALE;
     }
     return rc;
 }
