@@ -59,7 +59,7 @@ pattern[2]
 
 ## 6.3 怎样查询驱动支持情况
 
-6.2 的校验是事务里的一个阶段。这里沿用同样的 UDP 9000 丢弃条件，从管理命令 `probe-filter` 单独询问网口 0 的驱动。它把端口、规则和 `refresh` 放进 `CAPABILITY_PROBE` 请求。服务端进入 `dppd_control_probe_rule()`，检查端口和规则，随后把规则副本交给探测缓存。 [构造探测请求](../../app/dppctl/main.c#L1041) · [服务端分发](../../lib/management/server.c#L612) · [调用缓存查询](../../lib/control/control.c#L435)
+6.2 的校验是事务里的一个阶段。这里沿用同样的 UDP 9000 丢弃条件，从管理命令 `probe-filter` 单独询问网口 0 的驱动。它把端口、规则和 `refresh` 放进 `CAPABILITY_PROBE` 请求。服务端进入 `dppd_control_probe_rule()`，检查端口和规则，随后把规则副本交给探测缓存。 [构造探测请求](../../app/dppctl/main.c#L1028) · [服务端分发](../../lib/management/server.c#L612) · [调用缓存查询](../../lib/control/control.c#L435)
 
 ```text
 dppctl probe-filter 20 0 udp any any any 9000 drop
@@ -69,7 +69,7 @@ dppctl probe-filter 20 0 udp any any any 9000 drop
                     └─────────────────────────── 规则 ID
 ```
 
-第一次查询时，假设驱动返回 `0`，输出会是 `hardware=supported cached=no`。5 秒内再发同一个查询，如果网口的 `epoch` 没变，就返回 `cached=yes`。命令尾部加 `refresh` 会重新问驱动，即使之前的答复仍在有效期内。 [缓存过期时间](../../include/dppd/capability.h#L11) · [缓存命中条件](../../lib/offload/capability.c#L230) · [CLI 输出字段](../../app/dppctl/main.c#L1816)
+第一次查询时，假设驱动返回 `0`，输出会是 `hardware=supported cached=no`。5 秒内再发同一个查询，如果网口的 `epoch` 没变，就返回 `cached=yes`。命令尾部加 `refresh` 会重新问驱动，即使之前的答复仍在有效期内。 [缓存过期时间](../../include/dppd/capability.h#L11) · [缓存命中条件](../../lib/offload/capability.c#L230) · [CLI 输出字段](../../app/dppctl/main.c#L1803)
 
 ```text
 有相同规则的有效答复，epoch 相同且未要求刷新
@@ -121,7 +121,7 @@ dppctl probe-filter 20 0 udp any any any 9000 drop
   └─ bytes = 126      驱动报告累计 126 字节（举例）
 ```
 
-控制面先读本地对象和引用数，再用网口号和 `opaque` 调用 `rte_flow_action_handle_query()`。驱动用 `hits_set` 和 `bytes_set` 表示两个值是否有效。两个标志都置位时才写出计数，缺任何一项返回 `-ENODATA`。查询结构的 `reset` 保持为 0，因此查询后计数继续累积。 [本地引用数](../../lib/offload/rte_flow_backend.c#L964) · [读取驱动累计值](../../lib/offload/shared_count.c#L62) · [CLI 输出](../../app/dppctl/main.c#L1685) · [DPDK 计数查询字段](https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html#action-count)
+控制面先读本地对象和引用数，再用网口号和 `opaque` 调用 `rte_flow_action_handle_query()`。驱动用 `hits_set` 和 `bytes_set` 表示两个值是否有效。两个标志都置位时才写出计数，缺任何一项返回 `-ENODATA`。查询结构的 `reset` 保持为 0，因此查询后计数继续累积。 [本地引用数](../../lib/offload/rte_flow_backend.c#L964) · [读取驱动累计值](../../lib/offload/shared_count.c#L62) · [CLI 输出](../../app/dppctl/main.c#L1672) · [DPDK 计数查询字段](https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html#action-count)
 
 ### 先删引用它的规则，再删计数器
 

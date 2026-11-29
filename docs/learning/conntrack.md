@@ -235,9 +235,9 @@ dppctl conntrack-list [AFTER_ID [REVISION [EPOCH]]]
   → dppctl_conntrack_print 显示结果
 ```
 
-首页可以只传命令名。`initialize_request()` 已清零整个请求，所以三个分页字段都是 `0`。续页按 `AFTER_ID`、`REVISION`、`EPOCH` 的顺序放进 `request.payload.conntrack`，主线程再从这些具名字段取出参数。 [命令构造](../../app/dppctl/conntrack_cli.c#L250) · [清零请求](../../app/dppctl/main.c#L469) · [收发请求](../../app/dppctl/main.c#L501)
+首页可以只传命令名。`initialize_request()` 已清零整个请求，所以三个分页字段都是 `0`。续页按 `AFTER_ID`、`REVISION`、`EPOCH` 的顺序放进 `request.payload.conntrack`，主线程再从这些具名字段取出参数。 [命令构造](../../app/dppctl/conntrack_cli.c#L241) · [清零请求](../../app/dppctl/main.c#L459) · [收发请求](../../app/dppctl/main.c#L491)
 
-普通模式由 `server.c` 查询 `control->conntrack`，可只带修订号续查，带 `epoch` 时同时核对实例。统一配置模式通过 `flow_store` 使用带版本校验的查询，续页必须同时带上 `revision` 和 `epoch`。两条路径都把结果写到 `response.payload.connections`。 [接收与分发](../../lib/management/server.c#L908) · [普通入口](../../lib/management/server.c#L727) · [统一配置入口](../../lib/management/flow_management.c#L191) · [flow store 取会话表](../../lib/control/flow_store.c#L1004)
+普通模式由 `server.c` 查询 `control->conntrack`，可只带修订号续查，带 `epoch` 时同时核对实例。统一配置模式通过 `flow_store` 使用带版本校验的查询，续页必须同时带上 `revision` 和 `epoch`。两条路径都把结果写到 `response.payload.connections`。 [接收与分发](../../lib/management/server.c#L908) · [普通入口](../../lib/management/server.c#L727) · [统一配置入口](../../lib/management/flow_management.c#L210) · [flow store 取会话表](../../lib/control/flow_store.c#L1004)
 
 ### 为什么要用上一页的版本续查
 
@@ -255,7 +255,7 @@ dppctl conntrack-list [AFTER_ID [REVISION [EPOCH]]]
 
 ### 一行会话信息怎么看
 
-下面摘出上一节 IPv6 SNAT 会话的一行关键字段，计数和时间采用示例值。 [CLI 输出](../../app/dppctl/conntrack_cli.c#L513)
+下面摘出上一节 IPv6 SNAT 会话的一行关键字段，计数和时间采用示例值。 [CLI 输出](../../app/dppctl/conntrack_cli.c#L506)
 
 ```text
 session id=9 protocol=17 state=established tcp=none ingress=0 egress=1 nat=yes
@@ -265,6 +265,6 @@ family=ipv6 kind=snat dnat-rule=0
 packets=1/1 bytes=128/128 last-seen-ms=2500 expires-ms=4500
 ```
 
-`original` 是正向请求改写前的五元组，`translated` 是改写后的五元组。`packets` 和 `bytes` 的斜杠前是正向、后是回包。`state=established` 来自 `seen_reply`，这条会话的协议是 UDP，所以 `tcp=none`。两个毫秒值来自服务端同一个单调时钟，这里的过期时间比最后一次成功提交晚 2000 毫秒。 [格式化地址和端口](../../app/dppctl/conntrack_cli.c#L313) · [格式化计数和时间](../../app/dppctl/conntrack_cli.c#L531)
+`original` 是正向请求改写前的五元组，`translated` 是改写后的五元组。`packets` 和 `bytes` 的斜杠前是正向、后是回包。`state=established` 来自 `seen_reply`，这条会话的协议是 UDP，所以 `tcp=none`。两个毫秒值来自服务端同一个单调时钟，这里的过期时间比最后一次成功提交晚 2000 毫秒。 [格式化地址和端口](../../app/dppctl/conntrack_cli.c#L306) · [格式化计数和时间](../../app/dppctl/conntrack_cli.c#L524)
 
 下一章回到主线程，沿 `device-reset` 查看设备事件和 worker 生命周期怎样接到网口复位。 [5.1 设备复位前怎样确认事件并停止收发](device-recovery.md#51-设备复位前怎样确认事件并停止收发)

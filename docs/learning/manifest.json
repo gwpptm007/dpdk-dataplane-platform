@@ -447,66 +447,66 @@
     {
       "file": "app/dppctl/main.c",
       "fn": "main",
-      "line": 2095,
-      "endLine": 2107,
+      "line": 2082,
+      "endLine": 2094,
       "code": "    rc = build_request(argc - argument, argv + argument, &request);\n    if (rc != 0) {\n        print_usage(argv[0]);\n        return EXIT_FAILURE;\n    }\n    if (json_output && !dppctl_json_supported(request.operation)) {\n        fprintf(stderr, \"dppctl: JSON output is not supported for this operation\\n\");\n        return EXIT_FAILURE;\n    }\n    /** 参数校验已通过，此时可以安全读取命令名，health 查询不会因 ready=no 自行失败 */\n    require_ready = request.operation == DPPD_MANAGEMENT_HEALTH_GET && strcmp(argv[argument], \"ready\") == 0;\n    rc = exchange(socket_path, &request, &response);\n    if (rc != 0) {",
-      "sourceHref": "sources/app__dppctl__main.c.html#L2095"
+      "sourceHref": "sources/app__dppctl__main.c.html#L2082"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "build_request",
-      "line": 1006,
-      "endLine": 1007,
+      "line": 996,
+      "endLine": 997,
       "code": "    if (argc >= 1 && (strcmp(argv[0], \"acl-set\") == 0 || strcmp(argv[0], \"acl6-set\") == 0))\n        return build_acl_request(argc, argv, request);",
-      "sourceHref": "sources/app__dppctl__main.c.html#L1006"
+      "sourceHref": "sources/app__dppctl__main.c.html#L996"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "build_acl_request",
-      "line": 635,
-      "endLine": 655,
+      "line": 625,
+      "endLine": 645,
       "code": "    initialize_request(request, DPPD_MANAGEMENT_RULE_APPLY);\n    /**\n     * 本例的输出直接写进 request，rule 指针只是定位其中的完整规则，不另建副本\n     * request\n     * ├─ operation = RULE_APPLY，告诉服务端这是规则创建或更新请求\n     * └─ payload.apply\n     *    ├─ install_port_id       → 安装入口，本例为 0\n     *    ├─ expected_generation   → 预期旧版本，本例为 0，要求新建\n     *    └─ rule ← 下方 rule 指针 → ID、优先级、匹配条件和动作\n     * 请求头标识如何解释数据，payload 保存该操作的具体输入\n     */\n    struct dppd_rule *rule = &request->payload.apply.rule;\n    uint64_t port, priority, protocol;\n    if (parse_u64(argv[1], 1, UINT64_MAX, &rule->id) != 0 || parse_u64(argv[2], 0, UINT16_MAX - 1U, &port) != 0 ||\n        parse_u64(argv[3], 0, UINT64_MAX - 1U, &request->payload.apply.expected_generation) != 0 ||\n        parse_u64(argv[4], 0, UINT32_MAX, &priority) != 0)\n        return -EINVAL;\n    request->payload.apply.install_port_id = (uint16_t)port;\n    rule->domain = DPPD_RULE_DOMAIN_INGRESS;\n    rule->fallback = DPPD_FALLBACK_SOFTWARE_ONLY;\n    rule->priority = (uint32_t)priority;",
-      "sourceHref": "sources/app__dppctl__main.c.html#L635"
+      "sourceHref": "sources/app__dppctl__main.c.html#L625"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "initialize_request",
-      "line": 469,
-      "endLine": 484,
+      "line": 459,
+      "endLine": 474,
       "code": "static void initialize_request(struct dppd_management_request *request, enum dppd_management_operation operation)\n{\n    struct timespec now;\n\n    /* 清零整个结构也会清零 union padding/reserved，确保本地 ABI 报文可重复 */\n    memset(request, 0, sizeof(*request));\n    (void)clock_gettime(CLOCK_MONOTONIC, &now);\n    request->version = DPPD_MANAGEMENT_VERSION;\n    request->operation = operation;\n    request->size = sizeof(*request);\n    /*\n     * 当前客户端一次只保持一个在途请求，不需要全局唯一 ID；PID 与单调时钟\n     * 纳秒部分足以发现串线响应。服务端只回显，不把该值作为幂等键\n     */\n    request->request_id = ((uint64_t)(uint32_t)getpid() << 32) ^ (uint64_t)now.tv_nsec;\n}",
-      "sourceHref": "sources/app__dppctl__main.c.html#L469"
+      "sourceHref": "sources/app__dppctl__main.c.html#L459"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "build_acl_request",
-      "line": 684,
-      "endLine": 691,
+      "line": 674,
+      "endLine": 681,
       "code": "    if (strcmp(argv[5], \"udp\") == 0 || strcmp(argv[5], \"tcp\") == 0) {\n        transport->type = strcmp(argv[5], \"udp\") == 0 ? DPPD_MATCH_UDP_RANGE : DPPD_MATCH_TCP_RANGE;\n        if (parse_acl_range(argv[8], &transport->spec.range.src_first_be, &transport->spec.range.src_last_be) != 0 ||\n            parse_acl_range(argv[9], &transport->spec.range.dst_first_be, &transport->spec.range.dst_last_be) != 0)\n            return -EINVAL;\n        rule->nb_matches++;\n    } else {\n        if (strcmp(argv[8], \"any\") != 0 || strcmp(argv[9], \"any\") != 0)",
-      "sourceHref": "sources/app__dppctl__main.c.html#L684"
+      "sourceHref": "sources/app__dppctl__main.c.html#L674"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "build_acl_request",
-      "line": 701,
-      "endLine": 707,
+      "line": 691,
+      "endLine": 697,
       "code": "    if (strcmp(argv[10], \"allow\") != 0 && strcmp(argv[10], \"drop\") != 0)\n        return -EINVAL;\n    for (int i = 11; i < argc; ++i)\n        if (strcmp(argv[i], \"count\") != 0 && strncmp(argv[i], \"mark:\", 5) != 0 && strncmp(argv[i], \"state:\", 6) != 0)\n            return -EINVAL;\n    int rc = build_filter_actions(argc, argv, 10, rule);\n    return rc;",
-      "sourceHref": "sources/app__dppctl__main.c.html#L701"
+      "sourceHref": "sources/app__dppctl__main.c.html#L691"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "build_filter_actions",
-      "line": 452,
-      "endLine": 467,
+      "line": 442,
+      "endLine": 457,
       "code": "    rule->nb_actions = 0;\n    if (has_mark) {\n        rule->actions[rule->nb_actions].type = DPPD_ACTION_MARK;\n        rule->actions[rule->nb_actions].conf.mark_id = mark_id;\n        rule->nb_actions++;\n    }\n    if (has_count) {\n        rule->actions[rule->nb_actions].type = DPPD_ACTION_COUNT;\n        rule->nb_actions++;\n    }\n    rule->actions[rule->nb_actions].type = fate_type;\n    if (fate_type == DPPD_ACTION_QUEUE)\n        rule->actions[rule->nb_actions].conf.queue_id = queue_id;\n    rule->nb_actions++;\n    return 0;\n}",
-      "sourceHref": "sources/app__dppctl__main.c.html#L452"
+      "sourceHref": "sources/app__dppctl__main.c.html#L442"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "exchange",
-      "line": 514,
-      "endLine": 536,
+      "line": 504,
+      "endLine": 526,
       "code": "    fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);\n    if (fd < 0)\n        return -errno;\n    memset(&address, 0, sizeof(address));\n    address.sun_family = AF_UNIX;\n    memcpy(address.sun_path, socket_path, path_length + 1U);\n    if (connect(fd, (const struct sockaddr *)&address, sizeof(address)) != 0) {\n        error = -errno;\n        close(fd);\n        return error;\n    }\n\n    /* SOCK_SEQPACKET 保留消息边界；短发送或短响应都视为协议损坏 */\n    bytes = send(fd, request, sizeof(*request), MSG_NOSIGNAL);\n    if (bytes != (ssize_t)sizeof(*request)) {\n        error = bytes < 0 ? -errno : -EMSGSIZE;\n        close(fd);\n        return error;\n    }\n    bytes = recv(fd, response, sizeof(*response), 0);\n    if (bytes != (ssize_t)sizeof(*response)) {\n        error = bytes < 0 ? -errno : -EMSGSIZE;\n        close(fd);",
-      "sourceHref": "sources/app__dppctl__main.c.html#L514"
+      "sourceHref": "sources/app__dppctl__main.c.html#L504"
     },
     {
       "file": "app/dppd/main.c",
@@ -807,18 +807,18 @@
     {
       "file": "app/dppctl/main.c",
       "fn": "exchange",
-      "line": 533,
-      "endLine": 547,
+      "line": 523,
+      "endLine": 537,
       "code": "    bytes = recv(fd, response, sizeof(*response), 0);\n    if (bytes != (ssize_t)sizeof(*response)) {\n        error = bytes < 0 ? -errno : -EMSGSIZE;\n        close(fd);\n        return error;\n    }\n    close(fd);\n    /*\n     * transport 成功并不代表响应属于本请求。四项头字段全部匹配后，调用方才能\n     * 按 operation 解释 union；否则返回 -EPROTO，绝不展示可能错位的 payload\n     */\n    if (response->version != DPPD_MANAGEMENT_VERSION || response->size != sizeof(*response) ||\n        response->operation != request->operation || response->request_id != request->request_id)\n        return -EPROTO;\n    return 0;",
-      "sourceHref": "sources/app__dppctl__main.c.html#L533"
+      "sourceHref": "sources/app__dppctl__main.c.html#L523"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "main",
-      "line": 2116,
-      "endLine": 2122,
+      "line": 2103,
+      "endLine": 2109,
       "code": "    if (response.status != 0) {\n        int status = response.status;\n\n        if ((response.operation == DPPD_MANAGEMENT_REQUEST_SUBMIT ||\n                response.operation == DPPD_MANAGEMENT_REQUEST_GET) &&\n            response.payload.durable_result.key.client != 0)\n            (void)print_response(&response);",
-      "sourceHref": "sources/app__dppctl__main.c.html#L2116"
+      "sourceHref": "sources/app__dppctl__main.c.html#L2103"
     },
     {
       "file": "lib/dataplane/software_backend.c",

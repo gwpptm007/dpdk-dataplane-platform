@@ -18,7 +18,7 @@ dppctl apply-filter 20 0 0   udp any any any 9000 drop
 | `acl-set` | 目的端口范围 `[9000, 9000]`，优先级在协议前显式给出 | `SOFTWARE_ONLY`，由软件查表 |
 | `apply-filter` | 目的端口 9000，掩码 `0xffff` | 默认 `PREFER_HARDWARE`，由规划和驱动校验决定是否向驱动安装 |
 
-两条命令都把规则放进 `RULE_APPLY` 请求，经 `exchange()` 通过本地 Unix socket 发给 `dppd`。服务端的分发进入 `dppd_control_apply()`，随后 `control_apply_impl()` 把规则及当前配置交给 `dppd_plan_rule()`。安装事务按 `plan.backend` 选择回调。 [构造软件 ACL](../../app/dppctl/main.c#L631) · [构造普通过滤规则](../../app/dppctl/main.c#L1326) · [通过 socket 发送](../../app/dppctl/main.c#L527) · [服务端分发](../../lib/management/server.c#L513) · [执行规划](../../lib/control/planner.c#L61) · [按计划安装](../../lib/control/control.c#L892)
+两条命令都把规则放进 `RULE_APPLY` 请求，经 `exchange()` 通过本地 Unix socket 发给 `dppd`。服务端的分发进入 `dppd_control_apply()`，随后 `control_apply_impl()` 把规则及当前配置交给 `dppd_plan_rule()`。安装事务按 `plan.backend` 选择回调。 [构造软件 ACL](../../app/dppctl/main.c#L621) · [构造普通过滤规则](../../app/dppctl/main.c#L1313) · [通过 socket 发送](../../app/dppctl/main.c#L517) · [服务端分发](../../lib/management/server.c#L513) · [执行规划](../../lib/control/planner.c#L61) · [按计划安装](../../lib/control/control.c#L892)
 
 `apply-filter` 最终显示 `backend=software` 时，可以沿两条路径查原因：
 
@@ -57,4 +57,4 @@ dppctl apply-filter 20 0 0   udp any any any 9000 drop
 
 1. `backend` 来自指定 ID 和版本的实际安装记录，`fallback` 是规则策略。进一步区分原因时，看第一次 `dppd_plan_rule()` 选了什么，以及事务是否进入校验失败后的重新规划分支。 [状态查询](../../lib/control/control.c#L1635) · [第一次规划](../../lib/control/control.c#L892) · [重新规划](../../lib/control/control.c#L916)
 2. `dppd_pipeline_decide_counted()` 设 `DROP` 和 `DPPD_DROP_POLICY`。`process_batch()` 读到决定后释放当前 `rx[i]`。 [策略判定](../../lib/dataplane/pipeline.c#L40) · [释放位置](../../lib/dataplane/worker.c#L481)
-3. 对照 `state`、`phase`、`last-error` 和 `cleanup-error`，再看 `desired-rules`、`actual-rules` 与网口阶段位图。若状态已是 `isolated`，这些字段能缩小范围，进一步对照复位失败记录定位具体调用。 [状态输出](../../app/dppctl/main.c#L1996) · [复位状态采集](../../lib/runtime/device_recovery.c#L310) · [失败场景对照](device-recovery.md#56-设备复位失败后怎样判断能否重试)
+3. 对照 `state`、`phase`、`last-error` 和 `cleanup-error`，再看 `desired-rules`、`actual-rules` 与网口阶段位图。若状态已是 `isolated`，这些字段能缩小范围，进一步对照复位失败记录定位具体调用。 [状态输出](../../app/dppctl/main.c#L1983) · [复位状态采集](../../lib/runtime/device_recovery.c#L310) · [失败场景对照](device-recovery.md#56-设备复位失败后怎样判断能否重试)
