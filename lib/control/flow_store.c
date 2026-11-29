@@ -1575,6 +1575,31 @@ int dppd_flow_store_request_get(struct dppd_flow_store *s, struct dppd_flow_requ
     return rc;
 }
 
+/** 替换配置前核对服务任务与统一版本，检查顺序决定持久回执中的错误码 */
+static int check_replacement_revision(struct dppd_flow_store *s, uint64_t expected)
+{
+    struct dppd_flow_service_status status;
+    int rc = dppd_flow_service_status(s->service, &status);
+    if (rc != 0)
+        return rc;
+    if (status.jobs != 0 || status.isolated)
+        return -EBUSY;
+    if (expected != status.revision)
+        return -ESTALE;
+    return status.revision >= UINT64_MAX - 1U ? -EOVERFLOW : 0;
+}
+
+/** 发布结果和配置一起落盘。flush 记录持久化错误，回执继续反映实际发布结果 */
+static void finish_replacement(struct dppd_flow_store *s, struct dppd_flow_request_record *record, int rc)
+{
+    record->result.phase = DPPD_FLOW_REQUEST_DONE;
+    record->result.status = rc;
+    record->result.applied = rc == 0;
+    record->result.revision = s->state->revision;
+    s->requests_dirty = true;
+    (void)flush(s);
+}
+
 /** 候选表已经完整构建才推进统一版本，此回调成功后路由发布不再进行可能失败的分配 */
 static int routing_publish(void *context, const struct dppd_ipv4_configuration *candidate)
 {
@@ -1591,29 +1616,17 @@ static int routing_publish(void *context, const struct dppd_ipv4_configuration *
 static void routing_replace_locked(struct dppd_flow_store *s, const struct dppd_flow_request *request,
     struct dppd_flow_request_record *record)
 {
-    struct dppd_flow_service_status status;
     int rc = writable(s);
     if (rc == 0 && s->router == NULL)
         rc = -ENOTSUP;
     if (rc == 0)
-        rc = dppd_flow_service_status(s->service, &status);
-    if (rc == 0 && (status.jobs != 0 || status.isolated))
-        rc = -EBUSY;
-    if (rc == 0 && request->expected_revision != status.revision)
-        rc = -ESTALE;
-    if (rc == 0 && status.revision >= UINT64_MAX - 1U)
-        rc = -EOVERFLOW;
+        rc = check_replacement_revision(s, request->expected_revision);
     if (rc == 0)
         rc = dppd_ipv4_router_replace(s->router, s->state->routing->configuration.generation,
             &request->payload.routing, routing_publish, s);
-    record->result.phase = DPPD_FLOW_REQUEST_DONE;
-    record->result.status = rc;
-    record->result.applied = rc == 0;
-    record->result.revision = s->state->revision;
     if (s->state->routing != NULL)
         record->result.generations[0] = s->state->routing->configuration.generation;
-    s->requests_dirty = true;
-    (void)flush(s);
+    finish_replacement(s, record, rc);
 }
 
 struct conntrack_publish_context {
@@ -1637,15 +1650,10 @@ static int conntrack_publish(void *context)
 static void conntrack_replace_locked(struct dppd_flow_store *s, const struct dppd_flow_request *request,
     struct dppd_flow_request_record *record)
 {
-    struct dppd_flow_service_status status;
     int rc = writable(s);
     if (rc == 0)
-        rc = dppd_flow_service_status(s->service, &status);
-    if (rc == 0 && (status.jobs != 0 || status.isolated))
-        rc = -EBUSY;
-    if (rc == 0 && request->expected_revision != status.revision)
-        rc = -ESTALE;
-    if (rc == 0 && (status.revision >= UINT64_MAX - 1U || s->state->conntrack->generation >= UINT64_MAX - 1U))
+        rc = check_replacement_revision(s, request->expected_revision);
+    if (rc == 0 && s->state->conntrack->generation >= UINT64_MAX - 1U)
         rc = -EOVERFLOW;
     struct conntrack_publish_context context = {.store = s,
         .candidate = {.generation = s->state->conntrack->generation + 1U, .policy = request->payload.conntrack.policy}};
@@ -1655,13 +1663,8 @@ static void conntrack_replace_locked(struct dppd_flow_store *s, const struct dpp
         rc = dppd_conntrack_replace(s->conntrack, &context.candidate.policy, request->payload.conntrack.reset_sessions,
             request->payload.conntrack.expected_session_epoch, request->payload.conntrack.expected_session_revision,
             conntrack_publish, &context);
-    record->result.phase = DPPD_FLOW_REQUEST_DONE;
-    record->result.status = rc;
-    record->result.applied = rc == 0;
-    record->result.revision = s->state->revision;
     record->result.generations[0] = s->state->conntrack->generation;
-    s->requests_dirty = true;
-    (void)flush(s);
+    finish_replacement(s, record, rc);
 }
 
 struct nd6_publish_context {
@@ -1685,15 +1688,10 @@ static int nd6_publish(void *context)
 static void nd6_replace_locked(struct dppd_flow_store *s, const struct dppd_flow_request *request,
     struct dppd_flow_request_record *record)
 {
-    struct dppd_flow_service_status status;
     int rc = writable(s);
     if (rc == 0)
-        rc = dppd_flow_service_status(s->service, &status);
-    if (rc == 0 && (status.jobs != 0 || status.isolated))
-        rc = -EBUSY;
-    if (rc == 0 && request->expected_revision != status.revision)
-        rc = -ESTALE;
-    if (rc == 0 && (status.revision >= UINT64_MAX - 1U || s->state->nd6->generation >= UINT64_MAX - 1U))
+        rc = check_replacement_revision(s, request->expected_revision);
+    if (rc == 0 && s->state->nd6->generation >= UINT64_MAX - 1U)
         rc = -EOVERFLOW;
     struct nd6_publish_context context = {.store = s,
         .candidate = {.generation = s->state->nd6->generation + 1U, .policy = request->payload.nd6.policy}};
@@ -1703,13 +1701,8 @@ static void nd6_replace_locked(struct dppd_flow_store *s, const struct dppd_flow
         rc = dppd_nd6_replace(s->nd6, &context.candidate.policy, request->payload.nd6.reset_neighbors,
             request->payload.nd6.expected_neighbor_epoch, request->payload.nd6.expected_neighbor_revision,
             now_ns() / UINT64_C(1000000), nd6_publish, &context);
-    record->result.phase = DPPD_FLOW_REQUEST_DONE;
-    record->result.status = rc;
-    record->result.applied = rc == 0;
-    record->result.revision = s->state->revision;
     record->result.generations[0] = s->state->nd6->generation;
-    s->requests_dirty = true;
-    (void)flush(s);
+    finish_replacement(s, record, rc);
 }
 
 struct arp_publish_context {
@@ -1733,15 +1726,10 @@ static int arp_publish(void *context)
 static void arp_replace_locked(struct dppd_flow_store *s, const struct dppd_flow_request *request,
     struct dppd_flow_request_record *record)
 {
-    struct dppd_flow_service_status status;
     int rc = writable(s);
     if (rc == 0)
-        rc = dppd_flow_service_status(s->service, &status);
-    if (rc == 0 && (status.jobs != 0 || status.isolated))
-        rc = -EBUSY;
-    if (rc == 0 && request->expected_revision != status.revision)
-        rc = -ESTALE;
-    if (rc == 0 && (status.revision >= UINT64_MAX - 1U || s->state->arp->generation >= UINT64_MAX - 1U))
+        rc = check_replacement_revision(s, request->expected_revision);
+    if (rc == 0 && s->state->arp->generation >= UINT64_MAX - 1U)
         rc = -EOVERFLOW;
     struct arp_publish_context context = {.store = s,
         .candidate = {.generation = s->state->arp->generation + 1U, .policy = request->payload.arp.policy}};
@@ -1751,13 +1739,8 @@ static void arp_replace_locked(struct dppd_flow_store *s, const struct dppd_flow
         rc = dppd_arp_replace(s->arp, &context.candidate.policy, request->payload.arp.reset_neighbors,
             request->payload.arp.expected_neighbor_epoch, request->payload.arp.expected_neighbor_revision,
             now_ns() / UINT64_C(1000000), arp_publish, &context);
-    record->result.phase = DPPD_FLOW_REQUEST_DONE;
-    record->result.status = rc;
-    record->result.applied = rc == 0;
-    record->result.revision = s->state->revision;
     record->result.generations[0] = s->state->arp->generation;
-    s->requests_dirty = true;
-    (void)flush(s);
+    finish_replacement(s, record, rc);
 }
 
 /** 持久受理在进入异步队列前完成，掉电后最多保留明确中止，不能重复执行原键 */
