@@ -14,4 +14,6 @@
 
 路线、阶段和节点顺序在 `routes/index.json`。ACL 恢复节点在 `steps.json`，其他节点放在 `routes/` 中。每步按仓库相对路径和首尾两行代码定位。遇到源码改名、定位点重复或不再匹配时，面板会提示更新定位点。
 
+修改路线或 C 源码后，在本目录运行 `npm test`。检查会按扩展实际使用的定位规则逐项匹配源码，同时检查面板可到达的步骤和关联路线。
+
 在本目录运行 `npx @vscode/vsce package --no-dependencies --allow-missing-repository` 可打包本地 VSIX。扩展运行时无额外依赖。

@@ -1,29 +1,7 @@
 "use strict";
 
 const vscode = require("vscode");
-const routeIndex = require("./routes/index.json");
-const routes = new Map(routeIndex.map(route => {
-    const steps = route.id === "acl" ? require("./steps.json") : require(`./routes/${route.id}.json`);
-    return [route.id, { ...route, steps: new Map(steps.map(step => [step.id, step])) }];
-}));
-
-function findRange(document, step) {
-    const lines = document.getText().split(/\r?\n/);
-    const matches = [];
-    for (const [index, line] of lines.entries()) {
-        if (line.trim() === step.start)
-            matches.push(index);
-    }
-    if (matches.length !== 1)
-        throw new Error(`源码定位点${matches.length ? "有多处" : "已找不到"}，请检查 ${step.file}`);
-
-    const start = matches[0];
-    const end = lines.findIndex((line, index) =>
-        index >= start && index <= start + 24 && line.trim() === step.end);
-    if (end < start)
-        throw new Error(`源码高亮结束位置已变化，请检查 ${step.file}`);
-    return new vscode.Range(start, 0, end, lines[end].length);
-}
+const { routes, locateSource } = require("./routes.js");
 
 async function findProject() {
     const folders = vscode.workspace.workspaceFolders ?? [];
@@ -147,7 +125,7 @@ function activate(context) {
         // Establish the left group first. VS Code can place a second-column panel
         // in the first group if no text editor is open yet.
         if (!vscode.window.visibleTextEditors.some(editor => editor.viewColumn === vscode.ViewColumn.One)) {
-            const first = routes.get(routeIndex[0].id).steps.values().next().value;
+            const first = routes.values().next().value.steps.values().next().value;
             const entry = vscode.Uri.joinPath(folder.uri, ...first.file.split("/"));
             const document = await vscode.workspace.openTextDocument(entry);
             await vscode.window.showTextDocument(document, { viewColumn: vscode.ViewColumn.One, preview: false });
@@ -179,7 +157,8 @@ function activate(context) {
                 try {
                     const uri = vscode.Uri.joinPath(folder.uri, ...step.file.split("/"));
                     const document = await vscode.workspace.openTextDocument(uri);
-                    const range = findRange(document, step);
+                    const { start, end, endColumn } = locateSource(document.getText(), step);
+                    const range = new vscode.Range(start, 0, end, endColumn);
                     if (closed || selection !== latest)
                         return;
                     const editor = await vscode.window.showTextDocument(document, {
