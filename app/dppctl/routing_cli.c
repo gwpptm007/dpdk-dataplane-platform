@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "routing_cli.h"
+#include "decimal.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -10,19 +11,6 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
-static int integer(const char *text, uint64_t maximum, uint64_t *result)
-{
-    if (text == NULL || *text < '0' || *text > '9')
-        return -EINVAL;
-    char *end;
-    errno = 0;
-    unsigned long long value = strtoull(text, &end, 10);
-    if (errno != 0 || *end != '\0' || value > maximum)
-        return -EINVAL;
-    *result = value;
-    return 0;
-}
 
 static int prefix(const char *text, struct dppd_ipv4_route *route)
 {
@@ -35,7 +23,7 @@ static int prefix(const char *text, struct dppd_ipv4_route *route)
         return -EINVAL;
     *slash++ = '\0';
     uint64_t depth;
-    if (integer(slash, 32, &depth) != 0 || inet_pton(AF_INET, copy, &route->prefix_be) != 1)
+    if (decimal_range(slash, 0, 32, &depth) != 0 || inet_pton(AF_INET, copy, &route->prefix_be) != 1)
         return -EINVAL;
     route->depth = (uint8_t)depth;
     uint32_t mask = depth == 0 ? 0 : UINT32_MAX << (32U - depth);
@@ -46,7 +34,7 @@ static int prefix(const char *text, struct dppd_ipv4_route *route)
 static int route_entry(char **arguments, struct dppd_ipv4_route *route)
 {
     uint64_t port;
-    if (prefix(arguments[0], route) != 0 || integer(arguments[1], UINT16_MAX - 1U, &port) != 0)
+    if (prefix(arguments[0], route) != 0 || decimal_range(arguments[1], 0, UINT16_MAX - 1U, &port) != 0)
         return -EINVAL;
     route->port_id = (uint16_t)port;
     if (strcmp(arguments[2], "direct") == 0)
@@ -70,7 +58,7 @@ static int hex_digit(char digit)
 static int neighbor_key(char **arguments, struct dppd_ipv4_neighbor *neighbor)
 {
     uint64_t port;
-    if (integer(arguments[0], UINT16_MAX - 1U, &port) != 0 ||
+    if (decimal_range(arguments[0], 0, UINT16_MAX - 1U, &port) != 0 ||
         inet_pton(AF_INET, arguments[1], &neighbor->address_be) != 1)
         return -EINVAL;
     neighbor->port_id = (uint16_t)port;
@@ -107,7 +95,7 @@ static int prefix6(const char *text, struct dppd_ipv6_route *route)
         return -EINVAL;
     *slash++ = '\0';
     uint64_t depth;
-    if (integer(slash, 128, &depth) != 0 || inet_pton(AF_INET6, copy, route->prefix) != 1)
+    if (decimal_range(slash, 0, 128, &depth) != 0 || inet_pton(AF_INET6, copy, route->prefix) != 1)
         return -EINVAL;
     route->depth = (uint8_t)depth;
     for (unsigned int bit = (unsigned int)depth; bit < 128; ++bit)
@@ -118,7 +106,7 @@ static int prefix6(const char *text, struct dppd_ipv6_route *route)
 static int route6_entry(char **arguments, struct dppd_ipv6_route *route)
 {
     uint64_t port;
-    if (prefix6(arguments[0], route) != 0 || integer(arguments[1], UINT16_MAX - 1U, &port) != 0)
+    if (prefix6(arguments[0], route) != 0 || decimal_range(arguments[1], 0, UINT16_MAX - 1U, &port) != 0)
         return -EINVAL;
     route->port_id = (uint16_t)port;
     if (strcmp(arguments[2], "direct") == 0)
@@ -131,7 +119,8 @@ static int route6_entry(char **arguments, struct dppd_ipv6_route *route)
 static int neighbor6_key(char **arguments, struct dppd_ipv6_neighbor *neighbor)
 {
     uint64_t port;
-    if (integer(arguments[0], UINT16_MAX - 1U, &port) != 0 || inet_pton(AF_INET6, arguments[1], neighbor->address) != 1)
+    if (decimal_range(arguments[0], 0, UINT16_MAX - 1U, &port) != 0 ||
+        inet_pton(AF_INET6, arguments[1], neighbor->address) != 1)
         return -EINVAL;
     neighbor->port_id = (uint16_t)port;
     return 0;
@@ -265,7 +254,7 @@ int dppctl_routing_build(int argc, char **argv, struct dppd_management_request *
         operation == DPPD_MANAGEMENT_ROUTING_FLUSH)
         return argc == 1 ? 0 : -EINVAL;
     uint64_t generation;
-    if (argc < 2 || integer(argv[argc - 1], UINT64_MAX, &generation) != 0 || generation == 0)
+    if (argc < 2 || decimal_range(argv[argc - 1], 0, UINT64_MAX, &generation) != 0 || generation == 0)
         return -EINVAL;
     if (operation == DPPD_MANAGEMENT_ROUTING_REPLACE) {
         if (argc != 3)

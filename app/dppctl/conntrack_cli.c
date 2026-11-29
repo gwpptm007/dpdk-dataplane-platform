@@ -1,4 +1,5 @@
 #include "conntrack_cli.h"
+#include "decimal.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -10,21 +11,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static int number(const char *text, uint64_t *value)
-{
-    if (*text < '0' || *text > '9')
-        return -EINVAL;
-    char *end;
-    errno = 0;
-    *value = strtoull(text, &end, 10);
-    return errno == 0 && *end == '\0' ? 0 : -EINVAL;
-}
-
 /** 端口编号和协议端口都用十进制，先检查范围再缩窄，避免大整数被截成另一项配置 */
 static int port_number(const char *text, uint16_t *value, bool device)
 {
     uint64_t parsed;
-    if (number(text, &parsed) != 0 || parsed > (device ? UINT16_MAX - 1U : UINT16_MAX))
+    if (decimal_u64(text, &parsed) != 0 || parsed > (device ? UINT16_MAX - 1U : UINT16_MAX))
         return -EINVAL;
     *value = (uint16_t)parsed;
     return 0;
@@ -35,8 +26,8 @@ static int policy_line(char **words, unsigned int count, void *context, bool *he
     struct dppd_conntrack_policy *policy = context;
     if (strcmp(words[0], "conntrack") == 0) {
         uint64_t capacity, timeout;
-        if (*header || count != 3 || number(words[1], &capacity) != 0 || capacity > 65536 ||
-            number(words[2], &timeout) != 0 || timeout > 86400 || (capacity == 0 ? timeout != 0 : timeout == 0))
+        if (*header || count != 3 || decimal_u64(words[1], &capacity) != 0 || capacity > 65536 ||
+            decimal_u64(words[2], &timeout) != 0 || timeout > 86400 || (capacity == 0 ? timeout != 0 : timeout == 0))
             return -EINVAL;
         policy->capacity = (uint32_t)capacity;
         policy->timeout_s = (uint32_t)timeout;
@@ -157,7 +148,7 @@ static int nd6_policy_line(char **words, unsigned int count, void *context, bool
     struct dppd_nd6_policy *policy = context;
     if (strcmp(words[0], "nd6") == 0) {
         uint64_t reachable;
-        if (*header || count != 2 || number(words[1], &reachable) != 0 ||
+        if (*header || count != 2 || decimal_u64(words[1], &reachable) != 0 ||
             (reachable != 0 && (reachable < 1000 || reachable > 3600000)))
             return -EINVAL;
         policy->reachable_ms = (uint32_t)reachable;
@@ -205,7 +196,7 @@ static int arp_policy_line(char **words, unsigned int count, void *context, bool
     struct dppd_arp_policy *policy = context;
     if (strcmp(words[0], "arp") == 0) {
         uint64_t reachable;
-        if (*header || count != 2 || number(words[1], &reachable) != 0 ||
+        if (*header || count != 2 || decimal_u64(words[1], &reachable) != 0 ||
             (reachable != 0 && (reachable < 1000 || reachable > 3600000)))
             return -EINVAL;
         policy->reachable_ms = (uint32_t)reachable;
@@ -285,12 +276,14 @@ int dppctl_conntrack_build(int argc, char **argv, struct dppd_management_request
         return -ENOSYS;
     initialize(request, operation);
     if (operation == DPPD_MANAGEMENT_DNAT_LIST)
-        return argc == 1 || (argc == 2 && number(argv[1], &request->payload.conntrack.after_id) == 0) ? 0 : -EINVAL;
+        return argc == 1 || (argc == 2 && decimal_u64(argv[1], &request->payload.conntrack.after_id) == 0)
+            ? 0
+            : -EINVAL;
     if (operation == DPPD_MANAGEMENT_CONNTRACK_FLUSH || operation == DPPD_MANAGEMENT_ND6_FLUSH || operation == DPPD_MANAGEMENT_ARP_FLUSH) {
         if (argc < 2 || argc > 3 ||
-            number(argv[1], &request->payload.conntrack.expected_revision) != 0 ||
+            decimal_u64(argv[1], &request->payload.conntrack.expected_revision) != 0 ||
             request->payload.conntrack.expected_revision == 0 ||
-            (argc == 3 && (number(argv[2], &request->payload.conntrack.expected_epoch) != 0 ||
+            (argc == 3 && (decimal_u64(argv[2], &request->payload.conntrack.expected_epoch) != 0 ||
                              request->payload.conntrack.expected_epoch == 0)))
             return -EINVAL;
         return 0;
@@ -298,11 +291,11 @@ int dppctl_conntrack_build(int argc, char **argv, struct dppd_management_request
     if (operation == DPPD_MANAGEMENT_CONNTRACK_LIST || operation == DPPD_MANAGEMENT_ND6_LIST || operation == DPPD_MANAGEMENT_ARP_LIST) {
         /** 首页可省略参数，续页按 next-id、revision、epoch 的顺序传入上一页结果 */
         if (argc > 4 ||
-            (argc >= 2 && number(argv[1], &request->payload.conntrack.after_id) != 0) ||
+            (argc >= 2 && decimal_u64(argv[1], &request->payload.conntrack.after_id) != 0) ||
             (argc >= 3 &&
-                (number(argv[2], &request->payload.conntrack.expected_revision) != 0 ||
+                (decimal_u64(argv[2], &request->payload.conntrack.expected_revision) != 0 ||
                     request->payload.conntrack.expected_revision == 0)) ||
-            (argc == 4 && (number(argv[3], &request->payload.conntrack.expected_epoch) != 0 ||
+            (argc == 4 && (decimal_u64(argv[3], &request->payload.conntrack.expected_epoch) != 0 ||
                              request->payload.conntrack.expected_epoch == 0)))
             return -EINVAL;
         return 0;

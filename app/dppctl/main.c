@@ -17,6 +17,7 @@
 #include "conntrack_cli.h"
 #include "transfer_cli.h"
 #include "config_cli.h"
+#include "decimal.h"
 #include "json.h"
 
 static void print_usage(const char *program)
@@ -154,17 +155,6 @@ static int parse_expected(const char *text, uint64_t *generation)
     return parse_u64(text, 0, UINT64_MAX - 1U, generation);
 }
 
-/** 共享对象的身份只接受十进制数字，符号、空白和内部哨兵不能混成一个合法版本 */
-static int shared_number(const char *text, uint64_t minimum, uint64_t maximum, uint64_t *value)
-{
-    if (text == NULL || *text == '\0')
-        return -EINVAL;
-    for (const char *p = text; *p != '\0'; ++p)
-        if (*p < '0' || *p > '9')
-            return -EINVAL;
-    return parse_u64(text, minimum, maximum, value);
-}
-
 static void initialize_request(struct dppd_management_request *request, enum dppd_management_operation operation);
 
 static int build_shared_request(int argc, char **argv, struct dppd_management_request *request)
@@ -175,8 +165,8 @@ static int build_shared_request(int argc, char **argv, struct dppd_management_re
         initialize_request(request, DPPD_MANAGEMENT_SHARED_COUNT_CREATE);
         struct dppd_shared_count_spec *spec = &request->payload.shared_count_create;
         uint64_t port;
-        if (shared_number(argv[1], 1, UINT64_MAX - 1U, &spec->id) != 0 ||
-            shared_number(argv[2], 0, UINT16_MAX - 1U, &port) != 0)
+        if (decimal_range(argv[1], 1, UINT64_MAX - 1U, &spec->id) != 0 ||
+            decimal_range(argv[2], 0, UINT16_MAX - 1U, &port) != 0)
             return -EINVAL;
         spec->install_port_id = (uint16_t)port;
         if (strcmp(argv[3], "ingress") == 0)
@@ -192,10 +182,10 @@ static int build_shared_request(int argc, char **argv, struct dppd_management_re
     if (argc >= 1 && argc <= 3 && strcmp(argv[0], "shared-count-list") == 0) {
         initialize_request(request, DPPD_MANAGEMENT_SHARED_COUNT_LIST);
         request->payload.shared_count_list.expected_revision = UINT64_MAX;
-        if (argc >= 2 && shared_number(argv[1], 0, UINT64_MAX - 1U, &request->payload.shared_count_list.after_id) != 0)
+        if (argc >= 2 && decimal_range(argv[1], 0, UINT64_MAX - 1U, &request->payload.shared_count_list.after_id) != 0)
             return -EINVAL;
         if (argc == 3 &&
-            shared_number(argv[2], 0, UINT64_MAX - 1U, &request->payload.shared_count_list.expected_revision) != 0)
+            decimal_range(argv[2], 0, UINT64_MAX - 1U, &request->payload.shared_count_list.expected_revision) != 0)
             return -EINVAL;
         return 0;
     }
@@ -208,13 +198,13 @@ static int build_shared_request(int argc, char **argv, struct dppd_management_re
         get         ? DPPD_MANAGEMENT_SHARED_COUNT_GET
             : query ? DPPD_MANAGEMENT_SHARED_COUNT_QUERY
                     : DPPD_MANAGEMENT_SHARED_COUNT_DELETE);
-    if (shared_number(argv[1], 1, UINT64_MAX - 1U, &request->payload.shared_count.id) != 0)
+    if (decimal_range(argv[1], 1, UINT64_MAX - 1U, &request->payload.shared_count.id) != 0)
         return -EINVAL;
     if (!remove && strcmp(argv[2], "any") == 0) {
         request->payload.shared_count.expected = UINT64_MAX;
         return 0;
     }
-    return shared_number(argv[2], 1, UINT64_MAX - 1U, &request->payload.shared_count.expected);
+    return decimal_range(argv[2], 1, UINT64_MAX - 1U, &request->payload.shared_count.expected);
 }
 
 /*
@@ -601,7 +591,7 @@ static int parse_ipv6_cidr(const char *text, uint8_t address[16], uint8_t mask[1
         return -EINVAL;
     *slash++ = '\0';
     uint64_t depth;
-    if (*slash < '0' || *slash > '9' || parse_u64(slash, 0, 128, &depth) != 0 ||
+    if (decimal_range(slash, 0, 128, &depth) != 0 ||
         inet_pton(AF_INET6, copy, address) != 1)
         return -EINVAL;
     memset(mask, 0, 16);
@@ -1016,14 +1006,11 @@ static int build_request(int argc, char **argv, struct dppd_management_request *
     if (argc >= 1 && argc <= 3 && strcmp(argv[0], "rule-history") == 0) {
         initialize_request(request, DPPD_MANAGEMENT_RULE_HISTORY);
         request->payload.rule_history.expected_revision = DPPD_RULE_HISTORY_REVISION_ANY;
-        if (argc >= 2 &&
-            (argv[1][0] < '0' || argv[1][0] > '9' ||
-                parse_u64(argv[1], 0, UINT64_MAX, &request->payload.rule_history.after_event_id) != 0))
+        if (argc >= 2 && decimal_range(argv[1], 0, UINT64_MAX, &request->payload.rule_history.after_event_id) != 0)
             return -EINVAL;
         if (argc == 3 &&
-            (argv[2][0] < '0' || argv[2][0] > '9' ||
-                parse_u64(argv[2], 0, DPPD_RULE_HISTORY_REVISION_ANY - 1U,
-                    &request->payload.rule_history.expected_revision) != 0))
+            decimal_range(argv[2], 0, DPPD_RULE_HISTORY_REVISION_ANY - 1U,
+                &request->payload.rule_history.expected_revision) != 0)
             return -EINVAL;
         return 0;
     }

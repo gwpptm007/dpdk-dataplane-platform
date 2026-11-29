@@ -1,28 +1,16 @@
 #define _GNU_SOURCE
 #include "config_cli.h"
+#include "decimal.h"
 #include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static int number(const char *text, uint64_t maximum, uint64_t *output)
-{
-    char *end;
-    if (text == NULL || text[0] < '0' || text[0] > '9')
-        return -EINVAL;
-    errno = 0;
-    unsigned long long value = strtoull(text, &end, 10);
-    if (errno != 0 || *end != '\0' || value > maximum)
-        return -EINVAL;
-    *output = value;
-    return 0;
-}
-
 static int change(int argc, char **argv, struct dppd_flow_config_change *output,
     int (*rule)(int, char **, struct dppd_management_request *))
 {
-    if (argc < 2 || number(argv[1], UINT64_MAX - 1U, &output->key) != 0 || output->key == 0)
+    if (argc < 2 || decimal_range(argv[1], 0, UINT64_MAX - 1U, &output->key) != 0 || output->key == 0)
         return -EINVAL;
     if (argc == 2 && strcmp(argv[0], "template-delete") == 0) {
         output->operation = DPPD_FLOW_CONFIG_TEMPLATE_DELETE;
@@ -30,13 +18,13 @@ static int change(int argc, char **argv, struct dppd_flow_config_change *output,
     }
     if (argc == 3 && strcmp(argv[0], "count-delete") == 0) {
         output->operation = DPPD_FLOW_CONFIG_COUNT_DELETE;
-        return number(argv[2], UINT64_MAX - 1U, &output->expected_generation) == 0 && output->expected_generation != 0
-            ? 0
-            : -EINVAL;
+        if (decimal_range(argv[2], 0, UINT64_MAX - 1U, &output->expected_generation) != 0)
+            return -EINVAL;
+        return output->expected_generation != 0 ? 0 : -EINVAL;
     }
     if (argc == 4 && strcmp(argv[0], "count-add") == 0) {
         uint64_t port;
-        if (number(argv[2], UINT16_MAX - 1U, &port) != 0)
+        if (decimal_range(argv[2], 0, UINT16_MAX - 1U, &port) != 0)
             return -EINVAL;
         output->operation = DPPD_FLOW_CONFIG_COUNT_ADD;
         output->spec.count.port_id = (uint16_t)port;
@@ -48,7 +36,7 @@ static int change(int argc, char **argv, struct dppd_flow_config_change *output,
     if (argc >= 8 && strcmp(argv[0], "template-add") == 0) {
         uint64_t capacity, dynamic;
         struct dppd_management_request built;
-        if (number(argv[2], 65536, &capacity) != 0 || capacity == 0 || number(argv[3], UINT32_MAX, &dynamic) != 0 ||
+        if (decimal_range(argv[2], 1, 65536, &capacity) != 0 || decimal_range(argv[3], 0, UINT32_MAX, &dynamic) != 0 ||
             rule(argc - 4, argv + 4, &built) != 0 || built.payload.apply.expected_generation != 0)
             return -EINVAL;
         output->operation = DPPD_FLOW_CONFIG_TEMPLATE_ADD;
@@ -70,18 +58,18 @@ int dppctl_config_build(int argc, char **argv, struct dppd_management_request *r
     if ((argc == 1 || argc == 2 || argc == 4) && strcmp(argv[0], "flow-config-get") == 0) {
         initialize(request, DPPD_MANAGEMENT_FLOW_CONFIG_GET);
         request->payload.flow_config_get.expected = UINT64_MAX;
-        if (argc >= 2 && number(argv[1], UINT64_MAX - 1U, &request->payload.flow_config_get.expected) != 0)
+        if (argc >= 2 && decimal_range(argv[1], 0, UINT64_MAX - 1U, &request->payload.flow_config_get.expected) != 0)
             return -EINVAL;
         if (argc == 4 &&
-            (number(argv[2], UINT64_MAX - 1U, &request->payload.flow_config_get.after_table) != 0 ||
-                number(argv[3], UINT64_MAX - 1U, &request->payload.flow_config_get.after_count) != 0))
+            (decimal_range(argv[2], 0, UINT64_MAX - 1U, &request->payload.flow_config_get.after_table) != 0 ||
+                decimal_range(argv[3], 0, UINT64_MAX - 1U, &request->payload.flow_config_get.after_count) != 0))
             return -EINVAL;
         return 0;
     }
     if (argc != 3 || strcmp(argv[0], "flow-config-apply") != 0)
         return -EINVAL;
     initialize(request, DPPD_MANAGEMENT_FLOW_CONFIG_APPLY);
-    if (number(argv[1], UINT64_MAX - 2U, &request->payload.flow_config_apply.expected) != 0)
+    if (decimal_range(argv[1], 0, UINT64_MAX - 2U, &request->payload.flow_config_apply.expected) != 0)
         return -EINVAL;
     FILE *file = fopen(argv[2], "r");
     if (file == NULL)

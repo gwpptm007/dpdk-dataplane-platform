@@ -1,26 +1,10 @@
 #include "transfer_cli.h"
+#include "decimal.h"
 
 #include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-
-static int number(const char *text, uint64_t maximum, uint64_t *output)
-{
-    if (text == NULL || *text == '\0')
-        return -EINVAL;
-    for (const char *p = text; *p != '\0'; ++p)
-        if (*p < '0' || *p > '9')
-            return -EINVAL;
-    errno = 0;
-    char *end;
-    unsigned long long value = strtoull(text, &end, 10);
-    if (errno != 0 || *end != '\0' || value > maximum)
-        return -EINVAL;
-    *output = value;
-    return 0;
-}
 
 void dppctl_transfer_usage(const char *program)
 {
@@ -47,14 +31,14 @@ int dppctl_transfer_build(int argc, char **argv, struct dppd_management_request 
     initialize(request, apply ? DPPD_MANAGEMENT_TRANSFER_APPLY : DPPD_MANAGEMENT_TRANSFER_PLAN);
     struct dppd_transfer_spec *spec = &request->payload.transfer;
     uint64_t value;
-    if (number(argv[1], UINT64_MAX - 1, &spec->first_rule_id) != 0 || spec->first_rule_id == 0 ||
-        number(argv[2], UINT16_MAX - 1, &value) != 0)
+    if (decimal_range(argv[1], 0, UINT64_MAX - 1, &spec->first_rule_id) != 0 || spec->first_rule_id == 0 ||
+        decimal_range(argv[2], 0, UINT16_MAX - 1, &value) != 0)
         return -EINVAL;
     spec->install_port_id = (uint16_t)value;
-    if (number(argv[3], UINT16_MAX - 1, &value) != 0)
+    if (decimal_range(argv[3], 0, UINT16_MAX - 1, &value) != 0)
         return -EINVAL;
     spec->source_port_id = (uint16_t)value;
-    if (number(argv[4], UINT16_MAX - 1, &value) != 0)
+    if (decimal_range(argv[4], 0, UINT16_MAX - 1, &value) != 0)
         return -EINVAL;
     spec->destination_port_id = (uint16_t)value;
     spec->scenario = DPPD_TRANSFER_TEMPLATE_COUNT;
@@ -69,7 +53,7 @@ int dppctl_transfer_build(int argc, char **argv, struct dppd_management_request 
         (spec->bidirectional && spec->first_rule_id == UINT64_MAX - 1))
         return -EINVAL;
     spec->expected_repository_generation = DPPD_RULE_GENERATION_ANY;
-    if (apply && number(argv[7], UINT64_MAX - 1, &spec->expected_repository_generation) != 0)
+    if (apply && decimal_range(argv[7], 0, UINT64_MAX - 1, &spec->expected_repository_generation) != 0)
         return -EINVAL;
     bool priority = false, age = false;
     for (int i = base; i < argc; ++i) {
@@ -83,14 +67,15 @@ int dppctl_transfer_build(int argc, char **argv, struct dppd_management_request 
                 return -EINVAL;
             memcpy(digits, id, (size_t)(colon - id));
             digits[colon - id] = '\0';
-            if (number(digits, UINT64_MAX - 1U, &spec->shared_count_id) != 0 || spec->shared_count_id == 0 ||
-                number(colon + 1, UINT64_MAX - 1U, &spec->shared_count_generation) != 0 ||
+            if (decimal_range(digits, 0, UINT64_MAX - 1U, &spec->shared_count_id) != 0 || spec->shared_count_id == 0 ||
+                decimal_range(colon + 1, 0, UINT64_MAX - 1U, &spec->shared_count_generation) != 0 ||
                 spec->shared_count_generation == 0)
                 return -EINVAL;
-        } else if (strncmp(argv[i], "priority:", 9) == 0 && !priority && number(argv[i] + 9, UINT32_MAX, &value) == 0) {
+        } else if (strncmp(argv[i], "priority:", 9) == 0 && !priority &&
+            decimal_range(argv[i] + 9, 0, UINT32_MAX, &value) == 0) {
             spec->priority = (uint32_t)value;
             priority = true;
-        } else if (strncmp(argv[i], "age:", 4) == 0 && !age && number(argv[i] + 4, 0xffffffU, &value) == 0 &&
+        } else if (strncmp(argv[i], "age:", 4) == 0 && !age && decimal_range(argv[i] + 4, 0, 0xffffffU, &value) == 0 &&
             value != 0) {
             spec->age_timeout_seconds = (uint32_t)value;
             age = true;

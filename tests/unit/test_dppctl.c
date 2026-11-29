@@ -8,6 +8,34 @@
 #undef main
 #include <assert.h>
 
+/** 同一个命令入口覆盖严格十进制字段及保留旧语法的 get 参数 */
+static void test_decimal_arguments(void)
+{
+    const char *strict[] = {"flow-config-get", "shared-count-list", "dnat-list", "rule-history"};
+    char *bad[] = {"", "+17", "-17", " 17", "17 ", "17x", "18446744073709551616"};
+    struct dppd_management_request request;
+    for (size_t i = 0; i < sizeof(strict) / sizeof(strict[0]); ++i) {
+        char *args[] = {(char *)strict[i], "0017"};
+        assert(build_request(2, args, &request) == 0);
+        for (size_t j = 0; j < sizeof(bad) / sizeof(bad[0]); ++j) {
+            args[1] = bad[j];
+            assert(build_request(2, args, &request) == -EINVAL);
+        }
+    }
+
+    char *args[] = {"get", " +17"};
+    assert(build_request(2, args, &request) == 0 && request.payload.get.rule_id == 17);
+    args[1] = "-17";
+    assert(build_request(2, args, &request) == -EINVAL);
+    args[0] = "dnat-list";
+    args[1] = "18446744073709551615";
+    assert(build_request(2, args, &request) == 0 && request.payload.conntrack.after_id == UINT64_MAX);
+    args[1] = "17x";
+    assert(build_request(2, args, &request) == -EINVAL && request.payload.conntrack.after_id == 17);
+    args[0] = "flow-config-get";
+    assert(build_request(2, args, &request) == -EINVAL && request.payload.flow_config_get.expected == UINT64_MAX);
+}
+
 /** ACL 命令明确区分端口范围、协议号和旧版本，整批文件任一错误都不能生成部分请求 */
 static void test_acl_arguments(void)
 {
@@ -986,6 +1014,7 @@ int main(void)
     char *probe[] = {"health", "unexpected"};
     char *stats[] = {"stats", "all", "2"};
 
+    test_decimal_arguments();
     test_status_arguments();
     test_acl_arguments();
     test_routing_arguments();
