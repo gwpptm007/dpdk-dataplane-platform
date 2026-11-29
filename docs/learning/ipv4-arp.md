@@ -145,4 +145,4 @@ TENTATIVE
 - **ARP 控制包先处理。** worker 保留 ARP 接收入口，这样待检测期间也能发现冲突。`dppd_arp_input()` 只为 `PREFERRED` 的目标地址学习邻居或生成应答；发下一跳请求时，`tick` 选用该出口配置中的第一个本机地址，也要求它为 `PREFERRED`。 [ARP 接收顺序](../../lib/dataplane/worker.c#L364) · [学习和应答条件](../../lib/dataplane/arp.c#L418) · [请求的源地址](../../lib/dataplane/arp.c#L540)
 - **IPv4 业务包用整口判断。** `dppd_arp_port_ready()` 检查该网口配置的所有本机地址。任一地址待检测或冲突，入口收到的 IPv4 业务包就释放；已经选好这个出口且决定转发的包会被改为 `ARP_NOT_READY` 丢弃。来自其他入口、仍在等待动态 MAC 的包沿用 8.1～8.3 的等待逻辑。IPv6 有独立的 ND 检查。 [整口就绪判断](../../lib/dataplane/arp.c#L358) · [IPv4 入口检查](../../lib/dataplane/worker.c#L370) · [IPv4 出口检查](../../lib/dataplane/worker.c#L143)
 
-下一节从冲突后的配置更新接着看，比较清空 ARP 邻居缓存和替换本机地址策略分别会改变什么。 [替换策略入口](../../lib/control/flow_store.c#L1733)
+下一节从冲突后的配置更新接着看，比较清空 ARP 邻居缓存和替换本机地址策略分别会改变什么。 [替换策略入口](../../lib/control/flow_store.c#L1726)

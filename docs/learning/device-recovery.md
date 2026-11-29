@@ -6,7 +6,7 @@
 
 ### 命令里的编号从哪里来
 
-`device-status` 输出的 `sequence` 是设备集合最新观测到的事件编号，`approved-sequence` 是 runtime 上次确认可运行的编号。设备回调记录复位、移除或者销毁事件时，会更新整个设备集合的 `event_sequence`。假设状态显示 `sequence=7`，`dppctl device-reset 7` 的参数就会被放入 `request.payload.device_reset.expected_sequence`。 [事件编号的更新](../../lib/device/device.c#L97) · [CLI 状态输出](../../app/dppctl/main.c#L1984) · [复位命令构造](../../app/dppctl/main.c#L1110)
+`device-status` 输出的 `sequence` 是设备集合最新观测到的事件编号，`approved-sequence` 是 runtime 上次确认可运行的编号。设备回调记录复位、移除或者销毁事件时，会更新整个设备集合的 `event_sequence`。假设状态显示 `sequence=7`，`dppctl device-reset 7` 的参数就会被放入 `request.payload.device_reset.expected_sequence`。 [事件编号的更新](../../lib/device/device.c#L97) · [CLI 状态输出](../../app/dppctl/main.c#L1983) · [复位命令构造](../../app/dppctl/main.c#L1109)
 
 ```text
 dppctl device-reset 7
@@ -71,7 +71,7 @@ QUIESCING
   → 扫描共享计数对象，引用数为 0 才交给驱动删除
 ```
 
-例如规则 10、20 都引用计数对象 100，最初引用数为 2。两条规则都删成功后，引用数才降到 0。若规则 10 删除失败，扫描仍可处理规则 20 和 30。对象 100 还被规则 10 引用，`destroy_shared()` 返回 `-EBUSY`，规则 10 和计数对象 100 都保留。 [清理循环](../../lib/offload/rte_flow_backend.c#L782) · [释放引用](../../lib/offload/rte_flow_backend.c#L303) · [共享计数的删除条件](../../lib/offload/rte_flow_backend.c#L168)
+例如规则 10、20 都引用计数对象 100，最初引用数为 2。两条规则都删成功后，引用数才降到 0。若规则 10 删除失败，扫描仍可处理规则 20 和 30。对象 100 还被规则 10 引用，`destroy_shared()` 返回 `-EBUSY`，规则 10 和计数对象 100 都保留。 [清理循环](../../lib/offload/rte_flow_backend.c#L776) · [释放引用](../../lib/offload/rte_flow_backend.c#L297) · [共享计数的删除条件](../../lib/offload/rte_flow_backend.c#L162)
 
 ### 失败后从哪里继续
 
@@ -111,7 +111,7 @@ devices->ports[1] = 网口 11  → bit 1 → 0x2
 
 测试中网口 5 停止失败、网口 11 停止成功，返回 `-EIO`，结果里是 `phase=STOP`、`port_id=5`、`stopped_ports=0x2`。位图按数组下标编码。`configured_ports` 反映基础端口配置已经提交，后续建队列失败时也会留下该位。`started_ports` 记录驱动已启动该端口，随后核对 MAC 失败也会保留。这些位帮助定位部分完成的操作。 [失败用例](../../tests/unit/test_device_reset.c#L591) · [配置与启动位图](../../lib/device/device.c#L768) · [结果结构体](../../include/dppd/device.h#L89)
 
-失败时 `reset_failure()` 保持 I/O 暂停，记录错误和当前观测到的事件编号，已有位图原样交回。runtime 记录阶段和位图后进入失败处理，`device-status` 可以看到 `device-stages`。 [失败结果](../../lib/device/device.c#L655) · [runtime 记录结果](../../lib/runtime/device_recovery.c#L267) · [CLI 阶段输出](../../app/dppctl/main.c#L1999)
+失败时 `reset_failure()` 保持 I/O 暂停，记录错误和当前观测到的事件编号，已有位图原样交回。runtime 记录阶段和位图后进入失败处理，`device-status` 可以看到 `device-stages`。 [失败结果](../../lib/device/device.c#L655) · [runtime 记录结果](../../lib/runtime/device_recovery.c#L267) · [CLI 阶段输出](../../app/dppctl/main.c#L1998)
 
 ### 网口启动后还要等什么
 
@@ -132,7 +132,7 @@ devices->ports[1] = 网口 11  → bit 1 → 0x2
   → 事务 finalize 完成，plan->rebuilt = true
 ```
 
-规则事务还是前面学过的 `validate → prepare → commit → finalize`。这次输入是原恢复计划，规则 ID、版本和共享计数 ID 沿用原值，硬件句柄重新取得。仓库成功用例核对了持久化文件原样保留、共享计数 100 重新有两个引用，以及新硬件计数从 0 开始。 [创建共享计数](../../lib/control/reset.c#L336) · [按 ID 和版本绑定新句柄](../../lib/offload/rte_flow_backend.c#L215) · [安装规则事务](../../lib/control/reset.c#L342) · [成功用例](../../tests/unit/test_device_recovery.c#L518)
+规则事务还是前面学过的 `validate → prepare → commit → finalize`。这次输入是原恢复计划，规则 ID、版本和共享计数 ID 沿用原值，硬件句柄重新取得。仓库成功用例核对了持久化文件原样保留、共享计数 100 重新有两个引用，以及新硬件计数从 0 开始。 [创建共享计数](../../lib/control/reset.c#L336) · [按 ID 和版本绑定新句柄](../../lib/offload/rte_flow_backend.c#L209) · [安装规则事务](../../lib/control/reset.c#L342) · [成功用例](../../tests/unit/test_device_recovery.c#L518)
 
 ## 5.5 worker 恢复后怎样发布 READY
 
@@ -164,6 +164,6 @@ devices->ports[1] = 网口 11  → bit 1 → 0x2
 
 前三种用例分别断言了原错误、回滚残留和 worker 就绪失败。第四种用例还断言，发生新事件且有残留后，用新编号再次发起请求也不会增加删除次数或复位次数。若设备已移除，入口的 `stable_event()` 会返回 `-ENODEV`。 [清理成功后重试](../../tests/unit/test_device_recovery.c#L602) · [回滚残留](../../tests/unit/test_device_recovery.c#L618) · [worker 未就绪](../../tests/unit/test_device_recovery.c#L699) · [新事件时隔离](../../tests/unit/test_device_recovery.c#L675) · [隔离入口约束](../../lib/runtime/device_recovery.c#L213)
 
-`device-status` 里的 `planned` 表示恢复计划仍在，`actual-rules` 与 `actual-shared` 是登记的硬件对象数，`quarantined` 表示驱动对象操作是否已被隔离。`sequence` 和 `approved-sequence` 的差异可以帮助定位新出现的设备事件。 [状态输出](../../app/dppctl/main.c#L1984) · [状态采集](../../lib/runtime/device_recovery.c#L310)
+`device-status` 里的 `planned` 表示恢复计划仍在，`actual-rules` 与 `actual-shared` 是登记的硬件对象数，`quarantined` 表示驱动对象操作是否已被隔离。`sequence` 和 `approved-sequence` 的差异可以帮助定位新出现的设备事件。 [状态输出](../../app/dppctl/main.c#L1983) · [状态采集](../../lib/runtime/device_recovery.c#L310)
 
 设备复位主线走完后，从 5.4 的重建流程接到 [6.1 项目规则怎样转成 DPDK 硬件规则](hardware-rules.md#61-项目规则怎样转成-dpdk-硬件规则)，看项目里的 `dppd_rule` 怎样转成传给 DPDK 的 `attr`、`pattern` 和 `actions`

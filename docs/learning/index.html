@@ -14,8 +14,8 @@ main{max-width:1280px;margin:auto;padding:26px 32px 32px}header{display:flex;jus
 <div class="progress-grid"><div><h3>刚读到哪里</h3><p>已对照三次冲突探测、首次通告后的就绪时点，以及地址冲突后的报文处理。尚未确认掌握</p>
 <p><a id="review-learning" href="notes.html#ipv4-arp--85-网口的本机-ipv4-地址怎样变为可用">回顾冲突检测和本机地址就绪</a> · <a href="sources/lib__dataplane__arp.c.html#L491">dppd_arp_tick 源码</a></p></div>
 <div class="next-reading"><h3>下一步：8.6 地址冲突后怎样重新检测</h3><p>从 arp_replace_locked 进入策略替换，对照清缓存和替换配置的处理范围</p>
-<a class="resume-link" id="resume-learning" href="sources/lib__control__flow_store.c.html#L1751">查看替换 ARP 策略的入口 →</a>
-<p class="progress-sources"><a href="sources/lib__control__flow_store.c.html#L1751">定位替换 ARP 策略的调用</a> · <a href="sources/lib__control__flow_store.c.html#L1733">arp_replace_locked 源码</a></p></div></div>
+<a class="resume-link" id="resume-learning" href="sources/lib__control__flow_store.c.html#L1739">查看替换 ARP 策略的入口 →</a>
+<p class="progress-sources"><a href="sources/lib__control__flow_store.c.html#L1739">定位替换 ARP 策略的调用</a> · <a href="sources/lib__control__flow_store.c.html#L1726">arp_replace_locked 源码</a></p></div></div>
 <p class="progress-note">从 DUPLICATE 状态接到管理面，查看什么时候会重新执行本机地址检测</p><details><summary>最近这轮走读的调用链</summary><pre>TENTATIVE → 成功发 3 次冲突探测 → 等 2 秒 → 首次通告成功后进入 PREFERRED
 收到其他 MAC 声明本机 IP，或探测仍待检测的本机 IP → 标记 DUPLICATE
 未就绪的网口继续接收 ARP，IPv4 业务包按入口和出口就绪状态处理</pre></details>

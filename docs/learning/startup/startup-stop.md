@@ -1436,7 +1436,7 @@ rc = dppd_routing_open(&control->routing, runtime->config.routing_path,
                       bindings, runtime->devices.nb_ports);
 ```
 
-[这个函数](../../../lib/control/routing.c#L374)接收本次启动的网口对应记录，并复制到服务内部，因此 setup 返回后不再依赖局部 bindings 数组
+[这个函数](../../../lib/control/routing.c#L361)接收本次启动的网口对应记录，并复制到服务内部，因此 setup 返回后不再依赖局部 bindings 数组
 
 ```text
 文件已存在 → 核对格式、设备对应关系及路由内容 → 恢复配置
@@ -1469,7 +1469,7 @@ setup 成功返回 0；任何网口身份或路由打开错误都会交回 main�
 
 ## 路由服务的独立锁与新旧文件
 
-从 `setup_ipv4_routing()` 的调用进入 [dppd_routing_open](../../../lib/control/routing.c#L374)。前者已经收集当前网口与设备的对应记录，后者复制这些记录、取得独立锁，并从项目自己的二进制路由文件恢复配置或创建空表
+从 `setup_ipv4_routing()` 的调用进入 [dppd_routing_open](../../../lib/control/routing.c#L361)。前者已经收集当前网口与设备的对应记录，后者复制这些记录、取得独立锁，并从项目自己的二进制路由文件恢复配置或创建空表
 
 ```text
 setup_ipv4_routing
@@ -1500,7 +1500,7 @@ setup_ipv4_routing
 
 ### 路径准备不是读取路由
 
-[prepare_paths](../../../lib/control/routing.c#L352) 先处理路径。例如以下只是路径含义示例：
+[prepare_paths](../../../lib/control/routing.c#L339) 先处理路径。例如以下只是路径含义示例：
 
 ```text
 数据文件：/tmp/routes.bin

@@ -447,26 +447,26 @@
     {
       "file": "app/dppctl/main.c",
       "fn": "main",
-      "line": 2082,
-      "endLine": 2094,
+      "line": 2081,
+      "endLine": 2093,
       "code": "    rc = build_request(argc - argument, argv + argument, &request);\n    if (rc != 0) {\n        print_usage(argv[0]);\n        return EXIT_FAILURE;\n    }\n    if (json_output && !dppctl_json_supported(request.operation)) {\n        fprintf(stderr, \"dppctl: JSON output is not supported for this operation\\n\");\n        return EXIT_FAILURE;\n    }\n    /** 参数校验已通过，此时可以安全读取命令名，health 查询不会因 ready=no 自行失败 */\n    require_ready = request.operation == DPPD_MANAGEMENT_HEALTH_GET && strcmp(argv[argument], \"ready\") == 0;\n    rc = exchange(socket_path, &request, &response);\n    if (rc != 0) {",
-      "sourceHref": "sources/app__dppctl__main.c.html#L2082"
+      "sourceHref": "sources/app__dppctl__main.c.html#L2081"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "build_request",
-      "line": 996,
-      "endLine": 997,
+      "line": 995,
+      "endLine": 996,
       "code": "    if (argc >= 1 && (strcmp(argv[0], \"acl-set\") == 0 || strcmp(argv[0], \"acl6-set\") == 0))\n        return build_acl_request(argc, argv, request);",
-      "sourceHref": "sources/app__dppctl__main.c.html#L996"
+      "sourceHref": "sources/app__dppctl__main.c.html#L995"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "build_acl_request",
-      "line": 625,
-      "endLine": 645,
+      "line": 624,
+      "endLine": 644,
       "code": "    initialize_request(request, DPPD_MANAGEMENT_RULE_APPLY);\n    /**\n     * 本例的输出直接写进 request，rule 指针只是定位其中的完整规则，不另建副本\n     * request\n     * ├─ operation = RULE_APPLY，告诉服务端这是规则创建或更新请求\n     * └─ payload.apply\n     *    ├─ install_port_id       → 安装入口，本例为 0\n     *    ├─ expected_generation   → 预期旧版本，本例为 0，要求新建\n     *    └─ rule ← 下方 rule 指针 → ID、优先级、匹配条件和动作\n     * 请求头标识如何解释数据，payload 保存该操作的具体输入\n     */\n    struct dppd_rule *rule = &request->payload.apply.rule;\n    uint64_t port, priority, protocol;\n    if (parse_u64(argv[1], 1, UINT64_MAX, &rule->id) != 0 || parse_u64(argv[2], 0, UINT16_MAX - 1U, &port) != 0 ||\n        parse_u64(argv[3], 0, UINT64_MAX - 1U, &request->payload.apply.expected_generation) != 0 ||\n        parse_u64(argv[4], 0, UINT32_MAX, &priority) != 0)\n        return -EINVAL;\n    request->payload.apply.install_port_id = (uint16_t)port;\n    rule->domain = DPPD_RULE_DOMAIN_INGRESS;\n    rule->fallback = DPPD_FALLBACK_SOFTWARE_ONLY;\n    rule->priority = (uint32_t)priority;",
-      "sourceHref": "sources/app__dppctl__main.c.html#L625"
+      "sourceHref": "sources/app__dppctl__main.c.html#L624"
     },
     {
       "file": "app/dppctl/main.c",
@@ -479,18 +479,18 @@
     {
       "file": "app/dppctl/main.c",
       "fn": "build_acl_request",
-      "line": 674,
-      "endLine": 681,
+      "line": 673,
+      "endLine": 680,
       "code": "    if (strcmp(argv[5], \"udp\") == 0 || strcmp(argv[5], \"tcp\") == 0) {\n        transport->type = strcmp(argv[5], \"udp\") == 0 ? DPPD_MATCH_UDP_RANGE : DPPD_MATCH_TCP_RANGE;\n        if (parse_acl_range(argv[8], &transport->spec.range.src_first_be, &transport->spec.range.src_last_be) != 0 ||\n            parse_acl_range(argv[9], &transport->spec.range.dst_first_be, &transport->spec.range.dst_last_be) != 0)\n            return -EINVAL;\n        rule->nb_matches++;\n    } else {\n        if (strcmp(argv[8], \"any\") != 0 || strcmp(argv[9], \"any\") != 0)",
-      "sourceHref": "sources/app__dppctl__main.c.html#L674"
+      "sourceHref": "sources/app__dppctl__main.c.html#L673"
     },
     {
       "file": "app/dppctl/main.c",
       "fn": "build_acl_request",
-      "line": 691,
-      "endLine": 697,
+      "line": 690,
+      "endLine": 696,
       "code": "    if (strcmp(argv[10], \"allow\") != 0 && strcmp(argv[10], \"drop\") != 0)\n        return -EINVAL;\n    for (int i = 11; i < argc; ++i)\n        if (strcmp(argv[i], \"count\") != 0 && strncmp(argv[i], \"mark:\", 5) != 0 && strncmp(argv[i], \"state:\", 6) != 0)\n            return -EINVAL;\n    int rc = build_filter_actions(argc, argv, 10, rule);\n    return rc;",
-      "sourceHref": "sources/app__dppctl__main.c.html#L691"
+      "sourceHref": "sources/app__dppctl__main.c.html#L690"
     },
     {
       "file": "app/dppctl/main.c",
@@ -815,10 +815,10 @@
     {
       "file": "app/dppctl/main.c",
       "fn": "main",
-      "line": 2103,
-      "endLine": 2109,
+      "line": 2102,
+      "endLine": 2108,
       "code": "    if (response.status != 0) {\n        int status = response.status;\n\n        if ((response.operation == DPPD_MANAGEMENT_REQUEST_SUBMIT ||\n                response.operation == DPPD_MANAGEMENT_REQUEST_GET) &&\n            response.payload.durable_result.key.client != 0)\n            (void)print_response(&response);",
-      "sourceHref": "sources/app__dppctl__main.c.html#L2103"
+      "sourceHref": "sources/app__dppctl__main.c.html#L2102"
     },
     {
       "file": "lib/dataplane/software_backend.c",
@@ -1271,18 +1271,18 @@
     {
       "file": "lib/control/flow_store.c",
       "fn": "arp_replace_locked",
-      "line": 1733,
-      "endLine": 1761,
-      "code": "static void arp_replace_locked(struct dppd_flow_store *s, const struct dppd_flow_request *request,\n    struct dppd_flow_request_record *record)\n{\n    struct dppd_flow_service_status status;\n    int rc = writable(s);\n    if (rc == 0)\n        rc = dppd_flow_service_status(s->service, &status);\n    if (rc == 0 && (status.jobs != 0 || status.isolated))\n        rc = -EBUSY;\n    if (rc == 0 && request->expected_revision != status.revision)\n        rc = -ESTALE;\n    if (rc == 0 && (status.revision >= UINT64_MAX - 1U || s->state->arp->generation >= UINT64_MAX - 1U))\n        rc = -EOVERFLOW;\n    struct arp_publish_context context = {.store = s,\n        .candidate = {.generation = s->state->arp->generation + 1U, .policy = request->payload.arp.policy}};\n    if (rc == 0)\n        rc = dppd_flow_arp_validate(&context.candidate, s->state->routing);\n    if (rc == 0)\n        rc = dppd_arp_replace(s->arp, &context.candidate.policy, request->payload.arp.reset_neighbors,\n            request->payload.arp.expected_neighbor_epoch, request->payload.arp.expected_neighbor_revision,\n            now_ns() / UINT64_C(1000000), arp_publish, &context);\n    record->result.phase = DPPD_FLOW_REQUEST_DONE;\n    record->result.status = rc;\n    record->result.applied = rc == 0;\n    record->result.revision = s->state->revision;\n    record->result.generations[0] = s->state->arp->generation;\n    s->requests_dirty = true;\n    (void)flush(s);\n}",
-      "sourceHref": "sources/lib__control__flow_store.c.html#L1733"
+      "line": 1726,
+      "endLine": 1744,
+      "code": "static void arp_replace_locked(struct dppd_flow_store *s, const struct dppd_flow_request *request,\n    struct dppd_flow_request_record *record)\n{\n    int rc = writable(s);\n    if (rc == 0)\n        rc = check_replacement_revision(s, request->expected_revision);\n    if (rc == 0 && s->state->arp->generation >= UINT64_MAX - 1U)\n        rc = -EOVERFLOW;\n    struct arp_publish_context context = {.store = s,\n        .candidate = {.generation = s->state->arp->generation + 1U, .policy = request->payload.arp.policy}};\n    if (rc == 0)\n        rc = dppd_flow_arp_validate(&context.candidate, s->state->routing);\n    if (rc == 0)\n        rc = dppd_arp_replace(s->arp, &context.candidate.policy, request->payload.arp.reset_neighbors,\n            request->payload.arp.expected_neighbor_epoch, request->payload.arp.expected_neighbor_revision,\n            now_ns() / UINT64_C(1000000), arp_publish, &context);\n    record->result.generations[0] = s->state->arp->generation;\n    finish_replacement(s, record, rc);\n}",
+      "sourceHref": "sources/lib__control__flow_store.c.html#L1726"
     },
     {
       "file": "lib/control/flow_store.c",
       "fn": "arp_replace_locked",
-      "line": 1751,
-      "endLine": 1751,
+      "line": 1739,
+      "endLine": 1739,
       "code": "        rc = dppd_arp_replace(s->arp, &context.candidate.policy, request->payload.arp.reset_neighbors,",
-      "sourceHref": "sources/lib__control__flow_store.c.html#L1751"
+      "sourceHref": "sources/lib__control__flow_store.c.html#L1739"
     }
   ],
   "source_files": [
