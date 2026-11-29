@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "dppd/routing.h"
+#include "crc32.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -58,13 +59,7 @@ static uint64_t get(const uint8_t *bytes, unsigned int width)
 
 static uint32_t checksum(const uint8_t *bytes, uint32_t size)
 {
-    uint32_t value = UINT32_MAX;
-    for (size_t i = 0; i < size; ++i) {
-        value ^= i >= 32 && i < 36 ? 0 : bytes[i];
-        for (unsigned int bit = 0; bit < 8; ++bit)
-            value = (value >> 1) ^ (0xedb88320U & (0U - (value & 1U)));
-    }
-    return ~value;
+    return dppd_crc32_record(bytes, size, 32, 4);
 }
 
 /** 固定头部、端口映射、路由和邻居分别编码，IP 字节直接复制，其他整数明确用小端 */

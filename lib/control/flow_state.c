@@ -6,6 +6,7 @@
 #include "flow_nd6_io.h"
 #include "flow_arp_io.h"
 #include "persistence_codec.h"
+#include "crc32.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -209,13 +210,7 @@ static uint64_t get(struct codec *c)
 /** 计算时把校验字段本身看作零，文件头和全部配置都一起参与，尾部损坏也不能漏掉 */
 static uint32_t checksum(const uint8_t *data, size_t size)
 {
-    uint32_t crc = UINT32_MAX;
-    for (size_t i = 0; i < size; ++i) {
-        crc ^= i >= 24 && i < 32 ? 0 : data[i];
-        for (unsigned int b = 0; b < 8; ++b)
-            crc = (crc >> 1) ^ (0xedb88320U & (0U - (crc & 1U)));
-    }
-    return crc ^ UINT32_MAX;
+    return dppd_crc32_record(data, size, 24, 8);
 }
 
 static int wire_rule(struct codec *c, struct dppd_rule *rule, bool writing)

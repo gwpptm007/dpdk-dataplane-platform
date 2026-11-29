@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "dppd/recovery_monitor.h"
+#include "crc32.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -35,13 +36,7 @@ static uint64_t get(const unsigned char *bytes, unsigned int width)
 /** 校验和发现部分写入和文件损坏，不承担防伪认证 */
 static uint32_t checksum(const unsigned char *bytes)
 {
-    uint32_t crc = UINT32_MAX;
-    for (size_t index = 0; index < MONITOR_SIZE; ++index) {
-        crc ^= index >= 28 && index < 32 ? 0 : bytes[index];
-        for (unsigned int bit = 0; bit < 8; ++bit)
-            crc = (crc >> 1) ^ (0xedb88320U & (0U - (crc & 1U)));
-    }
-    return ~crc;
+    return dppd_crc32_record(bytes, MONITOR_SIZE, 28, 4);
 }
 
 static int timestamp(uint64_t *value)

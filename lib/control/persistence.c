@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "dppd/persistence.h"
 #include "persistence_codec.h"
+#include "crc32.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -98,25 +99,6 @@ static uint64_t get_u64_le(const uint8_t *input)
     for (i = 0; i < 8; ++i)
         value |= (uint64_t)input[i] << (8U * i);
     return value;
-}
-
-/**
- * 将 data 的 length 个字节计入 CRC32/IEEE，返回可继续处理下一段数据的中间状态
- * 调用方以 UINT32_MAX 开始，依次处理 header 和 payload，最后异或 UINT32_MAX 得到校验值
- * 用于读取时检查数据损坏，不能作为防止人为篡改的签名
- */
-static uint32_t crc32_update(uint32_t crc, const uint8_t *data, size_t length)
-{
-    size_t i;
-
-    for (i = 0; i < length; ++i) {
-        uint8_t bit;
-
-        crc ^= data[i];
-        for (bit = 0; bit < 8; ++bit)
-            crc = (crc >> 1) ^ (0xedb88320U & (0U - (crc & 1U)));
-    }
-    return crc;
 }
 
 /**
@@ -732,8 +714,8 @@ int dppd_persistence_save_with_shared(const char *path, const struct dppd_rule_r
      * 第二次调用接着第一次的中间状态计算，相当于连续处理 header + payload
      * 读取时也先将校验字段置零再重算，与文件中保存的值比较
      */
-    checksum = crc32_update(UINT32_MAX, header, header_size);
-    checksum = crc32_update(checksum, payload, (size_t)payload_size) ^ UINT32_MAX;
+    checksum = dppd_crc32_update(UINT32_MAX, header, header_size);
+    checksum = dppd_crc32_update(checksum, payload, (size_t)payload_size) ^ UINT32_MAX;
     put_u32_le(header + DPPD_SNAPSHOT_CHECKSUM_OFFSET, checksum);
 
     /** 例如目标 /var/lib/dppd/rules.bin，进程号 1234 → 临时文件 /var/lib/dppd/rules.bin.tmp.1234 */
@@ -967,8 +949,8 @@ static int load_snapshot_version(const char *path, struct dppd_persisted_snapsho
     memcpy(checksum_header, header, header_size);
     stored_checksum = get_u32_le(checksum_header + DPPD_SNAPSHOT_CHECKSUM_OFFSET);
     put_u32_le(checksum_header + DPPD_SNAPSHOT_CHECKSUM_OFFSET, 0);
-    calculated_checksum = crc32_update(UINT32_MAX, checksum_header, header_size);
-    calculated_checksum = crc32_update(calculated_checksum, payload, (size_t)payload_size) ^ UINT32_MAX;
+    calculated_checksum = dppd_crc32_update(UINT32_MAX, checksum_header, header_size);
+    calculated_checksum = dppd_crc32_update(calculated_checksum, payload, (size_t)payload_size) ^ UINT32_MAX;
     if (stored_checksum != calculated_checksum) {
         rc = -EBADMSG;
         goto cleanup;

@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "dppd/recovery_guard.h"
+#include "crc32.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -47,13 +48,7 @@ static uint64_t get(const unsigned char *source, unsigned int width)
 /** CRC 用于发现截断或部分写入，不作为身份认证，目录仍须由部署方保护 */
 static uint32_t checksum(const unsigned char *bytes, size_t size)
 {
-    uint32_t crc = UINT32_MAX;
-    for (size_t index = 0; index < size; ++index) {
-        crc ^= index >= 28 && index < 32 ? 0 : bytes[index];
-        for (unsigned int bit = 0; bit < 8; ++bit)
-            crc = (crc >> 1) ^ (0xedb88320U & (0U - (crc & 1U)));
-    }
-    return ~crc;
+    return dppd_crc32_record(bytes, size, 28, 4);
 }
 
 /** 每次完整编码都清零保留字段和字符串尾部，便于严格拒绝未知布局 */

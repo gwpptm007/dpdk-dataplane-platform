@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "dppd/cleanup_journal.h"
+#include "crc32.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -29,13 +30,7 @@ static uint64_t get(const unsigned char *bytes, unsigned int width)
 /** CRC 只发现损坏，私有目录和活着的受控作用域才承担权限边界 */
 static uint32_t checksum(const unsigned char bytes[DPPD_CLEANUP_JOURNAL_SIZE])
 {
-    uint32_t crc = UINT32_MAX;
-    for (size_t i = 0; i < DPPD_CLEANUP_JOURNAL_SIZE; ++i) {
-        crc ^= i >= 20 && i < 24 ? 0 : bytes[i];
-        for (unsigned int bit = 0; bit < 8; ++bit)
-            crc = (crc >> 1) ^ (0xedb88320U & (0U - (crc & 1U)));
-    }
-    return ~crc;
+    return dppd_crc32_record(bytes, DPPD_CLEANUP_JOURNAL_SIZE, 20, 4);
 }
 
 /** 固定 128 字节头部和 256 个 16 字节槽位，未使用区域也必须规范编码为零 */

@@ -664,6 +664,14 @@ int main(void)
     dppd_rule_repository_destroy(&repository);
     assert(dppd_rule_repository_init(&repository, 4) == 0);
     assert(dppd_persistence_save(path, &repository) == 0);
+    /* 空 v2 文件的固定 CRC 与实现独立，避免读写双方同时改变算法后仍通过往返测试 */
+    const uint8_t expected_crc[] = {0x0d, 0xd2, 0xb5, 0x32};
+    uint8_t disk_crc[sizeof(expected_crc)];
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    assert(fd >= 0);
+    assert(pread(fd, disk_crc, sizeof(disk_crc), SNAPSHOT_CHECKSUM_OFFSET) == (ssize_t)sizeof(disk_crc));
+    assert(memcmp(disk_crc, expected_crc, sizeof(disk_crc)) == 0);
+    close(fd);
     assert(dppd_persistence_load(path, &snapshot) == 0);
     assert(snapshot.count == 0);
     assert(snapshot.repository_generation == 0);
