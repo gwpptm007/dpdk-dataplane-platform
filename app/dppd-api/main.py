@@ -354,49 +354,25 @@ def conntrack_policy_lines(value):
     return "\n".join(lines) + "\n"
 
 
-def nd6_policy_lines(value):
+def neighbor_policy_lines(value, family):
     """只持久化本机地址与探测参数，邻居学习结果和等待报文不属于配置文件"""
     fields(value, ("reachable_ms", "locals"))
     if not isinstance(value["locals"], list) or len(value["locals"]) > 32:
-        raise Failure(400, "invalid_nd6_locals")
+        raise Failure(400, f"invalid_{family}_locals")
     enabled = bool(value["locals"])
     reachable = integer(value["reachable_ms"], 1000 if enabled else 0, 3600000 if enabled else 0)
-    lines = [f"nd6 {reachable}"]
+    lines = [f"{family} {reachable}"]
+    version = 4 if family == "arp" else 6
     domains, identities = {}, set()
     for item in value["locals"]:
         fields(item, ("port_id", "address", "vlans"))
         port = integer(item["port_id"], 0, 65534)
-        address = routing_address(item["address"], 6)
+        address = routing_address(item["address"], version)
         if not isinstance(item["vlans"], list) or len(item["vlans"]) > 2:
-            raise Failure(400, "invalid_nd6_vlan_domain")
+            raise Failure(400, f"invalid_{family}_vlan_domain")
         vlans = tuple(integer(vid, 1, 4094) for vid in item["vlans"])
         if (port, address) in identities or (port in domains and domains[port] != vlans):
-            raise Failure(400, "conflicting_nd6_local")
-        identities.add((port, address))
-        domains[port] = vlans
-        # 声明顺序可能影响探测源地址选择，不能为请求去重而重新排序
-        lines.append(" ".join(("local", port, address, *vlans)))
-    return "\n".join(lines) + "\n"
-
-
-def arp_policy_lines(value):
-    """只持久化本机地址与探测参数，邻居学习结果和等待报文不属于配置文件"""
-    fields(value, ("reachable_ms", "locals"))
-    if not isinstance(value["locals"], list) or len(value["locals"]) > 32:
-        raise Failure(400, "invalid_arp_locals")
-    enabled = bool(value["locals"])
-    reachable = integer(value["reachable_ms"], 1000 if enabled else 0, 3600000 if enabled else 0)
-    lines = [f"arp {reachable}"]
-    domains, identities = {}, set()
-    for item in value["locals"]:
-        fields(item, ("port_id", "address", "vlans"))
-        port = integer(item["port_id"], 0, 65534)
-        address = routing_address(item["address"], 4)
-        if not isinstance(item["vlans"], list) or len(item["vlans"]) > 2:
-            raise Failure(400, "invalid_arp_vlan_domain")
-        vlans = tuple(integer(vid, 1, 4094) for vid in item["vlans"])
-        if (port, address) in identities or (port in domains and domains[port] != vlans):
-            raise Failure(400, "conflicting_arp_local")
+            raise Failure(400, f"conflicting_{family}_local")
         identities.add((port, address))
         domains[port] = vlans
         # 声明顺序可能影响探测源地址选择，不能为请求去重而重新排序
@@ -585,11 +561,12 @@ class Application:
                                    "expected_neighbor_revision", "policy"))
                     if not isinstance(value["reset_neighbors"], bool):
                         raise Failure(400, "invalid_boolean")
-                    content = (arp_policy_lines if operation == "arp_replace" else nd6_policy_lines)(value["policy"])
+                    family = "arp" if operation == "arp_replace" else "nd6"
+                    content = neighbor_policy_lines(value["policy"], family)
                     file_suffix = [integer(value["revision"], 0, U64 - 2), str(value["reset_neighbors"]).lower(),
                                    integer(value["expected_neighbor_epoch"], 1, U64),
                                    integer(value["expected_neighbor_revision"], 1, U64)]
-                    command = "arp-replace" if operation == "arp_replace" else "nd6-replace"
+                    command = f"{family}-replace"
                 arguments = ["request-submit", principal.client, integer(value["sequence"], 1), command]
             elif path in ("/v1/rules/create", "/v1/rules/update"):
                 require(principal, "operator")

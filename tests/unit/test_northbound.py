@@ -336,6 +336,25 @@ class NorthboundTests(unittest.TestCase):
         self.assertEqual(self.request("POST", "/v1/requests", body, role="admin")[0], 400)
         self.assertEqual(self.backend.calls, [])
 
+    def test_neighbor_policy_error_codes(self):
+        for family, make_request in (("arp", self.arp_request), ("nd6", self.nd6_request)):
+            for reason in ("invalid_locals", "invalid_vlan_domain", "conflicting_local"):
+                with self.subTest(family=family, reason=reason):
+                    body = make_request()
+                    locals_ = body["policy"]["locals"]
+                    if reason == "invalid_locals":
+                        body["policy"]["locals"] = {}
+                        expected = f"invalid_{family}_locals"
+                    elif reason == "invalid_vlan_domain":
+                        locals_[0]["vlans"] = [1, 2, 3]
+                        expected = f"invalid_{family}_vlan_domain"
+                    else:
+                        locals_[1]["address"] = locals_[0]["address"]
+                        expected = f"conflicting_{family}_local"
+                    status, response = self.request("POST", "/v1/requests", body, role="admin")
+                    self.assertEqual((status, response["error"]["code"]), (400, expected))
+        self.assertEqual(self.backend.calls, [])
+
     def test_nd6_disable_must_clear_timer_and_locals_together(self):
         body = self.nd6_request()
         body["policy"]["locals"] = []
