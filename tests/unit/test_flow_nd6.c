@@ -304,7 +304,13 @@ static void test_full_policy(const char *path)
     uint8_t encoded[DPPD_FLOW_ND6_BYTES + 1];
     size_t length;
     struct dppd_nd6_policy decoded = {0};
+    /** v5 策略头与第一个带双 VLAN 的 IPv6 地址，地址按网络字节顺序保存 */
+    static const uint8_t wire_prefix[64] = {
+        [0] = 0x30, 0x75, [8] = 32, [16] = 7, [24] = 2, [32] = 0x20, 0x01, 0x0d, 0xb8,
+        [47] = 1, [48] = 100, [56] = 200,
+    };
     assert(dppd_flow_nd6_encode(p, encoded, sizeof(encoded), &length) == 0);
+    assert(length >= sizeof(wire_prefix) && memcmp(encoded, wire_prefix, sizeof(wire_prefix)) == 0);
     assert(dppd_flow_nd6_decode(encoded, length, &decoded) == 0 && memcmp(p, &decoded, sizeof(*p)) == 0);
     encoded[4] = 1;
     assert(dppd_flow_nd6_decode(encoded, length, &decoded) == -EBADMSG);

@@ -1,54 +1,28 @@
 #include "flow_nd6_io.h"
+#include "policy_wire.h"
 
 #include <errno.h>
 #include <string.h>
 
-struct nd6_codec {
-    const uint8_t *input;
-    uint8_t *output;
-    size_t capacity, offset;
-    int error;
-};
-
-static uint64_t number(struct nd6_codec *c, uint64_t value)
+static int policy_wire(struct policy_cursor *c, struct dppd_nd6_policy *p)
 {
-    if (c->offset > c->capacity || c->capacity - c->offset < 8) {
-        c->error = -EBADMSG;
-        return 0;
-    }
-    uint64_t result = 0;
-    for (unsigned int i = 0; i < 8; ++i) {
-        if (c->output != NULL)
-            c->output[c->offset] = (uint8_t)(value >> (8U * i));
-        else
-            result |= (uint64_t)c->input[c->offset] << (8U * i);
-        ++c->offset;
-    }
-    return c->output != NULL ? value : result;
-}
-
-static int policy_wire(struct nd6_codec *c, struct dppd_nd6_policy *p)
-{
-    p->reachable_ms = number(c, p->reachable_ms);
-    uint64_t count = number(c, p->local_count);
+    p->reachable_ms = policy_u64(c, p->reachable_ms);
+    uint64_t count = policy_u64(c, p->local_count);
     if (count > DPPD_ND6_LOCAL_LIMIT)
         return -EBADMSG;
     p->local_count = count;
     for (uint32_t i = 0; i < p->local_count; ++i) {
         struct dppd_nd6_local *local = &p->locals[i];
-        local->port_id = number(c, local->port_id);
-        uint64_t depth = number(c, local->vlan_depth);
-        if (depth > 2 || c->error != 0 || c->offset > c->capacity || c->capacity - c->offset < 16)
+        local->port_id = policy_u64(c, local->port_id);
+        uint64_t depth = policy_u64(c, local->vlan_depth);
+        if (depth > 2 || c->error != 0)
             return -EBADMSG;
         local->vlan_depth = depth;
-        /** IPv6 地址原样保存网络字节，避免把十六个字节当主机整数翻转 */
-        if (c->output != NULL)
-            memcpy(c->output + c->offset, local->address, 16);
-        else
-            memcpy(local->address, c->input + c->offset, 16);
-        c->offset += 16;
+        policy_bytes(c, local->address, sizeof(local->address));
+        if (c->error != 0)
+            return c->error;
         for (uint8_t v = 0; v < local->vlan_depth; ++v)
-            local->vlan[v] = number(c, local->vlan[v]);
+            local->vlan[v] = policy_u64(c, local->vlan[v]);
     }
     return c->error;
 }
@@ -61,7 +35,7 @@ int dppd_flow_nd6_encode(const struct dppd_nd6_policy *policy, uint8_t *data, si
     if (rc != 0)
         return rc;
     struct dppd_nd6_policy copy = *policy;
-    struct nd6_codec c = {.output = data, .capacity = capacity};
+    struct policy_cursor c = {.output = data, .capacity = capacity};
     rc = policy_wire(&c, &copy);
     if (rc == 0)
         *length = c.offset;
@@ -73,7 +47,7 @@ int dppd_flow_nd6_decode(const uint8_t *data, size_t length, struct dppd_nd6_pol
     if (data == NULL || policy == NULL || length > DPPD_FLOW_ND6_BYTES)
         return -EINVAL;
     struct dppd_nd6_policy candidate = {0};
-    struct nd6_codec c = {.input = data, .capacity = length};
+    struct policy_cursor c = {.input = data, .capacity = length};
     if (policy_wire(&c, &candidate) != 0 || c.offset != length)
         return -EBADMSG;
     uint8_t canonical[DPPD_FLOW_ND6_BYTES];

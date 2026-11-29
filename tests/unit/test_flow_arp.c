@@ -304,7 +304,12 @@ static void test_full_policy(const char *path)
     uint8_t encoded[DPPD_FLOW_ARP_BYTES + 1];
     size_t length;
     struct dppd_arp_policy decoded = {0};
+    /** v6 策略头与第一个带双 VLAN 的 IPv4 地址，未指定字节为零 */
+    static const uint8_t wire_prefix[52] = {
+        [0] = 0x30, 0x75, [8] = 32, [16] = 7, [24] = 2, [32] = 198, 51, 100, 1, [36] = 100, [44] = 200,
+    };
     assert(dppd_flow_arp_encode(p, encoded, sizeof(encoded), &length) == 0);
+    assert(length >= sizeof(wire_prefix) && memcmp(encoded, wire_prefix, sizeof(wire_prefix)) == 0);
     assert(dppd_flow_arp_decode(encoded, length, &decoded) == 0 && memcmp(p, &decoded, sizeof(*p)) == 0);
     encoded[4] = 1;
     assert(dppd_flow_arp_decode(encoded, length, &decoded) == -EBADMSG);
