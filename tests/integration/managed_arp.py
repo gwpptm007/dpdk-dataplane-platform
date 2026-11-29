@@ -424,7 +424,10 @@ def verify(s):
     assert int(s.arp("status")["active"]) == 0 and int(s.view("status")["active"]) == 0
     assert s.request("POST", "/v1/arp/neighbors/flush",
                      {"epoch": old["neighbor_epoch"], "revision": recovered["neighbor_revision"]}, role="operator")[0] == 409
-    roundtrip(traffic, tagged, tagged_wire)
+    # 会话和动态端口分配在重启后重新建立，先核对新映射及完整帧，再按该映射检查回程。
+    tag, marker = s.queue(tagged)
+    tagged_wire = s.released(tagged, replace(tagged, source="203.0.113.9"), tag, marker, learn_snat=True)
+    traffic.exchange(tagged_wire.reverse(), ingress=1, output=0, translated=tagged.reverse())
     s.report["steps"].append("sigkill_recovers_arp_nd_policies_and_receipts_with_new_epoch_and_empty_caches")
 
     s.flush_arp()
