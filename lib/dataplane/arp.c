@@ -1,10 +1,10 @@
 #include "dppd/arp.h"
+#include "random_bytes.h"
 
 #include <errno.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/random.h>
 #include <rte_mbuf.h>
 
 /** 本机 IPv4 地址及其冲突检测进度 */
@@ -198,24 +198,6 @@ int dppd_arp_policy_validate(const struct dppd_arp_policy *policy)
                     memcmp(local->vlan, other->vlan, local->vlan_depth * sizeof(local->vlan[0])) != 0))
                 return -EINVAL;
         }
-    }
-    return 0;
-}
-
-/** 中断时继续读取随机字节，不用时钟或递增计数冒充跨进程启动身份 */
-static int random_bytes(void *value, size_t size)
-{
-    size_t offset = 0;
-    while (offset < size) {
-        ssize_t count = getrandom((uint8_t *)value + offset, size - offset, 0);
-        if (count < 0) {
-            if (errno == EINTR)
-                continue;
-            return -errno;
-        }
-        if (count == 0)
-            return -EIO;
-        offset += (size_t)count;
     }
     return 0;
 }

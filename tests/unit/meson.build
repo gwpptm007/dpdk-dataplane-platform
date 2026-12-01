@@ -208,6 +208,10 @@ nd6_test = executable('test_nd6', 'test_nd6.c', dependencies: dppd_core_dep,
   link_args: ['-Wl,--wrap=calloc'])
 test('IPv6 neighbor discovery lifecycle and validation', nd6_test)
 
+neighbor_random_test = executable('test_neighbor_random', 'test_neighbor_random.c', dependencies: dppd_core_dep,
+  link_args: ['-Wl,--wrap=getrandom'])
+test('ARP and IPv6 neighbor random reads', neighbor_random_test)
+
 # 仅为动态 ND 使用的端口打开组播接收，驱动失败或配置未生效时恢复原有模式
 runtime_nd6_test = executable('test_runtime_nd6', 'test_runtime_nd6.c', dependencies: dppd_core_dep,
   link_args: ['-Wl,--wrap=rte_eth_allmulticast_get', '-Wl,--wrap=rte_eth_allmulticast_enable',

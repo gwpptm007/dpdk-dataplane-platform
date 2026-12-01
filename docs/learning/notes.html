@@ -1019,7 +1019,7 @@ vf2      → 读 vf 和 2 → cursor 指向字符串结尾，最终角色 VF
 <p>返回 <code>discover_identity()</code> 后，外层继续收集其他配置网口，完成后写入 <code>devices-&gt;topology</code>。<code>dppd_devices_init()</code> 随后用 <code>dppd_topology_dump()</code> 打印这些记录，再返回 <code>dppd_runtime_init()</code>。下一段回到这条启动主线，看准备好的 MAC 地址怎样交给 IPv6 邻居发现</p>
 <h2 id="startup--nd-初始化">ND 初始化</h2>
 <p>拓扑收集完成后，返回 <a href="sources/lib__runtime__runtime.c.html#L28">dppd_runtime_init</a>。此时网口已经启动，MAC 已保存到 <code>runtime-&gt;devices.ports[]</code>，worker 还没有开始收包</p>
-<p>下一段调用 <a href="sources/lib__dataplane__nd6.c.html#L335">dppd_nd6_create</a>，创建 IPv6 邻居发现管理表。表中保存本机 IPv6 地址、网口 MAC、动态邻居缓存及等待 MAC 解析的报文槽位；创建时邻居缓存和等待槽位都为空</p>
+<p>下一段调用 <a href="sources/lib__dataplane__nd6.c.html#L317">dppd_nd6_create</a>，创建 IPv6 邻居发现管理表。表中保存本机 IPv6 地址、网口 MAC、动态邻居缓存及等待 MAC 解析的报文槽位；创建时邻居缓存和等待槽位都为空</p>
 <h3 id="startup--mac-数组怎样连接网口与-nd">MAC 数组怎样连接网口与 ND</h3>
 <pre><code class="language-c">uint8_t macs[DPPD_MAX_PORTS][6] = {{0}};
 for (uint16_t i = 0; i &lt; runtime-&gt;devices.nb_ports; ++i)
@@ -1104,7 +1104,7 @@ for (uint16_t i = 0; i &lt; runtime-&gt;devices.nb_ports; ++i)
     process_waiting(worker);
 }
 </code></pre>
-<p>本段进入 <a href="sources/lib__dataplane__nd6.c.html#L664">dppd_nd6_tick</a>，重点读第一个循环：处理本机 IPv6 地址的重复地址检测，即 DAD。后面的动态邻居过期和探测属于另一个循环，本段不混在一起展开</p>
+<p>本段进入 <a href="sources/lib__dataplane__nd6.c.html#L646">dppd_nd6_tick</a>，重点读第一个循环：处理本机 IPv6 地址的重复地址检测，即 DAD。后面的动态邻居过期和探测属于另一个循环，本段不混在一起展开</p>
 <h3 id="startup--反复调用与到期处理">反复调用与到期处理</h3>
 <p><code>tick</code> 加锁并推进表内时钟，只在达到 <code>next_tick</code> 时扫描，然后将下一次扫描期限设为当前表内时间加 10 毫秒。这里不调用 sleep，也不要求每次恰好相隔 10 毫秒；worker 循环继续收包，后续调用满足期限才再次扫描</p>
 <p>每个本机地址还单独检查 <code>due</code>：必须为 <code>TENTATIVE</code> 且时间到期才处理。已经可用或已经冲突的地址都跳过</p>
@@ -1162,7 +1162,7 @@ for (uint16_t i = 0; i &lt; runtime-&gt;devices.nb_ports; ++i)
        └─ 到期仍未标记冲突 → PREFERRED
 </code></pre>
 <p>实际执行时刻取决于后续扫描，不保证刚好在期限那一刻完成。发送成功和没有观察到冲突，也不等于证明整个网络永远不存在重复地址</p>
-<p><a href="sources/lib__dataplane__nd6.c.html#L439">dppd_nd6_port_ready</a> 要求该网口配置的本机地址全部为 PREFERRED。未启用 ND 或该口没有本机地址配置时不额外限制。<code>process_batch</code> 先处理 ND 控制报文，再检查 IPv6 数据包的入口就绪状态，所以地址待检测时仍能接收检测相关报文</p>
+<p><a href="sources/lib__dataplane__nd6.c.html#L421">dppd_nd6_port_ready</a> 要求该网口配置的本机地址全部为 PREFERRED。未启用 ND 或该口没有本机地址配置时不额外限制。<code>process_batch</code> 先处理 ND 控制报文，再检查 IPv6 数据包的入口就绪状态，所以地址待检测时仍能接收检测相关报文</p>
 <h2 id="startup--检测-ns-的构造与发送">检测 NS 的构造与发送</h2>
 <p>继续沿本机地址检测分支的调用进入 <a href="sources/lib__dataplane__nd6.c.html#L165">transmit</a>，随后通过回调进入 <a href="sources/lib__dataplane__worker.c.html#L76">send_neighbor</a>，这是 ARP 和 ND 共用的发送函数。本次是新建检测报文，收到的业务 mbuf 不参与这次构造</p>
 <pre><code class="language-text">worker_main：传入 send_neighbor、worker
@@ -1294,7 +1294,7 @@ memcpy(bytes, wire, length);
 <p><code>send_neighbor</code> 的返回值 0 与 <code>rte_eth_tx_burst</code> 的返回值 1 属于两种接口，分别表示回调成功与接收的包数。成功提交不表示对端已经收到</p>
 <p>本次检测从组包到提交的发送链已经接起来。下一段回到 <code>process_batch()</code> 的 ND 接收入口，看收到的 NS/NA 怎样校验，以及怎样把待检测地址标为冲突</p>
 <h2 id="startup--nd-接收校验与本机地址冲突">ND 接收校验与本机地址冲突</h2>
-<p>上一段读完检测 NS 的发送。这里回到正常收包循环：PMD 将接收的 mbuf 交给 worker，经过 <a href="sources/lib__dataplane__worker.c.html#L314">process_batch</a> 的报文头解析，再调用 <a href="sources/lib__dataplane__nd6.c.html#L459">dppd_nd6_input</a>。接收路径由实际收到这个包的 worker 执行，不限定为推进定时任务的队列 0</p>
+<p>上一段读完检测 NS 的发送。这里回到正常收包循环：PMD 将接收的 mbuf 交给 worker，经过 <a href="sources/lib__dataplane__worker.c.html#L314">process_batch</a> 的报文头解析，再调用 <a href="sources/lib__dataplane__nd6.c.html#L441">dppd_nd6_input</a>。接收路径由实际收到这个包的 worker 执行，不限定为推进定时任务的队列 0</p>
 <pre><code class="language-text">RX → process_batch → 解析报文头
   → dppd_nd6_input：是否由 ND 路径处理
        ├─ false → 继续地址就绪检查、策略和转发流程
@@ -1511,7 +1511,7 @@ NA：对方在通告一个邻居地址的 MAC
 </code></pre>
 <p>这里没有专门的唤醒通知或另建发送线程。各 worker 每轮先处理等待包，再扫描各网口自己的 RX 队列。每次最多处理 <code>DPPD_MAX_BURST</code>，当前为 256 个；没有可取记录就结束本次轮询，不阻塞等待</p>
 <h3 id="startup--take-返回-true-不保证-mac-已解析">take 返回 true 不保证 MAC 已解析</h3>
-<p>调用 <a href="sources/lib__dataplane__nd6.c.html#L795">dppd_nd6_take</a> 时传入当前 worker 的 <code>queue_id</code>、单调毫秒时间，以及用于接收结果的 <code>pending</code></p>
+<p>调用 <a href="sources/lib__dataplane__nd6.c.html#L777">dppd_nd6_take</a> 时传入当前 worker 的 <code>queue_id</code>、单调毫秒时间，以及用于接收结果的 <code>pending</code></p>
 <table>
 <thead>
 <tr>
@@ -1600,7 +1600,7 @@ memset(waiting, 0, sizeof(*waiting));
 </code></pre>
 <p>从邻居更新到等待业务包重处理的联系到这里已接上。下一段回到 tick 的第二个循环，看动态邻居怎样从可达到过期、主动探测，再到 FAILED；这也解释本段 take 中“邻居失败则取回释放”的状态来源</p>
 <h2 id="startup--动态邻居的过期与探测">动态邻居的过期与探测</h2>
-<p>上次 <code>take()</code> 将 FAILED 邻居的等待包标为失效。现在进入 <a href="sources/lib__dataplane__nd6.c.html#L664">dppd_nd6_tick</a> 的第二个循环，查看这个状态怎样产生。第一个循环检测本机 IPv6 地址，第二个循环维护对方的动态邻居缓存，二者分别处理</p>
+<p>上次 <code>take()</code> 将 FAILED 邻居的等待包标为失效。现在进入 <a href="sources/lib__dataplane__nd6.c.html#L646">dppd_nd6_tick</a> 的第二个循环，查看这个状态怎样产生。第一个循环检测本机 IPv6 地址，第二个循环维护对方的动态邻居缓存，二者分别处理</p>
 <h3 id="startup--先看有-mac-的邻居怎样变化">先看有 MAC 的邻居怎样变化</h3>
 <pre><code class="language-text">收到有效查询应答 → REACHABLE
   → 可达期限结束 → STALE，保留 MAC
@@ -1652,7 +1652,7 @@ memset(waiting, 0, sizeof(*waiting));
 </tbody>
 </table>
 <h3 id="startup--stale-到-delay-发生在实际查询时">STALE 到 DELAY 发生在实际查询时</h3>
-<p>定时器只把到期的 REACHABLE 改为 STALE，不清除 MAC，也不立刻探测。<a href="sources/lib__dataplane__nd6.c.html#L612">dppd_nd6_resolve</a> 在业务使用这个邻居时，才把 STALE 改为 DELAY 并设置 5 秒期限</p>
+<p>定时器只把到期的 REACHABLE 改为 STALE，不清除 MAC，也不立刻探测。<a href="sources/lib__dataplane__nd6.c.html#L594">dppd_nd6_resolve</a> 在业务使用这个邻居时，才把 STALE 改为 DELAY 并设置 5 秒期限</p>
 <pre><code class="language-text">没有业务使用 → 保持 STALE，暂不主动探测
 有业务使用   → STALE 转 DELAY，本次仍返回缓存 MAC
 </code></pre>
@@ -3117,11 +3117,11 @@ dppctl apply-filter 20 0 0   udp any any any 9000 drop
       ├─ 有 MAC   → 写入 destination_mac，检查出口是否就绪
       └─ 等待解析 → 返回 -EAGAIN，标记 ARP_PENDING
 </code></pre>
-<p>表里没有这对网口和下一跳时，<code>dppd_arp_resolve()</code> 建一个 <code>INCOMPLETE</code> 条目。它返回 <code>-EAGAIN</code>，<code>routed_decide()</code> 把本包的原因改成 <code>ARP_PENDING</code>。静态邻居直接命中时，代码沿原路由结果继续。 <a href="sources/lib__dataplane__pipeline.c.html#L72">路由返回原因</a> · <a href="sources/lib__dataplane__worker.c.html#L129">IPv4 的 ARP 分支</a> · <a href="sources/lib__dataplane__arp.c.html#L123">建立等待解析的记录</a> · <a href="sources/lib__dataplane__arp.c.html#L445">动态查询</a></p>
+<p>表里没有这对网口和下一跳时，<code>dppd_arp_resolve()</code> 建一个 <code>INCOMPLETE</code> 条目。它返回 <code>-EAGAIN</code>，<code>routed_decide()</code> 把本包的原因改成 <code>ARP_PENDING</code>。静态邻居直接命中时，代码沿原路由结果继续。 <a href="sources/lib__dataplane__pipeline.c.html#L72">路由返回原因</a> · <a href="sources/lib__dataplane__worker.c.html#L129">IPv4 的 ARP 分支</a> · <a href="sources/lib__dataplane__arp.c.html#L123">建立等待解析的记录</a> · <a href="sources/lib__dataplane__arp.c.html#L427">动态查询</a></p>
 <h3 id="ipv4-arp--原来的-mbuf-和-arp-请求走两条路">原来的 mbuf 和 ARP 请求走两条路</h3>
-<p><code>process_batch()</code> 看到 <code>ARP_PENDING</code>，把 <code>rx[i]</code>、原入口和 worker 队列号交给 <code>dppd_arp_hold()</code>。入队成功后，等待队列持有原始 <code>mbuf</code>，worker 用 <code>continue</code> 处理本批下一个包。每个邻居最多暂存 4 个包，首次等待期限为 5 秒。入队失败时，当前包走下面的丢弃路径，由 worker 释放。 <a href="sources/lib__dataplane__worker.c.html#L409">原包入队</a> · <a href="sources/lib__dataplane__arp.c.html#L557">等待队列的限额和期限</a> · <a href="sources/lib__dataplane__worker.c.html#L481">失败后的释放</a></p>
-<p>队列 0 的 worker 在循环里调用 <code>dppd_arp_tick()</code>。当出口本机地址可用且邻居条目到期可探测时，它在网口 1 广播「谁是 <code>198.51.100.2</code>」。<code>send_neighbor()</code> 为 ARP 请求单独申请一个 <code>mbuf</code>，填入控制报文并交给 TX。原来的 IPv4 业务包仍留在等待队列。 <a href="sources/lib__dataplane__worker.c.html#L692">worker 调用 tick</a> · <a href="sources/lib__dataplane__arp.c.html#L549">发起下一跳 ARP 请求</a> · <a href="sources/lib__dataplane__worker.c.html#L76">分配并发送请求包</a></p>
-<p>下一节看 <code>dppd_arp_input()</code> 收到有效应答后怎样更新邻居，以及原 worker 怎样取出等待包。 <a href="sources/lib__dataplane__arp.c.html#L373">处理 ARP 应答</a> · <a href="sources/lib__dataplane__worker.c.html#L625">原 worker 处理等待包</a></p>
+<p><code>process_batch()</code> 看到 <code>ARP_PENDING</code>，把 <code>rx[i]</code>、原入口和 worker 队列号交给 <code>dppd_arp_hold()</code>。入队成功后，等待队列持有原始 <code>mbuf</code>，worker 用 <code>continue</code> 处理本批下一个包。每个邻居最多暂存 4 个包，首次等待期限为 5 秒。入队失败时，当前包走下面的丢弃路径，由 worker 释放。 <a href="sources/lib__dataplane__worker.c.html#L409">原包入队</a> · <a href="sources/lib__dataplane__arp.c.html#L539">等待队列的限额和期限</a> · <a href="sources/lib__dataplane__worker.c.html#L481">失败后的释放</a></p>
+<p>队列 0 的 worker 在循环里调用 <code>dppd_arp_tick()</code>。当出口本机地址可用且邻居条目到期可探测时，它在网口 1 广播「谁是 <code>198.51.100.2</code>」。<code>send_neighbor()</code> 为 ARP 请求单独申请一个 <code>mbuf</code>，填入控制报文并交给 TX。原来的 IPv4 业务包仍留在等待队列。 <a href="sources/lib__dataplane__worker.c.html#L692">worker 调用 tick</a> · <a href="sources/lib__dataplane__arp.c.html#L531">发起下一跳 ARP 请求</a> · <a href="sources/lib__dataplane__worker.c.html#L76">分配并发送请求包</a></p>
+<p>下一节看 <code>dppd_arp_input()</code> 收到有效应答后怎样更新邻居，以及原 worker 怎样取出等待包。 <a href="sources/lib__dataplane__arp.c.html#L355">处理 ARP 应答</a> · <a href="sources/lib__dataplane__worker.c.html#L625">原 worker 处理等待包</a></p>
 <h2 id="ipv4-arp--82-收到-arp-应答后等待包怎样继续">8.2 收到 ARP 应答后，等待包怎样继续</h2>
 <p>沿用 8.1 的例子。旧的业务包还在队列 2 的等待记录里。这时网口 1 收到对端 <code>198.51.100.2</code> 的 ARP 应答，假设对方的 MAC 是 <code>02:00:00:00:01:02</code>。</p>
 <pre><code class="language-text">收到 ARP 应答的 worker
@@ -3135,34 +3135,34 @@ dppctl apply-filter 20 0 0   udp any any any 9000 drop
   → 按当前规则和路由重新决定去向
 </code></pre>
 <h3 id="ipv4-arp--应答怎样写进邻居表">应答怎样写进邻居表</h3>
-<p><code>dppd_arp_input()</code> 先校验报文格式和入口 VLAN 域，核对以太网源 MAC 与 ARP 的发送方 MAC，并确认应答的目标是该网口已可用的本机地址，目标 MAC 也与本机匹配。这个例子用应答的发送方 IP <code>198.51.100.2</code> 找已有条目。条目处于 <code>INCOMPLETE</code> 或 <code>PROBE</code> 时，写入发送方 MAC，并把状态更新成 <code>REACHABLE</code>。worker 随后释放应答的 <code>rx[i]</code>，原来的业务包仍留在等待队列。 <a href="sources/lib__dataplane__arp.c.html#L385">检查应答</a> · <a href="sources/lib__dataplane__arp.c.html#L418">保存 MAC 并改状态</a> · <a href="sources/lib__dataplane__worker.c.html#L364">释放当前控制报文</a> · <a href="https://www.rfc-editor.org/rfc/rfc826.html">RFC 826 报文字段</a></p>
+<p><code>dppd_arp_input()</code> 先校验报文格式和入口 VLAN 域，核对以太网源 MAC 与 ARP 的发送方 MAC，并确认应答的目标是该网口已可用的本机地址，目标 MAC 也与本机匹配。这个例子用应答的发送方 IP <code>198.51.100.2</code> 找已有条目。条目处于 <code>INCOMPLETE</code> 或 <code>PROBE</code> 时，写入发送方 MAC，并把状态更新成 <code>REACHABLE</code>。worker 随后释放应答的 <code>rx[i]</code>，原来的业务包仍留在等待队列。 <a href="sources/lib__dataplane__arp.c.html#L367">检查应答</a> · <a href="sources/lib__dataplane__arp.c.html#L400">保存 MAC 并改状态</a> · <a href="sources/lib__dataplane__worker.c.html#L364">释放当前控制报文</a> · <a href="https://www.rfc-editor.org/rfc/rfc826.html">RFC 826 报文字段</a></p>
 <h3 id="ipv4-arp--原-worker-怎样取回业务包">原 worker 怎样取回业务包</h3>
-<p><code>process_arp_waiting()</code> 把自己的 <code>queue_id</code> 传给 <code>dppd_arp_take()</code>。所以即使另一个 worker 收到了应答，仍由队列 2 取回原包。邻居已变为 <code>REACHABLE</code> 时，下一轮轮询就能取出仍有效的等待记录。函数把原 <code>mbuf</code> 指针交回调用方，再清空槽位。 <a href="sources/lib__dataplane__worker.c.html#L630">按 worker 队列取包</a> · <a href="sources/lib__dataplane__arp.c.html#L610">检查等待条件并取出</a></p>
+<p><code>process_arp_waiting()</code> 把自己的 <code>queue_id</code> 传给 <code>dppd_arp_take()</code>。所以即使另一个 worker 收到了应答，仍由队列 2 取回原包。邻居已变为 <code>REACHABLE</code> 时，下一轮轮询就能取出仍有效的等待记录。函数把原 <code>mbuf</code> 指针交回调用方，再清空槽位。 <a href="sources/lib__dataplane__worker.c.html#L630">按 worker 队列取包</a> · <a href="sources/lib__dataplane__arp.c.html#L592">检查等待条件并取出</a></p>
 <p>取到有效包后，worker 用 <code>&amp;pending.mbuf</code> 当作只有一个元素的数组，带 <code>retry = true</code> 重新进入 <code>process_batch()</code>。这次重新解析、查当前规则和路由。仍然走原下一跳且允许转发时，就能拿到刚学到的 MAC，继续改写和发送。<code>retry</code> 同时避免重复累计 RX 和规则计数。 <a href="sources/lib__dataplane__worker.c.html#L642">重试原包</a> · <a href="sources/lib__dataplane__worker.c.html#L331">重试时的 RX 统计</a> · <a href="sources/lib__dataplane__software_backend.c.html#L1337">规则计数条件</a></p>
-<p>下一节看一直收不到应答时，邻居探测什么时候停止，等待的业务包由谁释放。 <a href="sources/lib__dataplane__arp.c.html#L543">探测次数条件</a></p>
+<p>下一节看一直收不到应答时，邻居探测什么时候停止，等待的业务包由谁释放。 <a href="sources/lib__dataplane__arp.c.html#L525">探测次数条件</a></p>
 <h2 id="ipv4-arp--83-一直收不到-arp-应答时等待包怎样释放">8.3 一直收不到 ARP 应答时，等待包怎样释放</h2>
 <p>沿用网口 1、下一跳 <code>198.51.100.2</code> 和队列 2 暂存的原业务包。这次一直收不到应答。源码分别记了两个时间：邻居的 <code>due_ms</code> 决定何时推进探测，业务包的 <code>expires_ms</code> 决定这个包最多等多久。</p>
 <h3 id="ipv4-arp--邻居怎样进入-failed">邻居怎样进入 FAILED</h3>
-<p>出口用于发请求的本机地址就绪后，<code>dppd_arp_tick()</code> 对 <code>INCOMPLETE</code> 邻居每隔至少 1 秒尝试一次 ARP 请求。发送失败也算一次尝试。三次尝试用完后，到下一次探测时点仍无应答，就把邻居标记为 <code>FAILED</code>。以第一次探测为起点，若循环及时推进，时间大致如下。 <a href="sources/lib__dataplane__arp.c.html#L538">间隔和次数</a></p>
+<p>出口用于发请求的本机地址就绪后，<code>dppd_arp_tick()</code> 对 <code>INCOMPLETE</code> 邻居每隔至少 1 秒尝试一次 ARP 请求。发送失败也算一次尝试。三次尝试用完后，到下一次探测时点仍无应答，就把邻居标记为 <code>FAILED</code>。以第一次探测为起点，若循环及时推进，时间大致如下。 <a href="sources/lib__dataplane__arp.c.html#L520">间隔和次数</a></p>
 <pre><code class="language-text">第 0 秒   第一次尝试
 第 1 秒   第二次尝试
 第 2 秒   第三次尝试
 第 3 秒   仍无应答 → 标记 FAILED，开始 5 秒冷却
 </code></pre>
 <h3 id="ipv4-arp--原业务包按自己的截止时间处理">原业务包按自己的截止时间处理</h3>
-<p>首次暂存时，<code>dppd_arp_hold()</code> 给业务包 5 秒期限。邻居仍在解析时，等待包最早 100 毫秒后可取出重试，再入队沿用原来的 5 秒截止时间。 <a href="sources/lib__dataplane__arp.c.html#L579">首次截止时间与重试时点</a> · <a href="sources/lib__dataplane__worker.c.html#L642">重试沿用原期限</a></p>
+<p>首次暂存时，<code>dppd_arp_hold()</code> 给业务包 5 秒期限。邻居仍在解析时，等待包最早 100 毫秒后可取出重试，再入队沿用原来的 5 秒截止时间。 <a href="sources/lib__dataplane__arp.c.html#L561">首次截止时间与重试时点</a> · <a href="sources/lib__dataplane__worker.c.html#L642">重试沿用原期限</a></p>
 <pre><code class="language-text">队列 2 的 worker 轮询 dppd_arp_take()
   包已到期、邻居记录消失或邻居已 FAILED
     → 取出等待记录、标记 expired、清空等待槽位
     → process_arp_waiting 释放这个业务 mbuf
 </code></pre>
-<p>因此这一个包何时释放，要看哪个条件先成立。如果探测按上面的时序推进，邻居约第 3 秒就进入 <code>FAILED</code>，原包随后被取出释放。如果探测因本机地址未就绪而推迟，原包仍按自己的 5 秒期限到期。 <a href="sources/lib__dataplane__arp.c.html#L618">失效判断</a> · <a href="sources/lib__dataplane__worker.c.html#L634">原 worker 释放</a></p>
-<p>邻居进入 <code>FAILED</code> 后还有独立的 5 秒冷却期。冷却到期后，如果有另一个业务包再次查询这个邻居，<code>dppd_arp_resolve()</code> 才会重置次数并置回 <code>INCOMPLETE</code>，开始下一轮解析。 <a href="sources/lib__dataplane__arp.c.html#L467">冷却后重新查询</a></p>
-<p>下一节换成已经学到过 MAC 的邻居，看看它过期后为什么可以先用旧 MAC，再启动刷新。 <a href="sources/lib__dataplane__arp.c.html#L473">STALE 和 DELAY</a></p>
+<p>因此这一个包何时释放，要看哪个条件先成立。如果探测按上面的时序推进，邻居约第 3 秒就进入 <code>FAILED</code>，原包随后被取出释放。如果探测因本机地址未就绪而推迟，原包仍按自己的 5 秒期限到期。 <a href="sources/lib__dataplane__arp.c.html#L600">失效判断</a> · <a href="sources/lib__dataplane__worker.c.html#L634">原 worker 释放</a></p>
+<p>邻居进入 <code>FAILED</code> 后还有独立的 5 秒冷却期。冷却到期后，如果有另一个业务包再次查询这个邻居，<code>dppd_arp_resolve()</code> 才会重置次数并置回 <code>INCOMPLETE</code>，开始下一轮解析。 <a href="sources/lib__dataplane__arp.c.html#L449">冷却后重新查询</a></p>
+<p>下一节换成已经学到过 MAC 的邻居，看看它过期后为什么可以先用旧 MAC，再启动刷新。 <a href="sources/lib__dataplane__arp.c.html#L455">STALE 和 DELAY</a></p>
 <h2 id="ipv4-arp--84-已有的-arp-mac-过期后怎样刷新">8.4 已有的 ARP MAC 过期后怎样刷新</h2>
-<p>还是从网口 1 发往下一跳 <code>198.51.100.2</code>。这次已经收过有效 ARP 应答，表里有它的 MAC。可达期限刚到时，新的业务包可以先沿用这个地址，由定时轮询推进刷新。 <a href="sources/lib__dataplane__arp.c.html#L473">取用已有 MAC</a></p>
+<p>还是从网口 1 发往下一跳 <code>198.51.100.2</code>。这次已经收过有效 ARP 应答，表里有它的 MAC。可达期限刚到时，新的业务包可以先沿用这个地址，由定时轮询推进刷新。 <a href="sources/lib__dataplane__arp.c.html#L455">取用已有 MAC</a></p>
 <h3 id="ipv4-arp--期限从哪里算">期限从哪里算</h3>
-<p>收到有效应答时，<code>dppd_arp_input()</code> 写入 MAC，把邻居置为 <code>REACHABLE</code>，并用 <code>当前时间 + reachable_ms</code> 记下可达期限。到期后，<code>dppd_arp_tick()</code> 或业务查询都能把它改成 <code>STALE</code>，此时条目仍保存旧 MAC。以配置为 30 秒为例，到期先进入 <code>STALE</code>，业务再次查到这条记录时才开始刷新计时。处于 <code>STALE</code> 的记录距上次业务查找满 60 秒后，可被定时轮询回收。 <a href="sources/lib__dataplane__arp.c.html#L423">写入 MAC 和可达期限</a> · <a href="sources/lib__dataplane__arp.c.html#L522">定时老化和回收</a></p>
+<p>收到有效应答时，<code>dppd_arp_input()</code> 写入 MAC，把邻居置为 <code>REACHABLE</code>，并用 <code>当前时间 + reachable_ms</code> 记下可达期限。到期后，<code>dppd_arp_tick()</code> 或业务查询都能把它改成 <code>STALE</code>，此时条目仍保存旧 MAC。以配置为 30 秒为例，到期先进入 <code>STALE</code>，业务再次查到这条记录时才开始刷新计时。处于 <code>STALE</code> 的记录距上次业务查找满 60 秒后，可被定时轮询回收。 <a href="sources/lib__dataplane__arp.c.html#L405">写入 MAC 和可达期限</a> · <a href="sources/lib__dataplane__arp.c.html#L504">定时老化和回收</a></p>
 <pre><code class="language-text">REACHABLE  已确认 MAC，业务包可以用
     ↓ 可达期限到
 STALE      还存着旧 MAC，等待业务再次查到
@@ -3174,14 +3174,14 @@ PROBE      开始广播探测，业务包仍可用旧 MAC
     └─ 三次探测均未得到应答 → 下一次检查置为 FAILED
 </code></pre>
 <h3 id="ipv4-arp--当前业务包会不会等待">当前业务包会不会等待</h3>
-<p><code>dppd_arp_resolve()</code> 在 <code>DELAY</code> 和 <code>PROBE</code> 都会复制旧 MAC 并返回 <code>0</code>。<code>routed_decide()</code> 据此设置 <code>FORWARD</code>，随后照常检查出口是否就绪，再进入改写和发送。只有返回 <code>-EAGAIN</code> 才会标记 <code>ARP_PENDING</code>，让 <code>process_batch()</code> 尝试暂存当前包。 <a href="sources/lib__dataplane__arp.c.html#L475">MAC 和返回值</a> · <a href="sources/lib__dataplane__worker.c.html#L133">worker 转发分支</a> · <a href="sources/lib__dataplane__worker.c.html#L409">暂存分支</a></p>
+<p><code>dppd_arp_resolve()</code> 在 <code>DELAY</code> 和 <code>PROBE</code> 都会复制旧 MAC 并返回 <code>0</code>。<code>routed_decide()</code> 据此设置 <code>FORWARD</code>，随后照常检查出口是否就绪，再进入改写和发送。只有返回 <code>-EAGAIN</code> 才会标记 <code>ARP_PENDING</code>，让 <code>process_batch()</code> 尝试暂存当前包。 <a href="sources/lib__dataplane__arp.c.html#L457">MAC 和返回值</a> · <a href="sources/lib__dataplane__worker.c.html#L133">worker 转发分支</a> · <a href="sources/lib__dataplane__worker.c.html#L409">暂存分支</a></p>
 <h3 id="ipv4-arp--谁发探测失败又会怎样">谁发探测，失败又会怎样</h3>
-<p><code>DELAY</code> 到期后，<code>dppd_arp_tick()</code> 把探测次数清零，转入 <code>PROBE</code>。出口的本机地址就绪时才发请求。这里跟 8.3 的首次解析共用广播请求，<code>transmit()</code> 的目的 MAC 参数传入 <code>NULL</code>，以太网目的地址就填广播地址。三次尝试后的下一次检查仍未收到应答，邻居进入 <code>FAILED</code>。冷却期间查到它的业务包走 <code>DROP / NO_NEIGHBOR</code>，5 秒冷却结束后再来的业务包可触发重新解析。 <a href="sources/lib__dataplane__arp.c.html#L534">开始探测</a> · <a href="sources/lib__dataplane__arp.c.html#L151">选择广播目的地址</a> · <a href="sources/lib__dataplane__arp.c.html#L467">失败冷却</a></p>
-<p>下一节看这里的“出口本机地址就绪”是怎么来的，从 <code>dppd_arp_tick()</code> 的本机地址检测和通告接着读。 <a href="sources/lib__dataplane__arp.c.html#L500">本机地址检测</a></p>
+<p><code>DELAY</code> 到期后，<code>dppd_arp_tick()</code> 把探测次数清零，转入 <code>PROBE</code>。出口的本机地址就绪时才发请求。这里跟 8.3 的首次解析共用广播请求，<code>transmit()</code> 的目的 MAC 参数传入 <code>NULL</code>，以太网目的地址就填广播地址。三次尝试后的下一次检查仍未收到应答，邻居进入 <code>FAILED</code>。冷却期间查到它的业务包走 <code>DROP / NO_NEIGHBOR</code>，5 秒冷却结束后再来的业务包可触发重新解析。 <a href="sources/lib__dataplane__arp.c.html#L516">开始探测</a> · <a href="sources/lib__dataplane__arp.c.html#L151">选择广播目的地址</a> · <a href="sources/lib__dataplane__arp.c.html#L449">失败冷却</a></p>
+<p>下一节看这里的“出口本机地址就绪”是怎么来的，从 <code>dppd_arp_tick()</code> 的本机地址检测和通告接着读。 <a href="sources/lib__dataplane__arp.c.html#L482">本机地址检测</a></p>
 <h2 id="ipv4-arp--85-网口的本机-ipv4-地址怎样变为可用">8.5 网口的本机 IPv4 地址怎样变为可用</h2>
-<p>沿用网口 1。<code>198.51.100.1</code> 是这个网口配置的本机地址，<code>198.51.100.2</code> 是前面要查询的下一跳。发给下一跳的请求要用本机地址作为发送方 IP，所以先要确认这个地址可以用。 <a href="sources/lib__dataplane__arp.c.html#L264">配置本机地址和网口 MAC</a> · <a href="sources/lib__dataplane__arp.c.html#L540">发下一跳请求前的检查</a></p>
+<p>沿用网口 1。<code>198.51.100.1</code> 是这个网口配置的本机地址，<code>198.51.100.2</code> 是前面要查询的下一跳。发给下一跳的请求要用本机地址作为发送方 IP，所以先要确认这个地址可以用。 <a href="sources/lib__dataplane__arp.c.html#L246">配置本机地址和网口 MAC</a> · <a href="sources/lib__dataplane__arp.c.html#L522">发下一跳请求前的检查</a></p>
 <h3 id="ipv4-arp--先查地址冲突再通告地址">先查地址冲突，再通告地址</h3>
-<p><code>dppd_arp_create_policy()</code> 建立 <code>TENTATIVE</code>（待检测）记录，把首次探测安排在 0～1 秒后。队列 0 的 worker 调用 <code>dppd_arp_tick()</code>，到时间就尝试发送。两类报文都是广播 ARP 请求，靠下面的字段区分。 <a href="sources/lib__dataplane__arp.c.html#L274">安排首次检测</a> · <a href="sources/lib__dataplane__worker.c.html#L692">队列 0 推进定时任务</a> · <a href="sources/lib__dataplane__arp.c.html#L504">构造探测与通告</a></p>
+<p><code>dppd_arp_create_policy()</code> 建立 <code>TENTATIVE</code>（待检测）记录，把首次探测安排在 0～1 秒后。队列 0 的 worker 调用 <code>dppd_arp_tick()</code>，到时间就尝试发送。两类报文都是广播 ARP 请求，靠下面的字段区分。 <a href="sources/lib__dataplane__arp.c.html#L256">安排首次检测</a> · <a href="sources/lib__dataplane__worker.c.html#L692">队列 0 推进定时任务</a> · <a href="sources/lib__dataplane__arp.c.html#L486">构造探测与通告</a></p>
 <table>
 <thead>
 <tr>
@@ -3212,19 +3212,19 @@ PROBE      开始广播探测，业务包仍可用旧 MAC
   → 第 1 次通告交给 TX 成功 → 地址变为 PREFERRED，可以使用
   → 再等 2 秒，补发第 2 次通告
 </code></pre>
-<p><code>transmit()</code> 失败时，<code>tick</code> 把下次尝试安排在 1 秒后，探测或通告的成功次数保持原值。这里的发送成功是 <code>send_neighbor()</code> 把包成功交给 TX。 <a href="sources/lib__dataplane__arp.c.html#L507">计次和就绪时点</a> · <a href="sources/lib__dataplane__worker.c.html#L98">交给 TX</a></p>
+<p><code>transmit()</code> 失败时，<code>tick</code> 把下次尝试安排在 1 秒后，探测或通告的成功次数保持原值。这里的发送成功是 <code>send_neighbor()</code> 把包成功交给 TX。 <a href="sources/lib__dataplane__arp.c.html#L489">计次和就绪时点</a> · <a href="sources/lib__dataplane__worker.c.html#L98">交给 TX</a></p>
 <h3 id="ipv4-arp--怎样判定冲突">怎样判定冲突</h3>
-<p><code>dppd_arp_input()</code> 先校验报文与入口 VLAN，忽略自己发出去又收到的广播。同一入网口有别的 MAC 用 <code>198.51.100.1</code> 作为发送方 IP，就将本机地址标成 <code>DUPLICATE</code>（冲突），即使它早已就绪。地址还处于 <code>TENTATIVE</code> 时，收到另一台设备用 <code>0.0.0.0</code> 探测同一个目标 IP，也会标记冲突。定时轮询此后跳过这个地址，停止它的本机探测和通告。 <a href="sources/lib__dataplane__arp.c.html#L389">校验及判断冲突</a> · <a href="sources/lib__dataplane__arp.c.html#L500">轮询跳过冲突地址</a></p>
+<p><code>dppd_arp_input()</code> 先校验报文与入口 VLAN，忽略自己发出去又收到的广播。同一入网口有别的 MAC 用 <code>198.51.100.1</code> 作为发送方 IP，就将本机地址标成 <code>DUPLICATE</code>（冲突），即使它早已就绪。地址还处于 <code>TENTATIVE</code> 时，收到另一台设备用 <code>0.0.0.0</code> 探测同一个目标 IP，也会标记冲突。定时轮询此后跳过这个地址，停止它的本机探测和通告。 <a href="sources/lib__dataplane__arp.c.html#L371">校验及判断冲突</a> · <a href="sources/lib__dataplane__arp.c.html#L482">轮询跳过冲突地址</a></p>
 <h3 id="ipv4-arp--本机地址未就绪时worker-处理哪些包">本机地址未就绪时，worker 处理哪些包</h3>
 <ul>
-<li><strong>ARP 控制包先处理。</strong> worker 保留 ARP 接收入口，这样待检测期间也能发现冲突。<code>dppd_arp_input()</code> 只为 <code>PREFERRED</code> 的目标地址学习邻居或生成应答；发下一跳请求时，<code>tick</code> 选用该出口配置中的第一个本机地址，也要求它为 <code>PREFERRED</code>。 <a href="sources/lib__dataplane__worker.c.html#L364">ARP 接收顺序</a> · <a href="sources/lib__dataplane__arp.c.html#L418">学习和应答条件</a> · <a href="sources/lib__dataplane__arp.c.html#L540">请求的源地址</a></li>
-<li><strong>IPv4 业务包用整口判断。</strong> <code>dppd_arp_port_ready()</code> 检查该网口配置的所有本机地址。任一地址待检测或冲突，入口收到的 IPv4 业务包就释放；已经选好这个出口且决定转发的包会被改为 <code>ARP_NOT_READY</code> 丢弃。来自其他入口、仍在等待动态 MAC 的包沿用 8.1～8.3 的等待逻辑。IPv6 有独立的 ND 检查。 <a href="sources/lib__dataplane__arp.c.html#L358">整口就绪判断</a> · <a href="sources/lib__dataplane__worker.c.html#L370">IPv4 入口检查</a> · <a href="sources/lib__dataplane__worker.c.html#L143">IPv4 出口检查</a></li>
+<li><strong>ARP 控制包先处理。</strong> worker 保留 ARP 接收入口，这样待检测期间也能发现冲突。<code>dppd_arp_input()</code> 只为 <code>PREFERRED</code> 的目标地址学习邻居或生成应答；发下一跳请求时，<code>tick</code> 选用该出口配置中的第一个本机地址，也要求它为 <code>PREFERRED</code>。 <a href="sources/lib__dataplane__worker.c.html#L364">ARP 接收顺序</a> · <a href="sources/lib__dataplane__arp.c.html#L400">学习和应答条件</a> · <a href="sources/lib__dataplane__arp.c.html#L522">请求的源地址</a></li>
+<li><strong>IPv4 业务包用整口判断。</strong> <code>dppd_arp_port_ready()</code> 检查该网口配置的所有本机地址。任一地址待检测或冲突，入口收到的 IPv4 业务包就释放；已经选好这个出口且决定转发的包会被改为 <code>ARP_NOT_READY</code> 丢弃。来自其他入口、仍在等待动态 MAC 的包沿用 8.1～8.3 的等待逻辑。IPv6 有独立的 ND 检查。 <a href="sources/lib__dataplane__arp.c.html#L340">整口就绪判断</a> · <a href="sources/lib__dataplane__worker.c.html#L370">IPv4 入口检查</a> · <a href="sources/lib__dataplane__worker.c.html#L143">IPv4 出口检查</a></li>
 </ul>
 <p>下一节从冲突后的配置更新接着看，比较清空 ARP 邻居缓存和替换本机地址策略分别会改变什么。 <a href="sources/lib__control__flow_store.c.html#L1727">替换策略入口</a></p>
 <h2 id="ipv4-arp--86-地址冲突后怎样重新检测">8.6 地址冲突后怎样重新检测</h2>
 <p>沿用网口 1。刚才发生冲突的是本机地址 <code>198.51.100.1</code>，它的 <code>DUPLICATE</code> 状态在 <code>table-&gt;locals</code>。前面学到的下一跳 <code>198.51.100.2</code> 的 MAC 在 <code>table-&gt;entries</code>。先把这两块数据对上，就能看懂清缓存和改地址为什么有不同结果。 <a href="sources/lib__dataplane__arp.c.html#L38">本机地址与邻居表</a></p>
 <h3 id="ipv4-arp--清缓存后本机地址还在冲突状态">清缓存后，本机地址还在冲突状态</h3>
-<p>执行 <code>arp-flush</code> 时，管理入口调用 <code>dppd_arp_flush_guarded()</code>。它检查查询时拿到的 <code>epoch</code> 和邻居版本，成功后清空 <code>entries</code>，摘下 <code>waiting</code> 中仍由队列持有的 <code>mbuf</code>，再在锁外释放。<code>locals</code> 仍保留原状态，所以 <code>.1</code> 依然是 <code>DUPLICATE</code>。 <a href="sources/lib__management__flow_management.c.html#L188">管理入口</a> · <a href="sources/lib__dataplane__arp.c.html#L699">清缓存和释放等待包</a></p>
+<p>执行 <code>arp-flush</code> 时，管理入口调用 <code>dppd_arp_flush_guarded()</code>。它检查查询时拿到的 <code>epoch</code> 和邻居版本，成功后清空 <code>entries</code>，摘下 <code>waiting</code> 中仍由队列持有的 <code>mbuf</code>，再在锁外释放。<code>locals</code> 仍保留原状态，所以 <code>.1</code> 依然是 <code>DUPLICATE</code>。 <a href="sources/lib__management__flow_management.c.html#L188">管理入口</a> · <a href="sources/lib__dataplane__arp.c.html#L681">清缓存和释放等待包</a></p>
 <h3 id="ipv4-arp--替换策略成功后本机地址重新开始检测">替换策略成功后，本机地址重新开始检测</h3>
 <p>假设管理员已确认网口 1 要改成 <code>198.51.100.3</code>。<code>arp-replace</code> 交的是整份 ARP 策略，包含各网口的本机地址及 <code>reachable_ms</code>。在线管理入口先停止并等待 worker，避免它手里还拿着从旧等待队列取出的包。然后 <code>arp_replace_locked()</code> 检查全局配置版本，结合当前路由校验新策略，最后调用 <code>dppd_arp_replace()</code>。 <a href="sources/lib__management__flow_management.c.html#L119">等待 worker 停止</a> · <a href="sources/lib__management__flow_management.c.html#L264">ARP 更新入口</a> · <a href="sources/lib__control__flow_store.c.html#L1727">校验并调用替换函数</a></p>
 <pre><code class="language-text">用新策略建 candidate → 本机地址初始为 TENTATIVE
@@ -3233,7 +3233,7 @@ PROBE      开始广播探测，业务包仍可用旧 MAC
   → arp_publish 成功 → 清旧邻居，把新 locals 装进原来的 ARP 表
   → 解锁 → 销毁 candidate，释放已移交给它的旧等待包
 </code></pre>
-<p>如果版本对不上，返回 <code>-ESTALE</code>。<code>reset_neighbors=false</code> 且还有动态邻居或等待包，返回 <code>-EBUSY</code>。<code>true</code> 允许清理这些数据，版本仍须匹配。即使旧表已空，只要替换成功，整份策略中的本机地址都会从 <code>TENTATIVE</code> 开始，包括仍用原 IP 的地址。worker 恢复后，队列 0 的 <code>dppd_arp_tick()</code> 接着跑 8.5 的探测和通告。 <a href="sources/lib__dataplane__arp.c.html#L294">版本和清理条件</a> · <a href="sources/lib__control__flow_store.c.html#L1714">发布回调</a> · <a href="sources/lib__dataplane__arp.c.html#L302">装入新地址和释放旧包</a> · <a href="sources/lib__runtime__managed.c.html#L226">恢复 worker</a></p>
+<p>如果版本对不上，返回 <code>-ESTALE</code>。<code>reset_neighbors=false</code> 且还有动态邻居或等待包，返回 <code>-EBUSY</code>。<code>true</code> 允许清理这些数据，版本仍须匹配。即使旧表已空，只要替换成功，整份策略中的本机地址都会从 <code>TENTATIVE</code> 开始，包括仍用原 IP 的地址。worker 恢复后，队列 0 的 <code>dppd_arp_tick()</code> 接着跑 8.5 的探测和通告。 <a href="sources/lib__dataplane__arp.c.html#L276">版本和清理条件</a> · <a href="sources/lib__control__flow_store.c.html#L1714">发布回调</a> · <a href="sources/lib__dataplane__arp.c.html#L284">装入新地址和释放旧包</a> · <a href="sources/lib__runtime__managed.c.html#L226">恢复 worker</a></p>
 <p>下一节跟到 <code>finish_replacement()</code>，看运行中的策略已经切换时，怎样判断新配置也已写盘，以及下次启动会恢复哪些内容。 <a href="sources/lib__control__flow_store.c.html#L1593">替换回执与保存</a></p>
 <h2 id="ipv4-arp--87-arp-策略怎样写盘并随启动恢复">8.7 ARP 策略怎样写盘并随启动恢复</h2>
 <p>接着用 8.6 的例子，把网口 1 的本机地址换成 <code>198.51.100.3</code>。<code>dppd_arp_replace()</code> 成功时，内存里的策略和 ARP 表已经切换。现在顺着 <code>arp_replace_locked()</code> 的最后一行往下看，确认新配置有没有写进 <code>--flow-state</code> 文件。 <a href="sources/lib__control__flow_store.c.html#L1740">替换结束的位置</a></p>
@@ -3253,12 +3253,12 @@ PROBE      开始广播探测，业务包仍可用旧 MAC
   → .3 从 TENTATIVE 开始，等 worker 重新探测和通告
   → 动态邻居表、等待队列从空开始，由后续流量重新学习
 </code></pre>
-<p>因此，<code>.3</code> 能随配置恢复，上次进程的邻居 MAC、冲突检测进度和业务 <code>mbuf</code> 都属于运行状态。 <a href="sources/lib__control__flow_store.c.html#L883">从策略新建运行表</a> · <a href="sources/lib__dataplane__arp.c.html#L238">初始化空表和运行身份</a></p>
-<p>下一节沿着新生成的 <code>neighbor_epoch</code> 看 <code>arp-list</code>，弄清邻居分页为什么要带上身份和版本。 <a href="sources/lib__dataplane__arp.c.html#L692">分页入口</a></p>
+<p>因此，<code>.3</code> 能随配置恢复，上次进程的邻居 MAC、冲突检测进度和业务 <code>mbuf</code> 都属于运行状态。 <a href="sources/lib__control__flow_store.c.html#L883">从策略新建运行表</a> · <a href="sources/lib__dataplane__arp.c.html#L220">初始化空表和运行身份</a></p>
+<p>下一节沿着新生成的 <code>neighbor_epoch</code> 看 <code>arp-list</code>，弄清邻居分页为什么要带上身份和版本。 <a href="sources/lib__dataplane__arp.c.html#L674">分页入口</a></p>
 <h2 id="ipv4-arp--88-怎样分页查看-arp-邻居">8.8 怎样分页查看 ARP 邻居</h2>
-<p>8.7 刚重启时邻居表是空的。假设 worker 随后逐渐学到了十条动态邻居。现在用 <code>dppctl arp-list</code> 查看它们。命令经管理面和 <code>dppd_flow_store_arp_list()</code>，最终进入 <code>list_neighbors()</code>。 <a href="sources/app__dppctl__conntrack_cli.c.html#L290">解析命令参数</a> · <a href="sources/lib__management__flow_management.c.html#L183">管理面分发</a> · <a href="sources/lib__dataplane__arp.c.html#L652">读取邻居表</a></p>
+<p>8.7 刚重启时邻居表是空的。假设 worker 随后逐渐学到了十条动态邻居。现在用 <code>dppctl arp-list</code> 查看它们。命令经管理面和 <code>dppd_flow_store_arp_list()</code>，最终进入 <code>list_neighbors()</code>。 <a href="sources/app__dppctl__conntrack_cli.c.html#L290">解析命令参数</a> · <a href="sources/lib__management__flow_management.c.html#L183">管理面分发</a> · <a href="sources/lib__dataplane__arp.c.html#L634">读取邻居表</a></p>
 <h3 id="ipv4-arp--第一页返回什么第二页带什么">第一页返回什么，第二页带什么</h3>
-<p>每页最多 8 条。邻居 ID 在建条目时递增，数组空槽可以复用，因此查询按 <code>id</code> 升序取记录。从 <code>after=0</code> 开始时，空槽的 <code>id=0</code> 会一并跳过。 <a href="sources/lib__dataplane__arp.c.html#L123">分配邻居 ID</a> · <a href="sources/lib__dataplane__arp.c.html#L665">扫描与插入</a></p>
+<p>每页最多 8 条。邻居 ID 在建条目时递增，数组空槽可以复用，因此查询按 <code>id</code> 升序取记录。从 <code>after=0</code> 开始时，空槽的 <code>id=0</code> 会一并跳过。 <a href="sources/lib__dataplane__arp.c.html#L123">分配邻居 ID</a> · <a href="sources/lib__dataplane__arp.c.html#L647">扫描与插入</a></p>
 <pre><code class="language-text">表中有效 ID（按槽位）   44  20  22  25  28  31  33  37  41  46
 
 dppctl arp-list
@@ -3269,7 +3269,7 @@ dppctl arp-list 41 73 9001
   第 2 页              44  46
   next-id=46  more=no   revision=73  epoch=9001
 </code></pre>
-<p><code>next_id</code> 是这一页最后一条的 ID，下次作为 <code>after</code>，只取比它大的记录。<code>more</code> 决定是否还要翻页。例子中先扫到 <code>44</code>，再扫到 <code>20</code> 时，<code>memmove()</code> 把 <code>44</code> 向右挪一格，让 <code>20</code> 插在前面。等候选凑满 8 条后，扫到 <code>41</code> 会把最大的 <code>44</code> 挤出本页。 <a href="sources/lib__dataplane__arp.c.html#L669">保留最小的 8 条</a> · <a href="sources/lib__dataplane__arp.c.html#L682">回传最后一个 ID</a> · <a href="sources/app__dppctl__conntrack_cli.c.html#L422">命令输出</a></p>
+<p><code>next_id</code> 是这一页最后一条的 ID，下次作为 <code>after</code>，只取比它大的记录。<code>more</code> 决定是否还要翻页。例子中先扫到 <code>44</code>，再扫到 <code>20</code> 时，<code>memmove()</code> 把 <code>44</code> 向右挪一格，让 <code>20</code> 插在前面。等候选凑满 8 条后，扫到 <code>41</code> 会把最大的 <code>44</code> 挤出本页。 <a href="sources/lib__dataplane__arp.c.html#L651">保留最小的 8 条</a> · <a href="sources/lib__dataplane__arp.c.html#L664">回传最后一个 ID</a> · <a href="sources/app__dppctl__conntrack_cli.c.html#L422">命令输出</a></p>
 <h3 id="ipv4-arp--翻页期间表变了怎么办">翻页期间表变了怎么办</h3>
 <table>
 <thead>
@@ -3293,7 +3293,7 @@ dppctl arp-list 41 73 9001
 </tr>
 </tbody>
 </table>
-<p>函数每次在同一把锁内读取版本和复制一页结果，两次命令之间 worker 仍可更新表。若第二页还带 <code>73</code>，此时邻居状态切换使版本变成 <code>74</code>，就返回 <code>-ESTALE</code>，从第一页重新查。只有 <code>after</code>、缺少身份或版本的续页返回 <code>-EINVAL</code>。这个校验按版本判断；记录中的部分计时字段可以在版本相同的情况下更新，例如业务查找会刷新 <code>used_ms</code>。 <a href="sources/lib__dataplane__arp.c.html#L653">参数与版本检查</a> · <a href="sources/lib__dataplane__arp.c.html#L115">状态切换推进版本</a> · <a href="sources/lib__dataplane__arp.c.html#L467">查找时更新 used_ms</a></p>
+<p>函数每次在同一把锁内读取版本和复制一页结果，两次命令之间 worker 仍可更新表。若第二页还带 <code>73</code>，此时邻居状态切换使版本变成 <code>74</code>，就返回 <code>-ESTALE</code>，从第一页重新查。只有 <code>after</code>、缺少身份或版本的续页返回 <code>-EINVAL</code>。这个校验按版本判断；记录中的部分计时字段可以在版本相同的情况下更新，例如业务查找会刷新 <code>used_ms</code>。 <a href="sources/lib__dataplane__arp.c.html#L635">参数与版本检查</a> · <a href="sources/lib__dataplane__arp.c.html#L115">状态切换推进版本</a> · <a href="sources/lib__dataplane__arp.c.html#L449">查找时更新 used_ms</a></p>
 <p>下一节把 <code>ready</code>、<code>arp-status</code> 和 <code>arp-list</code> 放在一起看，定位 IPv4 业务包卡在本机地址未就绪，还是卡在下一跳解析。 <a href="sources/lib__management__flow_management.c.html#L82">汇总 ARP 就绪原因</a></p>
 <h2 id="ipv4-arp--89-怎样判断-ipv4-卡在本机地址还是下一跳">8.9 怎样判断 IPv4 卡在本机地址还是下一跳</h2>
 <p>沿用入口网口 0、出口网口 1 的例子。路由选出下一跳 <code>198.51.100.2</code>，网口 1 配置的本机地址是 <code>198.51.100.1</code>。同样看到业务包没转发，先看 <code>.1</code> 能不能用，再查 <code>.2</code> 的 MAC 是否已解析。下面两段是按源码字段整理的示例输出。 <a href="sources/lib__dataplane__worker.c.html#L123">IPv4 决策入口</a></p>
@@ -3313,8 +3313,8 @@ dppctl arp-status
 dppctl arp-list
   neighbor port=1  address=198.51.100.2  state=incomplete
 </code></pre>
-<p>看 <code>arp-list</code> 时，用出口网口和<strong>下一跳 IP</strong>对上条目。<code>incomplete</code> 表示还没取得 MAC，查询返回 <code>-EAGAIN</code>，worker 尝试暂存原包。<code>failed</code> 表示本轮探测失败，冷却期间新的业务包查询该邻居时仍按 <code>NO_NEIGHBOR</code> 丢弃。单条动态邻居失败不会设置 <code>arp-not-ready</code>。另外，<code>stale</code>、<code>delay</code> 和 <code>probe</code> 阶段仍可能拿到旧 MAC。 <a href="sources/app__dppctl__conntrack_cli.c.html#L422">打印邻居状态</a> · <a href="sources/lib__dataplane__arp.c.html#L467">查询返回值</a> · <a href="sources/lib__dataplane__worker.c.html#L132">处理查询结果</a></p>
-<p>两种状态也能同时出现。出口本机地址仍在检测时，缺 MAC 的包可以先进入等待队列，出口检查只在决定为 <code>FORWARD</code> 时执行。队列里的包能否继续推进，还要看发探测所用的本机地址是否就绪。 <a href="sources/lib__dataplane__worker.c.html#L132">出口检查顺序</a> · <a href="sources/lib__dataplane__arp.c.html#L538">探测前的本机地址检查</a></p>
+<p>看 <code>arp-list</code> 时，用出口网口和<strong>下一跳 IP</strong>对上条目。<code>incomplete</code> 表示还没取得 MAC，查询返回 <code>-EAGAIN</code>，worker 尝试暂存原包。<code>failed</code> 表示本轮探测失败，冷却期间新的业务包查询该邻居时仍按 <code>NO_NEIGHBOR</code> 丢弃。单条动态邻居失败不会设置 <code>arp-not-ready</code>。另外，<code>stale</code>、<code>delay</code> 和 <code>probe</code> 阶段仍可能拿到旧 MAC。 <a href="sources/app__dppctl__conntrack_cli.c.html#L422">打印邻居状态</a> · <a href="sources/lib__dataplane__arp.c.html#L449">查询返回值</a> · <a href="sources/lib__dataplane__worker.c.html#L132">处理查询结果</a></p>
+<p>两种状态也能同时出现。出口本机地址仍在检测时，缺 MAC 的包可以先进入等待队列，出口检查只在决定为 <code>FORWARD</code> 时执行。队列里的包能否继续推进，还要看发探测所用的本机地址是否就绪。 <a href="sources/lib__dataplane__worker.c.html#L132">出口检查顺序</a> · <a href="sources/lib__dataplane__arp.c.html#L520">探测前的本机地址检查</a></p>
 <h3 id="ipv4-arp--用统计确认业务包走了哪条分支">用统计确认业务包走了哪条分支</h3>
 <table>
 <thead>
@@ -4849,7 +4849,7 @@ GET /v1/ready ──┘                                  ↓
 健康查询               → 地址还在检测，暂时返回未就绪
 检测通过到 PREFERRED   → 对应阻塞位清掉，再看其余原因
 </code></pre>
-<p>处理一批报文时，worker 会先尝试将当前包交给 ARP 或 ND 控制报文处理函数，普通 IPv4 或 IPv6 包才接着检查相应的入口地址。未就绪网口上的相应业务包会被丢弃并计数。这样，一个 IPv6 本机地址冲突可以让整体就绪为 <code>false</code>，同时 IPv4 仍按自己的检查继续处理。仓库的 ND 用例专门对照了这两件事。 <a href="sources/lib__dataplane__worker.c.html#L689">队列 0 推进检测</a> · <a href="sources/lib__dataplane__worker.c.html#L364">先处理控制报文，再检查业务包</a> · <a href="sources/lib__dataplane__nd6.c.html#L674">检测通过后的 IPv6 状态更新</a> · <a href="sources/tests__integration__managed_nd.py.html#L360">IPv6 冲突时仍测试 IPv4</a></p>
+<p>处理一批报文时，worker 会先尝试将当前包交给 ARP 或 ND 控制报文处理函数，普通 IPv4 或 IPv6 包才接着检查相应的入口地址。未就绪网口上的相应业务包会被丢弃并计数。这样，一个 IPv6 本机地址冲突可以让整体就绪为 <code>false</code>，同时 IPv4 仍按自己的检查继续处理。仓库的 ND 用例专门对照了这两件事。 <a href="sources/lib__dataplane__worker.c.html#L689">队列 0 推进检测</a> · <a href="sources/lib__dataplane__worker.c.html#L364">先处理控制报文，再检查业务包</a> · <a href="sources/lib__dataplane__nd6.c.html#L656">检测通过后的 IPv6 状态更新</a> · <a href="sources/tests__integration__managed_nd.py.html#L360">IPv6 冲突时仍测试 IPv4</a></p>
 <p>停止或启动 worker 由主循环根据配置存储的 <code>status.ready</code> 决定。健康接口的 <code>ready</code> 还会综合本机地址、网口等条件。现有管理单测显示，ND 检测未完成时，健康查询有 <code>ND6_NOT_READY</code>，配置存储仍然可用。 <a href="sources/lib__runtime__managed.c.html#L224">停止与启动条件</a> · <a href="sources/tests__unit__test_flow_management.c.html#L277">管理单测的两种 ready</a></p>
 <p>下一节对照配置存储真正失去就绪时，健康字段和 worker 会怎样变。 <a href="#managed-health--134-写盘异常时健康检查怎样反映恢复过程">13.4 写盘异常时，健康检查怎样反映恢复过程</a></p>
 <h2 id="managed-health--134-写盘异常时健康检查怎样反映恢复过程">13.4 写盘异常时，健康检查怎样反映恢复过程</h2>

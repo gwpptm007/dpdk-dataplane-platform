@@ -88,3 +88,13 @@ Linux 基线使用 Meson 0.61.2、GCC 11.4 和 DPDK 21.11.9，`bc27820` 的 100 
 | 教材与开发工具 | 91 份源码视图、160 个代码片段与源码一致，两次生成逐字节一致。VS Code 扩展通过 15 条路线的 569 个锚点，65 个公共头的 112 条直接依赖无环。 |
 
 两套构建核对了相同的 373 项源码和测试文件。测试机上的 M5 报告位于 `/tmp/dppd-regression.LZGeeFFh/candidate-m5/report.json`，SHA-256 为 `a4d2db8fbce8e370bbee1f998e0b941e416cac4e9cf50b28bf7a3678389f3eba`。sanitizer 的逐项结果位于 `/tmp/dppd-callback-sdk24.BfcWLxWs/{full,focused}.jsonl`。本轮在 Linux 虚拟机验证软件生命周期和 TAP 报文，物理网卡事件时序留待实机验收。
+
+### 第五轮 ARP 和 IPv6 邻居发现的随机字节读取
+
+在第四轮工作区的基础上，将两份逐行相同的 `random_bytes` 移入数据面的[私有头](../../lib/dataplane/random_bytes.h)。四处调用用于生成地址检测的随机种子和邻居表 epoch。阻塞读取共用一处实现，两个构造函数保留各自的字段赋值和创建失败处理。
+
+[定向回归](../../tests/unit/test_neighbor_random.c) 分别调用两个协议的策略创建入口。成功用例检查短读拼接、中断后续读和全零 epoch 重取，并通过公开状态接口核对最终的 8 个字节。失败用例检查零读返回 `-EIO`、系统错误 `-EACCES` 传到调用方，且输出指针仍为空。相同用例链接到第四轮静态库也全部通过。分别改变两个协议的这四种读取行为时，8 个独立变体均触发断言。
+
+DPDK 21.11.9 优化构建、24.11.8 ASan/UBSan 构建分别通过 109/109 项。后者全套使用 `detect_leaks=0`，新增用例开启泄漏检查后另行通过 5/5 次。教材更新了 51 处行号引用，两次生成逐字节一致。91 份源码视图、160 个摘录和扩展的 569 个锚点均通过核对。
+
+21.11.9 的 M5 单配置五个阶段通过。managed 三 TAP 的 ARP 10 个场景、ND 11 个场景均通过，转发和丢包计数与第四轮一致。两套构建逐项核对了同一份 375 项源码及测试清单。测试机报告为 `/tmp/dppd-neighbor-sdk21.O6n51NEk/acceptance-summary.json`（SHA-256 `5bbb9109fd3426f1e2e4cb8c5501d26963d63ea266017c55abf2db6245b272ec`），sanitizer 日志位于 `/tmp/dppd-neighbor-sdk24.Ra3vKW1Y/asan/meson-logs/`。

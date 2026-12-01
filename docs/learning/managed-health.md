@@ -49,7 +49,7 @@ GET /v1/ready ──┘                                  ↓
 检测通过到 PREFERRED   → 对应阻塞位清掉，再看其余原因
 ```
 
-处理一批报文时，worker 会先尝试将当前包交给 ARP 或 ND 控制报文处理函数，普通 IPv4 或 IPv6 包才接着检查相应的入口地址。未就绪网口上的相应业务包会被丢弃并计数。这样，一个 IPv6 本机地址冲突可以让整体就绪为 `false`，同时 IPv4 仍按自己的检查继续处理。仓库的 ND 用例专门对照了这两件事。 [队列 0 推进检测](../../lib/dataplane/worker.c#L689) · [先处理控制报文，再检查业务包](../../lib/dataplane/worker.c#L364) · [检测通过后的 IPv6 状态更新](../../lib/dataplane/nd6.c#L674) · [IPv6 冲突时仍测试 IPv4](../../tests/integration/managed_nd.py#L360)
+处理一批报文时，worker 会先尝试将当前包交给 ARP 或 ND 控制报文处理函数，普通 IPv4 或 IPv6 包才接着检查相应的入口地址。未就绪网口上的相应业务包会被丢弃并计数。这样，一个 IPv6 本机地址冲突可以让整体就绪为 `false`，同时 IPv4 仍按自己的检查继续处理。仓库的 ND 用例专门对照了这两件事。 [队列 0 推进检测](../../lib/dataplane/worker.c#L689) · [先处理控制报文，再检查业务包](../../lib/dataplane/worker.c#L364) · [检测通过后的 IPv6 状态更新](../../lib/dataplane/nd6.c#L656) · [IPv6 冲突时仍测试 IPv4](../../tests/integration/managed_nd.py#L360)
 
 停止或启动 worker 由主循环根据配置存储的 `status.ready` 决定。健康接口的 `ready` 还会综合本机地址、网口等条件。现有管理单测显示，ND 检测未完成时，健康查询有 `ND6_NOT_READY`，配置存储仍然可用。 [停止与启动条件](../../lib/runtime/managed.c#L224) · [管理单测的两种 ready](../../tests/unit/test_flow_management.c#L277)
 

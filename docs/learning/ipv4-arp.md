@@ -13,15 +13,15 @@ IPv4 目的地址 203.0.113.8
       └─ 等待解析 → 返回 -EAGAIN，标记 ARP_PENDING
 ```
 
-表里没有这对网口和下一跳时，`dppd_arp_resolve()` 建一个 `INCOMPLETE` 条目。它返回 `-EAGAIN`，`routed_decide()` 把本包的原因改成 `ARP_PENDING`。静态邻居直接命中时，代码沿原路由结果继续。 [路由返回原因](../../lib/dataplane/pipeline.c#L72) · [IPv4 的 ARP 分支](../../lib/dataplane/worker.c#L129) · [建立等待解析的记录](../../lib/dataplane/arp.c#L123) · [动态查询](../../lib/dataplane/arp.c#L445)
+表里没有这对网口和下一跳时，`dppd_arp_resolve()` 建一个 `INCOMPLETE` 条目。它返回 `-EAGAIN`，`routed_decide()` 把本包的原因改成 `ARP_PENDING`。静态邻居直接命中时，代码沿原路由结果继续。 [路由返回原因](../../lib/dataplane/pipeline.c#L72) · [IPv4 的 ARP 分支](../../lib/dataplane/worker.c#L129) · [建立等待解析的记录](../../lib/dataplane/arp.c#L123) · [动态查询](../../lib/dataplane/arp.c#L427)
 
 ### 原来的 mbuf 和 ARP 请求走两条路
 
-`process_batch()` 看到 `ARP_PENDING`，把 `rx[i]`、原入口和 worker 队列号交给 `dppd_arp_hold()`。入队成功后，等待队列持有原始 `mbuf`，worker 用 `continue` 处理本批下一个包。每个邻居最多暂存 4 个包，首次等待期限为 5 秒。入队失败时，当前包走下面的丢弃路径，由 worker 释放。 [原包入队](../../lib/dataplane/worker.c#L409) · [等待队列的限额和期限](../../lib/dataplane/arp.c#L557) · [失败后的释放](../../lib/dataplane/worker.c#L481)
+`process_batch()` 看到 `ARP_PENDING`，把 `rx[i]`、原入口和 worker 队列号交给 `dppd_arp_hold()`。入队成功后，等待队列持有原始 `mbuf`，worker 用 `continue` 处理本批下一个包。每个邻居最多暂存 4 个包，首次等待期限为 5 秒。入队失败时，当前包走下面的丢弃路径，由 worker 释放。 [原包入队](../../lib/dataplane/worker.c#L409) · [等待队列的限额和期限](../../lib/dataplane/arp.c#L539) · [失败后的释放](../../lib/dataplane/worker.c#L481)
 
-队列 0 的 worker 在循环里调用 `dppd_arp_tick()`。当出口本机地址可用且邻居条目到期可探测时，它在网口 1 广播「谁是 `198.51.100.2`」。`send_neighbor()` 为 ARP 请求单独申请一个 `mbuf`，填入控制报文并交给 TX。原来的 IPv4 业务包仍留在等待队列。 [worker 调用 tick](../../lib/dataplane/worker.c#L692) · [发起下一跳 ARP 请求](../../lib/dataplane/arp.c#L549) · [分配并发送请求包](../../lib/dataplane/worker.c#L76)
+队列 0 的 worker 在循环里调用 `dppd_arp_tick()`。当出口本机地址可用且邻居条目到期可探测时，它在网口 1 广播「谁是 `198.51.100.2`」。`send_neighbor()` 为 ARP 请求单独申请一个 `mbuf`，填入控制报文并交给 TX。原来的 IPv4 业务包仍留在等待队列。 [worker 调用 tick](../../lib/dataplane/worker.c#L692) · [发起下一跳 ARP 请求](../../lib/dataplane/arp.c#L531) · [分配并发送请求包](../../lib/dataplane/worker.c#L76)
 
-下一节看 `dppd_arp_input()` 收到有效应答后怎样更新邻居，以及原 worker 怎样取出等待包。 [处理 ARP 应答](../../lib/dataplane/arp.c#L373) · [原 worker 处理等待包](../../lib/dataplane/worker.c#L625)
+下一节看 `dppd_arp_input()` 收到有效应答后怎样更新邻居，以及原 worker 怎样取出等待包。 [处理 ARP 应答](../../lib/dataplane/arp.c#L355) · [原 worker 处理等待包](../../lib/dataplane/worker.c#L625)
 
 ## 8.2 收到 ARP 应答后，等待包怎样继续
 
@@ -41,15 +41,15 @@ IPv4 目的地址 203.0.113.8
 
 ### 应答怎样写进邻居表
 
-`dppd_arp_input()` 先校验报文格式和入口 VLAN 域，核对以太网源 MAC 与 ARP 的发送方 MAC，并确认应答的目标是该网口已可用的本机地址，目标 MAC 也与本机匹配。这个例子用应答的发送方 IP `198.51.100.2` 找已有条目。条目处于 `INCOMPLETE` 或 `PROBE` 时，写入发送方 MAC，并把状态更新成 `REACHABLE`。worker 随后释放应答的 `rx[i]`，原来的业务包仍留在等待队列。 [检查应答](../../lib/dataplane/arp.c#L385) · [保存 MAC 并改状态](../../lib/dataplane/arp.c#L418) · [释放当前控制报文](../../lib/dataplane/worker.c#L364) · [RFC 826 报文字段](https://www.rfc-editor.org/rfc/rfc826.html)
+`dppd_arp_input()` 先校验报文格式和入口 VLAN 域，核对以太网源 MAC 与 ARP 的发送方 MAC，并确认应答的目标是该网口已可用的本机地址，目标 MAC 也与本机匹配。这个例子用应答的发送方 IP `198.51.100.2` 找已有条目。条目处于 `INCOMPLETE` 或 `PROBE` 时，写入发送方 MAC，并把状态更新成 `REACHABLE`。worker 随后释放应答的 `rx[i]`，原来的业务包仍留在等待队列。 [检查应答](../../lib/dataplane/arp.c#L367) · [保存 MAC 并改状态](../../lib/dataplane/arp.c#L400) · [释放当前控制报文](../../lib/dataplane/worker.c#L364) · [RFC 826 报文字段](https://www.rfc-editor.org/rfc/rfc826.html)
 
 ### 原 worker 怎样取回业务包
 
-`process_arp_waiting()` 把自己的 `queue_id` 传给 `dppd_arp_take()`。所以即使另一个 worker 收到了应答，仍由队列 2 取回原包。邻居已变为 `REACHABLE` 时，下一轮轮询就能取出仍有效的等待记录。函数把原 `mbuf` 指针交回调用方，再清空槽位。 [按 worker 队列取包](../../lib/dataplane/worker.c#L630) · [检查等待条件并取出](../../lib/dataplane/arp.c#L610)
+`process_arp_waiting()` 把自己的 `queue_id` 传给 `dppd_arp_take()`。所以即使另一个 worker 收到了应答，仍由队列 2 取回原包。邻居已变为 `REACHABLE` 时，下一轮轮询就能取出仍有效的等待记录。函数把原 `mbuf` 指针交回调用方，再清空槽位。 [按 worker 队列取包](../../lib/dataplane/worker.c#L630) · [检查等待条件并取出](../../lib/dataplane/arp.c#L592)
 
 取到有效包后，worker 用 `&pending.mbuf` 当作只有一个元素的数组，带 `retry = true` 重新进入 `process_batch()`。这次重新解析、查当前规则和路由。仍然走原下一跳且允许转发时，就能拿到刚学到的 MAC，继续改写和发送。`retry` 同时避免重复累计 RX 和规则计数。 [重试原包](../../lib/dataplane/worker.c#L642) · [重试时的 RX 统计](../../lib/dataplane/worker.c#L331) · [规则计数条件](../../lib/dataplane/software_backend.c#L1337)
 
-下一节看一直收不到应答时，邻居探测什么时候停止，等待的业务包由谁释放。 [探测次数条件](../../lib/dataplane/arp.c#L543)
+下一节看一直收不到应答时，邻居探测什么时候停止，等待的业务包由谁释放。 [探测次数条件](../../lib/dataplane/arp.c#L525)
 
 ## 8.3 一直收不到 ARP 应答时，等待包怎样释放
 
@@ -57,7 +57,7 @@ IPv4 目的地址 203.0.113.8
 
 ### 邻居怎样进入 FAILED
 
-出口用于发请求的本机地址就绪后，`dppd_arp_tick()` 对 `INCOMPLETE` 邻居每隔至少 1 秒尝试一次 ARP 请求。发送失败也算一次尝试。三次尝试用完后，到下一次探测时点仍无应答，就把邻居标记为 `FAILED`。以第一次探测为起点，若循环及时推进，时间大致如下。 [间隔和次数](../../lib/dataplane/arp.c#L538)
+出口用于发请求的本机地址就绪后，`dppd_arp_tick()` 对 `INCOMPLETE` 邻居每隔至少 1 秒尝试一次 ARP 请求。发送失败也算一次尝试。三次尝试用完后，到下一次探测时点仍无应答，就把邻居标记为 `FAILED`。以第一次探测为起点，若循环及时推进，时间大致如下。 [间隔和次数](../../lib/dataplane/arp.c#L520)
 
 ```text
 第 0 秒   第一次尝试
@@ -68,7 +68,7 @@ IPv4 目的地址 203.0.113.8
 
 ### 原业务包按自己的截止时间处理
 
-首次暂存时，`dppd_arp_hold()` 给业务包 5 秒期限。邻居仍在解析时，等待包最早 100 毫秒后可取出重试，再入队沿用原来的 5 秒截止时间。 [首次截止时间与重试时点](../../lib/dataplane/arp.c#L579) · [重试沿用原期限](../../lib/dataplane/worker.c#L642)
+首次暂存时，`dppd_arp_hold()` 给业务包 5 秒期限。邻居仍在解析时，等待包最早 100 毫秒后可取出重试，再入队沿用原来的 5 秒截止时间。 [首次截止时间与重试时点](../../lib/dataplane/arp.c#L561) · [重试沿用原期限](../../lib/dataplane/worker.c#L642)
 
 ```text
 队列 2 的 worker 轮询 dppd_arp_take()
@@ -77,19 +77,19 @@ IPv4 目的地址 203.0.113.8
     → process_arp_waiting 释放这个业务 mbuf
 ```
 
-因此这一个包何时释放，要看哪个条件先成立。如果探测按上面的时序推进，邻居约第 3 秒就进入 `FAILED`，原包随后被取出释放。如果探测因本机地址未就绪而推迟，原包仍按自己的 5 秒期限到期。 [失效判断](../../lib/dataplane/arp.c#L618) · [原 worker 释放](../../lib/dataplane/worker.c#L634)
+因此这一个包何时释放，要看哪个条件先成立。如果探测按上面的时序推进，邻居约第 3 秒就进入 `FAILED`，原包随后被取出释放。如果探测因本机地址未就绪而推迟，原包仍按自己的 5 秒期限到期。 [失效判断](../../lib/dataplane/arp.c#L600) · [原 worker 释放](../../lib/dataplane/worker.c#L634)
 
-邻居进入 `FAILED` 后还有独立的 5 秒冷却期。冷却到期后，如果有另一个业务包再次查询这个邻居，`dppd_arp_resolve()` 才会重置次数并置回 `INCOMPLETE`，开始下一轮解析。 [冷却后重新查询](../../lib/dataplane/arp.c#L467)
+邻居进入 `FAILED` 后还有独立的 5 秒冷却期。冷却到期后，如果有另一个业务包再次查询这个邻居，`dppd_arp_resolve()` 才会重置次数并置回 `INCOMPLETE`，开始下一轮解析。 [冷却后重新查询](../../lib/dataplane/arp.c#L449)
 
-下一节换成已经学到过 MAC 的邻居，看看它过期后为什么可以先用旧 MAC，再启动刷新。 [STALE 和 DELAY](../../lib/dataplane/arp.c#L473)
+下一节换成已经学到过 MAC 的邻居，看看它过期后为什么可以先用旧 MAC，再启动刷新。 [STALE 和 DELAY](../../lib/dataplane/arp.c#L455)
 
 ## 8.4 已有的 ARP MAC 过期后怎样刷新
 
-还是从网口 1 发往下一跳 `198.51.100.2`。这次已经收过有效 ARP 应答，表里有它的 MAC。可达期限刚到时，新的业务包可以先沿用这个地址，由定时轮询推进刷新。 [取用已有 MAC](../../lib/dataplane/arp.c#L473)
+还是从网口 1 发往下一跳 `198.51.100.2`。这次已经收过有效 ARP 应答，表里有它的 MAC。可达期限刚到时，新的业务包可以先沿用这个地址，由定时轮询推进刷新。 [取用已有 MAC](../../lib/dataplane/arp.c#L455)
 
 ### 期限从哪里算
 
-收到有效应答时，`dppd_arp_input()` 写入 MAC，把邻居置为 `REACHABLE`，并用 `当前时间 + reachable_ms` 记下可达期限。到期后，`dppd_arp_tick()` 或业务查询都能把它改成 `STALE`，此时条目仍保存旧 MAC。以配置为 30 秒为例，到期先进入 `STALE`，业务再次查到这条记录时才开始刷新计时。处于 `STALE` 的记录距上次业务查找满 60 秒后，可被定时轮询回收。 [写入 MAC 和可达期限](../../lib/dataplane/arp.c#L423) · [定时老化和回收](../../lib/dataplane/arp.c#L522)
+收到有效应答时，`dppd_arp_input()` 写入 MAC，把邻居置为 `REACHABLE`，并用 `当前时间 + reachable_ms` 记下可达期限。到期后，`dppd_arp_tick()` 或业务查询都能把它改成 `STALE`，此时条目仍保存旧 MAC。以配置为 30 秒为例，到期先进入 `STALE`，业务再次查到这条记录时才开始刷新计时。处于 `STALE` 的记录距上次业务查找满 60 秒后，可被定时轮询回收。 [写入 MAC 和可达期限](../../lib/dataplane/arp.c#L405) · [定时老化和回收](../../lib/dataplane/arp.c#L504)
 
 ```text
 REACHABLE  已确认 MAC，业务包可以用
@@ -105,21 +105,21 @@ PROBE      开始广播探测，业务包仍可用旧 MAC
 
 ### 当前业务包会不会等待
 
-`dppd_arp_resolve()` 在 `DELAY` 和 `PROBE` 都会复制旧 MAC 并返回 `0`。`routed_decide()` 据此设置 `FORWARD`，随后照常检查出口是否就绪，再进入改写和发送。只有返回 `-EAGAIN` 才会标记 `ARP_PENDING`，让 `process_batch()` 尝试暂存当前包。 [MAC 和返回值](../../lib/dataplane/arp.c#L475) · [worker 转发分支](../../lib/dataplane/worker.c#L133) · [暂存分支](../../lib/dataplane/worker.c#L409)
+`dppd_arp_resolve()` 在 `DELAY` 和 `PROBE` 都会复制旧 MAC 并返回 `0`。`routed_decide()` 据此设置 `FORWARD`，随后照常检查出口是否就绪，再进入改写和发送。只有返回 `-EAGAIN` 才会标记 `ARP_PENDING`，让 `process_batch()` 尝试暂存当前包。 [MAC 和返回值](../../lib/dataplane/arp.c#L457) · [worker 转发分支](../../lib/dataplane/worker.c#L133) · [暂存分支](../../lib/dataplane/worker.c#L409)
 
 ### 谁发探测，失败又会怎样
 
-`DELAY` 到期后，`dppd_arp_tick()` 把探测次数清零，转入 `PROBE`。出口的本机地址就绪时才发请求。这里跟 8.3 的首次解析共用广播请求，`transmit()` 的目的 MAC 参数传入 `NULL`，以太网目的地址就填广播地址。三次尝试后的下一次检查仍未收到应答，邻居进入 `FAILED`。冷却期间查到它的业务包走 `DROP / NO_NEIGHBOR`，5 秒冷却结束后再来的业务包可触发重新解析。 [开始探测](../../lib/dataplane/arp.c#L534) · [选择广播目的地址](../../lib/dataplane/arp.c#L151) · [失败冷却](../../lib/dataplane/arp.c#L467)
+`DELAY` 到期后，`dppd_arp_tick()` 把探测次数清零，转入 `PROBE`。出口的本机地址就绪时才发请求。这里跟 8.3 的首次解析共用广播请求，`transmit()` 的目的 MAC 参数传入 `NULL`，以太网目的地址就填广播地址。三次尝试后的下一次检查仍未收到应答，邻居进入 `FAILED`。冷却期间查到它的业务包走 `DROP / NO_NEIGHBOR`，5 秒冷却结束后再来的业务包可触发重新解析。 [开始探测](../../lib/dataplane/arp.c#L516) · [选择广播目的地址](../../lib/dataplane/arp.c#L151) · [失败冷却](../../lib/dataplane/arp.c#L449)
 
-下一节看这里的“出口本机地址就绪”是怎么来的，从 `dppd_arp_tick()` 的本机地址检测和通告接着读。 [本机地址检测](../../lib/dataplane/arp.c#L500)
+下一节看这里的“出口本机地址就绪”是怎么来的，从 `dppd_arp_tick()` 的本机地址检测和通告接着读。 [本机地址检测](../../lib/dataplane/arp.c#L482)
 
 ## 8.5 网口的本机 IPv4 地址怎样变为可用
 
-沿用网口 1。`198.51.100.1` 是这个网口配置的本机地址，`198.51.100.2` 是前面要查询的下一跳。发给下一跳的请求要用本机地址作为发送方 IP，所以先要确认这个地址可以用。 [配置本机地址和网口 MAC](../../lib/dataplane/arp.c#L264) · [发下一跳请求前的检查](../../lib/dataplane/arp.c#L540)
+沿用网口 1。`198.51.100.1` 是这个网口配置的本机地址，`198.51.100.2` 是前面要查询的下一跳。发给下一跳的请求要用本机地址作为发送方 IP，所以先要确认这个地址可以用。 [配置本机地址和网口 MAC](../../lib/dataplane/arp.c#L246) · [发下一跳请求前的检查](../../lib/dataplane/arp.c#L522)
 
 ### 先查地址冲突，再通告地址
 
-`dppd_arp_create_policy()` 建立 `TENTATIVE`（待检测）记录，把首次探测安排在 0～1 秒后。队列 0 的 worker 调用 `dppd_arp_tick()`，到时间就尝试发送。两类报文都是广播 ARP 请求，靠下面的字段区分。 [安排首次检测](../../lib/dataplane/arp.c#L274) · [队列 0 推进定时任务](../../lib/dataplane/worker.c#L692) · [构造探测与通告](../../lib/dataplane/arp.c#L504)
+`dppd_arp_create_policy()` 建立 `TENTATIVE`（待检测）记录，把首次探测安排在 0～1 秒后。队列 0 的 worker 调用 `dppd_arp_tick()`，到时间就尝试发送。两类报文都是广播 ARP 请求，靠下面的字段区分。 [安排首次检测](../../lib/dataplane/arp.c#L256) · [队列 0 推进定时任务](../../lib/dataplane/worker.c#L692) · [构造探测与通告](../../lib/dataplane/arp.c#L486)
 
 | 报文 | 发送方 IP | 目标 IP | 用意 |
 | --- | --- | --- | --- |
@@ -134,16 +134,16 @@ TENTATIVE
   → 再等 2 秒，补发第 2 次通告
 ```
 
-`transmit()` 失败时，`tick` 把下次尝试安排在 1 秒后，探测或通告的成功次数保持原值。这里的发送成功是 `send_neighbor()` 把包成功交给 TX。 [计次和就绪时点](../../lib/dataplane/arp.c#L507) · [交给 TX](../../lib/dataplane/worker.c#L98)
+`transmit()` 失败时，`tick` 把下次尝试安排在 1 秒后，探测或通告的成功次数保持原值。这里的发送成功是 `send_neighbor()` 把包成功交给 TX。 [计次和就绪时点](../../lib/dataplane/arp.c#L489) · [交给 TX](../../lib/dataplane/worker.c#L98)
 
 ### 怎样判定冲突
 
-`dppd_arp_input()` 先校验报文与入口 VLAN，忽略自己发出去又收到的广播。同一入网口有别的 MAC 用 `198.51.100.1` 作为发送方 IP，就将本机地址标成 `DUPLICATE`（冲突），即使它早已就绪。地址还处于 `TENTATIVE` 时，收到另一台设备用 `0.0.0.0` 探测同一个目标 IP，也会标记冲突。定时轮询此后跳过这个地址，停止它的本机探测和通告。 [校验及判断冲突](../../lib/dataplane/arp.c#L389) · [轮询跳过冲突地址](../../lib/dataplane/arp.c#L500)
+`dppd_arp_input()` 先校验报文与入口 VLAN，忽略自己发出去又收到的广播。同一入网口有别的 MAC 用 `198.51.100.1` 作为发送方 IP，就将本机地址标成 `DUPLICATE`（冲突），即使它早已就绪。地址还处于 `TENTATIVE` 时，收到另一台设备用 `0.0.0.0` 探测同一个目标 IP，也会标记冲突。定时轮询此后跳过这个地址，停止它的本机探测和通告。 [校验及判断冲突](../../lib/dataplane/arp.c#L371) · [轮询跳过冲突地址](../../lib/dataplane/arp.c#L482)
 
 ### 本机地址未就绪时，worker 处理哪些包
 
-- **ARP 控制包先处理。** worker 保留 ARP 接收入口，这样待检测期间也能发现冲突。`dppd_arp_input()` 只为 `PREFERRED` 的目标地址学习邻居或生成应答；发下一跳请求时，`tick` 选用该出口配置中的第一个本机地址，也要求它为 `PREFERRED`。 [ARP 接收顺序](../../lib/dataplane/worker.c#L364) · [学习和应答条件](../../lib/dataplane/arp.c#L418) · [请求的源地址](../../lib/dataplane/arp.c#L540)
-- **IPv4 业务包用整口判断。** `dppd_arp_port_ready()` 检查该网口配置的所有本机地址。任一地址待检测或冲突，入口收到的 IPv4 业务包就释放；已经选好这个出口且决定转发的包会被改为 `ARP_NOT_READY` 丢弃。来自其他入口、仍在等待动态 MAC 的包沿用 8.1～8.3 的等待逻辑。IPv6 有独立的 ND 检查。 [整口就绪判断](../../lib/dataplane/arp.c#L358) · [IPv4 入口检查](../../lib/dataplane/worker.c#L370) · [IPv4 出口检查](../../lib/dataplane/worker.c#L143)
+- **ARP 控制包先处理。** worker 保留 ARP 接收入口，这样待检测期间也能发现冲突。`dppd_arp_input()` 只为 `PREFERRED` 的目标地址学习邻居或生成应答；发下一跳请求时，`tick` 选用该出口配置中的第一个本机地址，也要求它为 `PREFERRED`。 [ARP 接收顺序](../../lib/dataplane/worker.c#L364) · [学习和应答条件](../../lib/dataplane/arp.c#L400) · [请求的源地址](../../lib/dataplane/arp.c#L522)
+- **IPv4 业务包用整口判断。** `dppd_arp_port_ready()` 检查该网口配置的所有本机地址。任一地址待检测或冲突，入口收到的 IPv4 业务包就释放；已经选好这个出口且决定转发的包会被改为 `ARP_NOT_READY` 丢弃。来自其他入口、仍在等待动态 MAC 的包沿用 8.1～8.3 的等待逻辑。IPv6 有独立的 ND 检查。 [整口就绪判断](../../lib/dataplane/arp.c#L340) · [IPv4 入口检查](../../lib/dataplane/worker.c#L370) · [IPv4 出口检查](../../lib/dataplane/worker.c#L143)
 
 下一节从冲突后的配置更新接着看，比较清空 ARP 邻居缓存和替换本机地址策略分别会改变什么。 [替换策略入口](../../lib/control/flow_store.c#L1727)
 
@@ -153,7 +153,7 @@ TENTATIVE
 
 ### 清缓存后，本机地址还在冲突状态
 
-执行 `arp-flush` 时，管理入口调用 `dppd_arp_flush_guarded()`。它检查查询时拿到的 `epoch` 和邻居版本，成功后清空 `entries`，摘下 `waiting` 中仍由队列持有的 `mbuf`，再在锁外释放。`locals` 仍保留原状态，所以 `.1` 依然是 `DUPLICATE`。 [管理入口](../../lib/management/flow_management.c#L188) · [清缓存和释放等待包](../../lib/dataplane/arp.c#L699)
+执行 `arp-flush` 时，管理入口调用 `dppd_arp_flush_guarded()`。它检查查询时拿到的 `epoch` 和邻居版本，成功后清空 `entries`，摘下 `waiting` 中仍由队列持有的 `mbuf`，再在锁外释放。`locals` 仍保留原状态，所以 `.1` 依然是 `DUPLICATE`。 [管理入口](../../lib/management/flow_management.c#L188) · [清缓存和释放等待包](../../lib/dataplane/arp.c#L681)
 
 ### 替换策略成功后，本机地址重新开始检测
 
@@ -167,7 +167,7 @@ TENTATIVE
   → 解锁 → 销毁 candidate，释放已移交给它的旧等待包
 ```
 
-如果版本对不上，返回 `-ESTALE`。`reset_neighbors=false` 且还有动态邻居或等待包，返回 `-EBUSY`。`true` 允许清理这些数据，版本仍须匹配。即使旧表已空，只要替换成功，整份策略中的本机地址都会从 `TENTATIVE` 开始，包括仍用原 IP 的地址。worker 恢复后，队列 0 的 `dppd_arp_tick()` 接着跑 8.5 的探测和通告。 [版本和清理条件](../../lib/dataplane/arp.c#L294) · [发布回调](../../lib/control/flow_store.c#L1714) · [装入新地址和释放旧包](../../lib/dataplane/arp.c#L302) · [恢复 worker](../../lib/runtime/managed.c#L226)
+如果版本对不上，返回 `-ESTALE`。`reset_neighbors=false` 且还有动态邻居或等待包，返回 `-EBUSY`。`true` 允许清理这些数据，版本仍须匹配。即使旧表已空，只要替换成功，整份策略中的本机地址都会从 `TENTATIVE` 开始，包括仍用原 IP 的地址。worker 恢复后，队列 0 的 `dppd_arp_tick()` 接着跑 8.5 的探测和通告。 [版本和清理条件](../../lib/dataplane/arp.c#L276) · [发布回调](../../lib/control/flow_store.c#L1714) · [装入新地址和释放旧包](../../lib/dataplane/arp.c#L284) · [恢复 worker](../../lib/runtime/managed.c#L226)
 
 下一节跟到 `finish_replacement()`，看运行中的策略已经切换时，怎样判断新配置也已写盘，以及下次启动会恢复哪些内容。 [替换回执与保存](../../lib/control/flow_store.c#L1593)
 
@@ -202,17 +202,17 @@ TENTATIVE
   → 动态邻居表、等待队列从空开始，由后续流量重新学习
 ```
 
-因此，`.3` 能随配置恢复，上次进程的邻居 MAC、冲突检测进度和业务 `mbuf` 都属于运行状态。 [从策略新建运行表](../../lib/control/flow_store.c#L883) · [初始化空表和运行身份](../../lib/dataplane/arp.c#L238)
+因此，`.3` 能随配置恢复，上次进程的邻居 MAC、冲突检测进度和业务 `mbuf` 都属于运行状态。 [从策略新建运行表](../../lib/control/flow_store.c#L883) · [初始化空表和运行身份](../../lib/dataplane/arp.c#L220)
 
-下一节沿着新生成的 `neighbor_epoch` 看 `arp-list`，弄清邻居分页为什么要带上身份和版本。 [分页入口](../../lib/dataplane/arp.c#L692)
+下一节沿着新生成的 `neighbor_epoch` 看 `arp-list`，弄清邻居分页为什么要带上身份和版本。 [分页入口](../../lib/dataplane/arp.c#L674)
 
 ## 8.8 怎样分页查看 ARP 邻居
 
-8.7 刚重启时邻居表是空的。假设 worker 随后逐渐学到了十条动态邻居。现在用 `dppctl arp-list` 查看它们。命令经管理面和 `dppd_flow_store_arp_list()`，最终进入 `list_neighbors()`。 [解析命令参数](../../app/dppctl/conntrack_cli.c#L290) · [管理面分发](../../lib/management/flow_management.c#L183) · [读取邻居表](../../lib/dataplane/arp.c#L652)
+8.7 刚重启时邻居表是空的。假设 worker 随后逐渐学到了十条动态邻居。现在用 `dppctl arp-list` 查看它们。命令经管理面和 `dppd_flow_store_arp_list()`，最终进入 `list_neighbors()`。 [解析命令参数](../../app/dppctl/conntrack_cli.c#L290) · [管理面分发](../../lib/management/flow_management.c#L183) · [读取邻居表](../../lib/dataplane/arp.c#L634)
 
 ### 第一页返回什么，第二页带什么
 
-每页最多 8 条。邻居 ID 在建条目时递增，数组空槽可以复用，因此查询按 `id` 升序取记录。从 `after=0` 开始时，空槽的 `id=0` 会一并跳过。 [分配邻居 ID](../../lib/dataplane/arp.c#L123) · [扫描与插入](../../lib/dataplane/arp.c#L665)
+每页最多 8 条。邻居 ID 在建条目时递增，数组空槽可以复用，因此查询按 `id` 升序取记录。从 `after=0` 开始时，空槽的 `id=0` 会一并跳过。 [分配邻居 ID](../../lib/dataplane/arp.c#L123) · [扫描与插入](../../lib/dataplane/arp.c#L647)
 
 ```text
 表中有效 ID（按槽位）   44  20  22  25  28  31  33  37  41  46
@@ -226,7 +226,7 @@ dppctl arp-list 41 73 9001
   next-id=46  more=no   revision=73  epoch=9001
 ```
 
-`next_id` 是这一页最后一条的 ID，下次作为 `after`，只取比它大的记录。`more` 决定是否还要翻页。例子中先扫到 `44`，再扫到 `20` 时，`memmove()` 把 `44` 向右挪一格，让 `20` 插在前面。等候选凑满 8 条后，扫到 `41` 会把最大的 `44` 挤出本页。 [保留最小的 8 条](../../lib/dataplane/arp.c#L669) · [回传最后一个 ID](../../lib/dataplane/arp.c#L682) · [命令输出](../../app/dppctl/conntrack_cli.c#L422)
+`next_id` 是这一页最后一条的 ID，下次作为 `after`，只取比它大的记录。`more` 决定是否还要翻页。例子中先扫到 `44`，再扫到 `20` 时，`memmove()` 把 `44` 向右挪一格，让 `20` 插在前面。等候选凑满 8 条后，扫到 `41` 会把最大的 `44` 挤出本页。 [保留最小的 8 条](../../lib/dataplane/arp.c#L651) · [回传最后一个 ID](../../lib/dataplane/arp.c#L664) · [命令输出](../../app/dppctl/conntrack_cli.c#L422)
 
 ### 翻页期间表变了怎么办
 
@@ -236,7 +236,7 @@ dppctl arp-list 41 73 9001
 | `epoch` | 是否还是同一张 ARP 运行表，重启重建会生成新值 |
 | `revision` | ARP 运行态版本是否仍与上一页一致，例如新建邻居或状态切换会推进版本 |
 
-函数每次在同一把锁内读取版本和复制一页结果，两次命令之间 worker 仍可更新表。若第二页还带 `73`，此时邻居状态切换使版本变成 `74`，就返回 `-ESTALE`，从第一页重新查。只有 `after`、缺少身份或版本的续页返回 `-EINVAL`。这个校验按版本判断；记录中的部分计时字段可以在版本相同的情况下更新，例如业务查找会刷新 `used_ms`。 [参数与版本检查](../../lib/dataplane/arp.c#L653) · [状态切换推进版本](../../lib/dataplane/arp.c#L115) · [查找时更新 used_ms](../../lib/dataplane/arp.c#L467)
+函数每次在同一把锁内读取版本和复制一页结果，两次命令之间 worker 仍可更新表。若第二页还带 `73`，此时邻居状态切换使版本变成 `74`，就返回 `-ESTALE`，从第一页重新查。只有 `after`、缺少身份或版本的续页返回 `-EINVAL`。这个校验按版本判断；记录中的部分计时字段可以在版本相同的情况下更新，例如业务查找会刷新 `used_ms`。 [参数与版本检查](../../lib/dataplane/arp.c#L635) · [状态切换推进版本](../../lib/dataplane/arp.c#L115) · [查找时更新 used_ms](../../lib/dataplane/arp.c#L449)
 
 下一节把 `ready`、`arp-status` 和 `arp-list` 放在一起看，定位 IPv4 业务包卡在本机地址未就绪，还是卡在下一跳解析。 [汇总 ARP 就绪原因](../../lib/management/flow_management.c#L82)
 
@@ -268,9 +268,9 @@ dppctl arp-list
   neighbor port=1  address=198.51.100.2  state=incomplete
 ```
 
-看 `arp-list` 时，用出口网口和**下一跳 IP**对上条目。`incomplete` 表示还没取得 MAC，查询返回 `-EAGAIN`，worker 尝试暂存原包。`failed` 表示本轮探测失败，冷却期间新的业务包查询该邻居时仍按 `NO_NEIGHBOR` 丢弃。单条动态邻居失败不会设置 `arp-not-ready`。另外，`stale`、`delay` 和 `probe` 阶段仍可能拿到旧 MAC。 [打印邻居状态](../../app/dppctl/conntrack_cli.c#L422) · [查询返回值](../../lib/dataplane/arp.c#L467) · [处理查询结果](../../lib/dataplane/worker.c#L132)
+看 `arp-list` 时，用出口网口和**下一跳 IP**对上条目。`incomplete` 表示还没取得 MAC，查询返回 `-EAGAIN`，worker 尝试暂存原包。`failed` 表示本轮探测失败，冷却期间新的业务包查询该邻居时仍按 `NO_NEIGHBOR` 丢弃。单条动态邻居失败不会设置 `arp-not-ready`。另外，`stale`、`delay` 和 `probe` 阶段仍可能拿到旧 MAC。 [打印邻居状态](../../app/dppctl/conntrack_cli.c#L422) · [查询返回值](../../lib/dataplane/arp.c#L449) · [处理查询结果](../../lib/dataplane/worker.c#L132)
 
-两种状态也能同时出现。出口本机地址仍在检测时，缺 MAC 的包可以先进入等待队列，出口检查只在决定为 `FORWARD` 时执行。队列里的包能否继续推进，还要看发探测所用的本机地址是否就绪。 [出口检查顺序](../../lib/dataplane/worker.c#L132) · [探测前的本机地址检查](../../lib/dataplane/arp.c#L538)
+两种状态也能同时出现。出口本机地址仍在检测时，缺 MAC 的包可以先进入等待队列，出口检查只在决定为 `FORWARD` 时执行。队列里的包能否继续推进，还要看发探测所用的本机地址是否就绪。 [出口检查顺序](../../lib/dataplane/worker.c#L132) · [探测前的本机地址检查](../../lib/dataplane/arp.c#L520)
 
 ### 用统计确认业务包走了哪条分支
 

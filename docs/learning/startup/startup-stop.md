@@ -600,7 +600,7 @@ if ((parsed.role != DPPD_ENDPOINT_ROLE_UPLINK) != is_representor)
 
 拓扑收集完成后，返回 [dppd_runtime_init](../../../lib/runtime/runtime.c#L28)。此时网口已经启动，MAC 已保存到 `runtime->devices.ports[]`，worker 还没有开始收包
 
-下一段调用 [dppd_nd6_create](../../../lib/dataplane/nd6.c#L335)，创建 IPv6 邻居发现管理表。表中保存本机 IPv6 地址、网口 MAC、动态邻居缓存及等待 MAC 解析的报文槽位；创建时邻居缓存和等待槽位都为空
+下一段调用 [dppd_nd6_create](../../../lib/dataplane/nd6.c#L317)，创建 IPv6 邻居发现管理表。表中保存本机 IPv6 地址、网口 MAC、动态邻居缓存及等待 MAC 解析的报文槽位；创建时邻居缓存和等待槽位都为空
 
 ### MAC 数组怎样连接网口与 ND
 
@@ -694,7 +694,7 @@ if (runtime->nd6 != NULL) {
 }
 ```
 
-本段进入 [dppd_nd6_tick](../../../lib/dataplane/nd6.c#L664)，重点读第一个循环：处理本机 IPv6 地址的重复地址检测，即 DAD。后面的动态邻居过期和探测属于另一个循环，本段不混在一起展开
+本段进入 [dppd_nd6_tick](../../../lib/dataplane/nd6.c#L646)，重点读第一个循环：处理本机 IPv6 地址的重复地址检测，即 DAD。后面的动态邻居过期和探测属于另一个循环，本段不混在一起展开
 
 ### 反复调用与到期处理
 
@@ -754,7 +754,7 @@ TENTATIVE，sent=false
 
 实际执行时刻取决于后续扫描，不保证刚好在期限那一刻完成。发送成功和没有观察到冲突，也不等于证明整个网络永远不存在重复地址
 
-[dppd_nd6_port_ready](../../../lib/dataplane/nd6.c#L439) 要求该网口配置的本机地址全部为 PREFERRED。未启用 ND 或该口没有本机地址配置时不额外限制。`process_batch` 先处理 ND 控制报文，再检查 IPv6 数据包的入口就绪状态，所以地址待检测时仍能接收检测相关报文
+[dppd_nd6_port_ready](../../../lib/dataplane/nd6.c#L421) 要求该网口配置的本机地址全部为 PREFERRED。未启用 ND 或该口没有本机地址配置时不额外限制。`process_batch` 先处理 ND 控制报文，再检查 IPv6 数据包的入口就绪状态，所以地址待检测时仍能接收检测相关报文
 
 ## 检测 NS 的构造与发送
 
@@ -866,7 +866,7 @@ rte_eth_tx_burst(port_id, worker->queue_id, &mbuf, 1)
 
 ## ND 接收校验与本机地址冲突
 
-上一段读完检测 NS 的发送。这里回到正常收包循环：PMD 将接收的 mbuf 交给 worker，经过 [process_batch](../../../lib/dataplane/worker.c#L314) 的报文头解析，再调用 [dppd_nd6_input](../../../lib/dataplane/nd6.c#L459)。接收路径由实际收到这个包的 worker 执行，不限定为推进定时任务的队列 0
+上一段读完检测 NS 的发送。这里回到正常收包循环：PMD 将接收的 mbuf 交给 worker，经过 [process_batch](../../../lib/dataplane/worker.c#L314) 的报文头解析，再调用 [dppd_nd6_input](../../../lib/dataplane/nd6.c#L441)。接收路径由实际收到这个包的 worker 执行，不限定为推进定时任务的队列 0
 
 ```text
 RX → process_batch → 解析报文头
@@ -1072,7 +1072,7 @@ process_batch：缺下一跳 MAC → hold 成功，ND 等待数组持有业务 m
 
 ### take 返回 true 不保证 MAC 已解析
 
-调用 [dppd_nd6_take](../../../lib/dataplane/nd6.c#L795) 时传入当前 worker 的 `queue_id`、单调毫秒时间，以及用于接收结果的 `pending`
+调用 [dppd_nd6_take](../../../lib/dataplane/nd6.c#L777) 时传入当前 worker 的 `queue_id`、单调毫秒时间，以及用于接收结果的 `pending`
 
 | 记录情况 | 当前处理 |
 | --- | --- |
@@ -1140,7 +1140,7 @@ process_batch(worker, ingress, &pending.mbuf, 1, true, pending.expires_ms);
 
 ## 动态邻居的过期与探测
 
-上次 `take()` 将 FAILED 邻居的等待包标为失效。现在进入 [dppd_nd6_tick](../../../lib/dataplane/nd6.c#L664) 的第二个循环，查看这个状态怎样产生。第一个循环检测本机 IPv6 地址，第二个循环维护对方的动态邻居缓存，二者分别处理
+上次 `take()` 将 FAILED 邻居的等待包标为失效。现在进入 [dppd_nd6_tick](../../../lib/dataplane/nd6.c#L646) 的第二个循环，查看这个状态怎样产生。第一个循环检测本机 IPv6 地址，第二个循环维护对方的动态邻居缓存，二者分别处理
 
 ### 先看有 MAC 的邻居怎样变化
 
@@ -1166,7 +1166,7 @@ STALE 也可能来自前面 NS/NA 中新学到但尚未确认可达的 MAC。状
 
 ### STALE 到 DELAY 发生在实际查询时
 
-定时器只把到期的 REACHABLE 改为 STALE，不清除 MAC，也不立刻探测。[dppd_nd6_resolve](../../../lib/dataplane/nd6.c#L612) 在业务使用这个邻居时，才把 STALE 改为 DELAY 并设置 5 秒期限
+定时器只把到期的 REACHABLE 改为 STALE，不清除 MAC，也不立刻探测。[dppd_nd6_resolve](../../../lib/dataplane/nd6.c#L594) 在业务使用这个邻居时，才把 STALE 改为 DELAY 并设置 5 秒期限
 
 ```text
 没有业务使用 → 保持 STALE，暂不主动探测
