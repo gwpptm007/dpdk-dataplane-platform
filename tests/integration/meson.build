@@ -75,14 +75,17 @@ executable('test_cleanup_window', 'cleanup_window.c', dependencies: dppd_core_de
 executable('test_scope_business_window', 'scope_business_window.c', dependencies: dppd_core_dep,
   link_args: ['-Wl,--wrap=dppd_recovery_guard_created'], install: false)
 
-ring_pmd = meson.get_compiler('c').find_library('rte_net_ring', required: false)
 executable('test_m5_daemon_fault', '../../app/dppd/main.c', 'm5_daemon_fault.c',
   dependencies: dppd_core_dep, link_args: ['-Wl,--wrap=fsync'], install: false)
 executable('test_m5_worker_stall', '../../app/dppd/main.c', 'm5_worker_stall.c',
   dependencies: dppd_core_dep, link_args: ['-Wl,--wrap=dppd_software_backend_worker_quiescent'], install: false)
 executable('test_ipv4_store_window', '../../app/dppd/main.c', 'ipv4_store_window.c',
   dependencies: dppd_core_dep, link_args: ['-Wl,--wrap=fsync'], install: false)
-if ring_pmd.found()
+# SDK 可以不包含 net_ring。只使用与 libdpdk 同目录的 PMD，避免链接到另一版系统库。
+dpdk_libdir = dpdk.get_variable(pkgconfig: 'libdir', default_value: '')
+fs = import('fs')
+if dpdk_libdir != '' and (fs.is_file(dpdk_libdir / 'librte_net_ring.so') or fs.is_file(dpdk_libdir / 'librte_net_ring.a'))
+  ring_pmd = meson.get_compiler('c').find_library('rte_net_ring', dirs: [dpdk_libdir])
   executable('test_m5_flow_restart', 'm5_flow_restart.c', dependencies: [dppd_core_dep, ring_pmd], install: false)
   executable('test_m4_flow_traffic', 'm4_flow_traffic.c', dependencies: [dppd_core_dep, ring_pmd],
     link_args: ['-Wl,--wrap=calloc'], install: false)

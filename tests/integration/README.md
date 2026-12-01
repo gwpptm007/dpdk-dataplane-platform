@@ -102,6 +102,8 @@ python3 tests/integration/ipv4_traffic.py --build-dir build
 恢复状态规则。正式单双队列 worker 另核对共用映射、跨队列回包和共享原包不变。
 只使用自己的虚拟接口，详见 [连接跟踪与 SNAT](../../docs/conntrack_nat.md)。
 
+`ipv4_traffic.py` 使用 net_ring 和正式 worker。两个队列都预置同一新流的首包，再启动 worker 并核对分配的公网端口。对于已建会话，脚本在恢复 worker 前先排入正向和回程各 64 帧，逐帧核对改写、顺序及输出队列，并检查同一会话的双向包数和字节数。单队列使用队列 0 处理两向报文，双队列使用队列 0 处理正向、队列 1 处理回程。构建从当前 DPDK SDK 的 `libdir` 查找可选的 net_ring 驱动。
+
 ## IPv4 软件 ACL
 
 ```sh

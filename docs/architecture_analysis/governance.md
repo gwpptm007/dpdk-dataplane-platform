@@ -98,3 +98,11 @@ Linux 基线使用 Meson 0.61.2、GCC 11.4 和 DPDK 21.11.9，`bc27820` 的 100 
 DPDK 21.11.9 优化构建、24.11.8 ASan/UBSan 构建分别通过 109/109 项。后者全套使用 `detect_leaks=0`，新增用例开启泄漏检查后另行通过 5/5 次。教材更新了 51 处行号引用，两次生成逐字节一致。91 份源码视图、160 个摘录和扩展的 569 个锚点均通过核对。
 
 21.11.9 的 M5 单配置五个阶段通过。managed 三 TAP 的 ARP 10 个场景、ND 11 个场景均通过，转发和丢包计数与第四轮一致。两套构建逐项核对了同一份 375 项源码及测试清单。测试机报告为 `/tmp/dppd-neighbor-sdk21.O6n51NEk/acceptance-summary.json`（SHA-256 `5bbb9109fd3426f1e2e4cb8c5501d26963d63ea266017c55abf2db6245b272ec`），sanitizer 日志位于 `/tmp/dppd-neighbor-sdk24.Ra3vKW1Y/asan/meson-logs/`。
+
+### 第六轮 跨队列 SNAT 会话及多 SDK 构建
+
+原有双队列用例逐包等待转发结果。现在两个队列先排入同一新流的首包，再启动正式 worker，核对两条队列得到同一映射。对已建会话，先排入正向和回程各 64 帧，再启动 worker 收包。双队列场景由队列 0、1 分别处理两个方向，单队列场景在队列 0 处理两向报文。测试逐帧验证完整改写、次序与出口，并检查唯一会话的 ID、映射端口和双向包数、字节数。[集成用例](../../tests/integration/ipv4_traffic.c) · [运行入口](../../tests/integration/ipv4_traffic.py)
+
+21.11 和 24.11 同机安装时，原有 Meson 配置曾将 21.11 的 ring PMD（ABI 22）与 24.11 的 EAL（ABI 25）链入同一测试程序，EAL 启动失败。现在只从已选择的 DPDK SDK 的 `libdir` 查找可选驱动。四个 ring 程序在各自构建中链接到同一套 DPDK。在系统有 ring、所选 SDK 的库目录无 ring 的对照中，仅这四个目标跳过，其余 125 个构建目标保留，并成功构建 `test_rss_receive`。[Meson 配置](../../tests/integration/meson.build)
+
+两套构建核对了相同的 375 项源码和测试文件。DPDK 21.11.9 优化版通过 109/109 项注册测试，显式运行单双队列脚本 5 次，M5 单配置五个阶段通过并再次运行该脚本。24.11.8 的 ASan/UBSan 构建通过 109/109 项，单双队列脚本运行 4 次，其中一次启用泄漏检查。两份报告分别位于测试机 `/tmp/dppd-ct-queues21.g7Z7BWVq/acceptance-summary.json` 和 `/tmp/dppd-ct-queues-sdk24.o5LyQ8UF/acceptance-summary.json`。本轮验证了 net_ring 队列积压时的转发正确性。锁等待开销和物理网卡 RSS 分流仍待测量。

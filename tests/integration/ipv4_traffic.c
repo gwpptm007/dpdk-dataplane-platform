@@ -506,11 +506,64 @@ static void dnat_queues(struct fixture *fixture, const struct dppd_dnat_rule *dn
     printf("PASS DNAT worker queues=%u shared-session=1 original-unchanged=yes\n", fixture->queues);
 }
 
+struct snat_frame {
+    uint8_t input[FRAME_SIZE], expected[FRAME_SIZE];
+};
+
+/** worker 停止时预置同一条会话的两向报文，让两个 RX ring 在开始收包前都有积压。 */
+static void snat_duplex(struct fixture *fixture, const struct snat_frame frames[2], uint64_t session_id,
+    uint16_t mapped)
+{
+    const unsigned int packets_per_direction = 64;
+    const uint16_t queues[2] = {0, fixture->queues - 1};
+    assert(dppd_runtime_stop_workers(&fixture->runtime) == 0);
+    for (unsigned int seq = 0; seq < packets_per_direction; ++seq) {
+        for (uint16_t dir = 0; dir < 2; ++dir) {
+            struct rte_mbuf *mbuf = rte_pktmbuf_alloc(fixture->pool);
+            assert(mbuf != NULL);
+            uint8_t *wire = (uint8_t *)rte_pktmbuf_append(mbuf, FRAME_SIZE);
+            assert(wire != NULL);
+            memcpy(wire, frames[dir].input, FRAME_SIZE);
+            wire[FRAME_SIZE - 1] = (uint8_t)seq;
+            assert(rte_ring_enqueue(fixture->rx[dir][queues[dir]], mbuf) == 0);
+            fixture->sent++;
+        }
+    }
+    assert(dppd_runtime_start(&fixture->runtime) == 0);
+    uint64_t deadline = rte_get_timer_cycles() + 5 * rte_get_timer_hz();
+    for (uint16_t dir = 0; dir < 2; ++dir) {
+        uint8_t expected[FRAME_SIZE], buffer[FRAME_SIZE];
+        memcpy(expected, frames[dir].expected, FRAME_SIZE);
+        for (unsigned int seq = 0; seq < packets_per_direction; ++seq) {
+            void *object = NULL;
+            while (rte_ring_dequeue(fixture->tx[1 - dir][queues[dir]], &object) != 0) {
+                assert(rte_get_timer_cycles() < deadline);
+                rte_pause();
+            }
+            expected[FRAME_SIZE - 1] = (uint8_t)seq;
+            assert(rte_pktmbuf_pkt_len((struct rte_mbuf *)object) == FRAME_SIZE);
+            const void *wire = rte_pktmbuf_read(object, 0, FRAME_SIZE, buffer);
+            assert(wire != NULL && memcmp(wire, expected, FRAME_SIZE) == 0);
+            rte_pktmbuf_free(object);
+            fixture->forwarded++;
+        }
+    }
+    struct dppd_connection_page page;
+    assert(dppd_conntrack_list(fixture->runtime.conntrack, dppd_monotonic_ms(), 0, 0, &page) == 0 && page.count == 1);
+    const struct dppd_connection_view *entry = &page.entries[0];
+    assert(entry->id == session_id && entry->seen_reply && entry->translated.source_port_be == mapped);
+    for (uint16_t dir = 0; dir < 2; ++dir) {
+        assert(entry->packets[dir] == fixture->queues + packets_per_direction);
+        assert(entry->bytes[dir] == entry->packets[dir] * FRAME_SIZE);
+    }
+    printf("PASS SNAT duplex worker queues=%u forward-queue=%u reply-queue=%u packets-per-direction=%u\n",
+        fixture->queues, queues[0], queues[1], packets_per_direction);
+}
+
 /** 同一流从不同 RX 队列进出也必须共用映射，回包恢复内网地址，共享原包保持不变 */
 static void stateful_queues(struct fixture *fixture)
 {
-    dppd_runtime_request_stop(&fixture->runtime);
-    assert(dppd_runtime_wait(&fixture->runtime) == 0);
+    assert(dppd_runtime_stop_workers(&fixture->runtime) == 0);
     struct dppd_ipv4_configuration routes;
     assert(dppd_ipv4_router_get(fixture->router, &routes) == 0);
     routes.routes[routes.route_count++] = (struct dppd_ipv4_route){.prefix_be = ip("198.18.0.0"),
@@ -537,20 +590,26 @@ static void stateful_queues(struct fixture *fixture)
     assert(dppd_conntrack_create(&fixture->runtime.conntrack, 32, 60, &nat, &dnat, 1) == 0);
     fixture->runtime.conntrack_owned = true;
     fixture->control.conntrack = fixture->runtime.conntrack;
-    assert(dppd_runtime_start(&fixture->runtime) == 0);
-    uint16_t mapped = 0;
-    uint64_t deadline = rte_get_timer_cycles() + 5 * rte_get_timer_hz();
+    /** 同一新流的首包先进入各自的 RX 队列，然后启动 worker，分别观测分配出的公网端口。 */
     for (uint16_t queue = 0; queue < fixture->queues; ++queue) {
         struct rte_mbuf *mbuf = make_packet(fixture, 13, queue, 991);
         assert(rte_ring_enqueue(fixture->rx[0][queue], mbuf) == 0);
         fixture->sent++;
+    }
+    assert(dppd_runtime_start(&fixture->runtime) == 0);
+    uint16_t mapped = 0;
+    uint64_t deadline = rte_get_timer_cycles() + 5 * rte_get_timer_hz();
+    struct snat_frame frames[2];
+    fill_frame(frames[0].input, 13, 991);
+    for (uint16_t queue = 0; queue < fixture->queues; ++queue) {
         void *object = NULL;
         while (rte_ring_dequeue(fixture->tx[1][queue], &object) != 0) {
             assert(rte_get_timer_cycles() < deadline);
             rte_pause();
         }
-        uint8_t expected[FRAME_SIZE], buffer[FRAME_SIZE];
-        fill_frame(expected, 13, 991);
+        uint8_t buffer[FRAME_SIZE];
+        uint8_t *expected = frames[0].expected;
+        memcpy(expected, frames[0].input, FRAME_SIZE);
         const uint8_t *output = rte_pktmbuf_read(object, 0, FRAME_SIZE, buffer);
         assert(output != NULL);
         uint16_t observed;
@@ -572,13 +631,13 @@ static void stateful_queues(struct fixture *fixture)
         rte_pktmbuf_free(object);
         fixture->forwarded++;
         struct rte_mbuf *retained = fixture->retained[queue][13];
-        fill_frame(expected, 13, 991);
-        assert(memcmp(rte_pktmbuf_read(retained, 0, FRAME_SIZE, buffer), expected, FRAME_SIZE) == 0);
+        assert(memcmp(rte_pktmbuf_read(retained, 0, FRAME_SIZE, buffer), frames[0].input, FRAME_SIZE) == 0);
         rte_pktmbuf_free(retained);
         fixture->retained[queue][13] = NULL;
     }
     for (uint16_t queue = 0; queue < fixture->queues; ++queue) {
-        uint8_t wire[FRAME_SIZE], expected[FRAME_SIZE], buffer[FRAME_SIZE];
+        uint8_t buffer[FRAME_SIZE];
+        uint8_t *wire = frames[1].input, *expected = frames[1].expected;
         fill_frame(wire, 0, 992);
         uint32_t remote = ip("203.0.113.7"), internal = ip("198.18.0.1");
         memcpy(wire + 26, &remote, 4);
@@ -618,6 +677,7 @@ static void stateful_queues(struct fixture *fixture)
     assert(dppd_conntrack_list(fixture->runtime.conntrack, dppd_monotonic_ms(), 0, 0, &page) == 0 && page.count == 1);
     assert(page.entries[0].seen_reply && page.entries[0].packets[0] == fixture->queues &&
         page.entries[0].packets[1] == fixture->queues);
+    snat_duplex(fixture, frames, page.entries[0].id, mapped);
     printf("PASS conntrack/NAT worker queues=%u shared-session=1 original-unchanged=yes\n", fixture->queues);
     dnat_queues(fixture, &dnat);
 }
