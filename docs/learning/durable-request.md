@@ -50,7 +50,7 @@ dppctl request-submit 77 1 flow-create 1 0 apply-drop 11 0 0
 ### 两次写盘之间经过哪些函数
 
 1. **保存受理记录**。`dppd_flow_store_request()` 将请求内容、`PENDING` 和当前版本写入回执，并更新客户端的最高序号，然后调用 `flush()`。写盘函数把完整配置编码后写入同目录临时文件，先 `fsync` 文件，再 `rename` 替换，最后 `fsync` 父目录。文件同步针对内容，目录同步针对文件名指向的新文件。受理保存失败时，内存回执改为 `DONE` 并记录写盘错误，创建任务不会入队。 [先写盘再入队的分支](../../lib/control/flow_store.c#L1867) · [临时文件与替换顺序](../../lib/control/flow_state.c#L843)
-2. **提交任务并等待主循环推进**。`dppd_flow_service_submit()` 把任务 ID 写入 `request_jobs[slot]`，它和回执用同一个下标对应起来。后续由 `dppd_managed_run()` 的主循环调用 `dppd_flow_store_process()` 推进任务。在这个受管软件模式例子中，`publish()` 发布软件匹配表，更新规则和版本后完成任务。 [提交并保存任务 ID](../../lib/control/flow_store.c#L1910) · [主循环推进点](../../lib/runtime/managed.c#L214) · [发布规则](../../lib/control/flow_service.c#L571)
+2. **提交任务并等待主循环推进**。`dppd_flow_service_submit()` 把任务 ID 写入 `request_jobs[slot]`，它和回执用同一个下标对应起来。后续由 `dppd_managed_run()` 的主循环调用 `dppd_flow_store_process()` 推进任务。在这个受管软件模式例子中，`publish()` 发布软件匹配表，更新规则和版本后完成任务。 [提交并保存任务 ID](../../lib/control/flow_store.c#L1910) · [主循环推进点](../../lib/runtime/managed.c#L221) · [发布规则](../../lib/control/flow_service.c#L571)
 3. **保存最终结果**。`collect_requests()` 用任务 ID 取回完成结果，把 `status`、`applied`、配置版本和规则版本填入 `DONE` 回执。配置版本变了，或者只有回执变了，`dppd_flow_store_process()` 都会调用 `flush()`。这一次保存的是新规则和 `DONE` 回执组成的同一份配置。 [收取任务结果](../../lib/control/flow_store.c#L54) · [触发第二次写盘的条件](../../lib/control/flow_store.c#L1205) · [更新已保存版本](../../lib/control/flow_store.c#L217)
 
 ### 怎样读查询回执
@@ -61,7 +61,7 @@ dppctl request-submit 77 1 flow-create 1 0 apply-drop 11 0 0
 | `phase=done status=0 applied=yes durable=yes`，管理请求也成功 | 规则已发布，规则和完成回执已保存 |
 | `phase=done applied=yes durable=no`，管理请求返回 `-EUCLEAN` | 规则已发布到内存，保存结果目前无法确认 |
 
-第二次写盘失败时，管理流程会停止 worker。查询仍能带回内存里的结果，同时返回 `-EUCLEAN`。`DONE` 只说明处理结束，执行失败也会留下 `DONE`，应结合回执的 `status`、`applied` 和 `durable` 判断。 [返回回执时检查保存状态](../../lib/control/flow_store.c#L1550) · [未就绪时停止 worker](../../lib/runtime/managed.c#L215) · [完成写盘失败的测试](../../tests/unit/test_flow_request.c#L327)
+第二次写盘失败时，管理流程会停止 worker。查询仍能带回内存里的结果，同时返回 `-EUCLEAN`。`DONE` 只说明处理结束，执行失败也会留下 `DONE`，应结合回执的 `status`、`applied` 和 `durable` 判断。 [返回回执时检查保存状态](../../lib/control/flow_store.c#L1550) · [未就绪时停止 worker](../../lib/runtime/managed.c#L224) · [完成写盘失败的测试](../../tests/unit/test_flow_request.c#L327)
 
 两次写盘之间遇到进程退出时，重启要从实际读回的快照确定能恢复到哪一步。 [12.3 程序重启后怎样处理 PENDING 和 DONE 回执](#123-程序重启后怎样处理-pending-和-done-回执)
 
@@ -198,7 +198,7 @@ HTTP 网关 → 启动 dppctl → send 请求 → 等待 recv
   → 用 client=77 的凭据查 GET /v1/requests/1
 ```
 
-恢复命令到达时，如果系统未就绪且 worker 还在运行，管理面会先返回 `-EBUSY`。允许执行后，`dppd_flow_store_flush()` 调用 `flush()` 写当前配置和回执。保存成功会清掉待保存标记并更新已确认保存的版本。下一轮主循环检查后再启动 worker，可以用 `/v1/ready` 确认。如果查到的是残留对象或服务隔离，得先看 `GET /v1/status` 的 `residual`、`isolated`，已知清理路径由 `flow-retry` 处理。 [管理员恢复路由](../../app/dppd-api/main.py#L524) · [恢复前的 worker 检查](../../lib/management/flow_management.c#L339) · [显式保存入口](../../lib/control/flow_store.c#L1255) · [主循环恢复 worker](../../lib/runtime/managed.c#L214)
+恢复命令到达时，如果系统未就绪且 worker 还在运行，管理面会先返回 `-EBUSY`。允许执行后，`dppd_flow_store_flush()` 调用 `flush()` 写当前配置和回执。保存成功会清掉待保存标记并更新已确认保存的版本。下一轮主循环检查后再启动 worker，可以用 `/v1/ready` 确认。如果查到的是残留对象或服务隔离，得先看 `GET /v1/status` 的 `residual`、`isolated`，已知清理路径由 `flow-retry` 处理。 [管理员恢复路由](../../app/dppd-api/main.py#L524) · [恢复前的 worker 检查](../../lib/management/flow_management.c#L339) · [显式保存入口](../../lib/control/flow_store.c#L1255) · [主循环恢复 worker](../../lib/runtime/managed.c#L226)
 
 回到原回执，看写盘失败发生在哪一步。
 

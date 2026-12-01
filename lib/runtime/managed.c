@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <net/if.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -73,11 +74,17 @@ static int routing_bindings(const struct dppd_config *config, struct dppd_routin
  */
 int dppd_managed_run(const struct dppd_config *config, struct dppd_recovery_scope *scope)
 {
+    /** 注销失败时 EAL 仍持有 &runtime.devices，外层 main 清理 EAL 期间该地址也须有效。 */
+    static struct dppd_runtime runtime;
+    static atomic_flag in_use = ATOMIC_FLAG_INIT;
     struct dppd_flow_state *state = NULL;
     struct dppd_flow_store *store = NULL;
     struct dppd_production *production = NULL;
-    struct dppd_runtime runtime;
     struct dppd_management_server server = {.socket_fd = -1};
+    if (atomic_flag_test_and_set_explicit(&in_use, memory_order_acquire)) {
+        fprintf(stderr, "[dppd] managed runtime is active or still owns device resources\n");
+        return EXIT_FAILURE;
+    }
     struct dppd_flow_management *flows = calloc(1, sizeof(*flows));
     const char *other_paths[] = {config->control_socket};
     int rc = flows == NULL ? -ENOMEM : dppd_routing_check_paths(config->flow_state_path, other_paths, 1);
@@ -274,5 +281,8 @@ finish:
     free(flows);
     if (rc != 0)
         fprintf(stderr, "[dppd] managed mode failed: %d; inspect configuration before recovery\n", rc);
+    /** 初始化回滚和正常关闭都经过这里。设备层在全部注销、关闭并归还池后才将端口数清零。 */
+    if (runtime.devices.nb_ports == 0)
+        atomic_flag_clear_explicit(&in_use, memory_order_release);
     return rc == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

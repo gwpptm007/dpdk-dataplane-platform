@@ -167,7 +167,7 @@ TENTATIVE
   → 解锁 → 销毁 candidate，释放已移交给它的旧等待包
 ```
 
-如果版本对不上，返回 `-ESTALE`。`reset_neighbors=false` 且还有动态邻居或等待包，返回 `-EBUSY`。`true` 允许清理这些数据，版本仍须匹配。即使旧表已空，只要替换成功，整份策略中的本机地址都会从 `TENTATIVE` 开始，包括仍用原 IP 的地址。worker 恢复后，队列 0 的 `dppd_arp_tick()` 接着跑 8.5 的探测和通告。 [版本和清理条件](../../lib/dataplane/arp.c#L294) · [发布回调](../../lib/control/flow_store.c#L1714) · [装入新地址和释放旧包](../../lib/dataplane/arp.c#L302) · [恢复 worker](../../lib/runtime/managed.c#L214)
+如果版本对不上，返回 `-ESTALE`。`reset_neighbors=false` 且还有动态邻居或等待包，返回 `-EBUSY`。`true` 允许清理这些数据，版本仍须匹配。即使旧表已空，只要替换成功，整份策略中的本机地址都会从 `TENTATIVE` 开始，包括仍用原 IP 的地址。worker 恢复后，队列 0 的 `dppd_arp_tick()` 接着跑 8.5 的探测和通告。 [版本和清理条件](../../lib/dataplane/arp.c#L294) · [发布回调](../../lib/control/flow_store.c#L1714) · [装入新地址和释放旧包](../../lib/dataplane/arp.c#L302) · [恢复 worker](../../lib/runtime/managed.c#L226)
 
 下一节跟到 `finish_replacement()`，看运行中的策略已经切换时，怎样判断新配置也已写盘，以及下次启动会恢复哪些内容。 [替换回执与保存](../../lib/control/flow_store.c#L1593)
 
@@ -185,7 +185,7 @@ TENTATIVE
   → 写盘失败 → durable = false，记录 dirty 和错误码
 ```
 
-如果切换后写盘失败，回执会保留 `applied=true`，并带 `durable=false`，外层请求返回 `-EUCLEAN`。新策略留在内存里，但是 worker 不会恢复转发。存储恢复后可以执行 `persistence-flush` 补写当前状态，主循环在管理状态重新就绪后恢复 worker。 [失败时的回执](../../lib/control/flow_store.c#L1550) · [补写入口](../../lib/management/flow_management.c#L339) · [恢复 worker 的条件](../../lib/runtime/managed.c#L214)
+如果切换后写盘失败，回执会保留 `applied=true`，并带 `durable=false`，外层请求返回 `-EUCLEAN`。新策略留在内存里，但是 worker 不会恢复转发。存储恢复后可以执行 `persistence-flush` 补写当前状态，主循环在管理状态重新就绪后恢复 worker。 [失败时的回执](../../lib/control/flow_store.c#L1550) · [补写入口](../../lib/management/flow_management.c#L339) · [恢复 worker 的条件](../../lib/runtime/managed.c#L226)
 
 ### 写文件经过哪几步
 
@@ -193,7 +193,7 @@ TENTATIVE
 
 ### 重启从配置重建一张空运行表
 
-文件记录 ARP 的 `generation`、本机 IPv4 地址、网口、VLAN 和 `reachable_ms`。启动时，`dppd_flow_store_open()` 加锁读出配置。网口初始化后，`dppd_flow_store_arp_bind()` 把配置和当前设备的 MAC 一起传给 `dppd_arp_create_policy()`。 [ARP 策略编码](../../lib/control/flow_state.c#L398) · [本机地址字段](../../lib/control/flow_arp_codec.c#L7) · [读取文件](../../lib/control/flow_store.c#L489) · [绑定当前网口](../../lib/runtime/managed.c#L154)
+文件记录 ARP 的 `generation`、本机 IPv4 地址、网口、VLAN 和 `reachable_ms`。启动时，`dppd_flow_store_open()` 加锁读出配置。网口初始化后，`dppd_flow_store_arp_bind()` 把配置和当前设备的 MAC 一起传给 `dppd_arp_create_policy()`。 [ARP 策略编码](../../lib/control/flow_state.c#L398) · [本机地址字段](../../lib/control/flow_arp_codec.c#L7) · [读取文件](../../lib/control/flow_store.c#L489) · [绑定当前网口](../../lib/runtime/managed.c#L166)
 
 ```text
 文件中的 .3 和 VLAN + 当前网口 MAC

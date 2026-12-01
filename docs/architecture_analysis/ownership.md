@@ -5,6 +5,7 @@
 | 状态或契约 | 权威来源及写入方 | 读者、寿命与恢复边界 |
 | --- | --- | --- |
 | 启动参数、设备和队列 | [config.c](../../lib/runtime/config.c) 校验启动约束；runtime 持有设备集、池和 worker | 主线程配置后启动读者。停止请求到达和 worker 真正退出是两个时刻，后者决定何时可释放资源。 |
+| managed 设备事件回调 | [managed.c](../../lib/runtime/managed.c) 持有进程期 runtime，[device.c](../../lib/device/device.c) 将其中的设备集注册给 DPDK | 初始化回滚和正常停机共用设备清理。若仍有设备资源，同进程再次调用会失败，保留下来的上下文覆盖主入口清理 EAL 的整个过程。 |
 | 普通模式的规则意图 | [rule_repository.c](../../lib/control/rule_repository.c) 管理 ID 和 generation；[control.c](../../lib/control/control.c) 编排提交 | 规则仓库、软件分类器和硬件句柄分别记录期望、软件可见和驱动实际状态。撤销失败需要保留残留身份。 |
 | managed 模式的期望配置和持久请求 | [flow_store.c](../../lib/control/flow_store.c) 持有独占存储和运行对象，[flow_state.c](../../lib/control/flow_state.c) 定义文件读写 | 请求按客户端键重试。提交状态和已落盘状态分别可查；写盘失败会影响就绪和转发。 |
 | 软件规则和共享计数 | [software_backend.h](../../include/dppd/software_backend.h) 定义活跃表、退役表、写锁和 QSBR 读者 | worker 在一轮端口扫描并提交计数后报告静默。共享对象需覆盖旧快照尚存的借用。 |

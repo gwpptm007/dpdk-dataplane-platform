@@ -219,6 +219,13 @@ runtime_workers_test = executable('test_runtime_workers', 'test_runtime_workers.
               '-Wl,--wrap=rte_eal_wait_lcore', '-Wl,--wrap=dppd_devices_stop'])
 test('runtime worker stop, join and resource lifetime', runtime_workers_test)
 
+managed_owner_test = executable('test_managed_runtime_owner', 'test_managed_runtime_owner.c', dependencies: dppd_core_dep,
+  link_args: ['-Wl,--wrap=dppd_runtime_init', '-Wl,--wrap=dppd_runtime_start', '-Wl,--wrap=rte_telemetry_register_cmd',
+              '-Wl,--wrap=rte_eth_dev_callback_register', '-Wl,--wrap=rte_eth_dev_callback_unregister'])
+foreach scenario : ['reuse', 'nested', 'init-retained', 'stop-retained', 'storage']
+  test('managed runtime ownership ' + scenario, managed_owner_test, args: [scenario])
+endforeach
+
 config_test = executable(
   'test_config',
   'test_config.c',

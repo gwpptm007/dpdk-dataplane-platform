@@ -105,11 +105,11 @@ values->tx_packets = atomic_load_explicit(&stats->tx_packets, memory_order_relax
 
 ## 9.4 怎样用周期统计日志算收发速率
 
-9.3 看到遥测查询会读累计计数。受管主循环也会定期读计数，写成一行 `event=stats` 的 JSON 日志。这一节沿 `dppd_managed_run()` 找到写日志的位置，再用两条日志估算这一段的包速率。 [受管主循环](../../lib/runtime/managed.c#L227) · [统计日志分支](../../lib/observability/production.c#L437)
+9.3 看到遥测查询会读累计计数。受管主循环也会定期读计数，写成一行 `event=stats` 的 JSON 日志。这一节沿 `dppd_managed_run()` 找到写日志的位置，再用两条日志估算这一段的包速率。 [受管主循环](../../lib/runtime/managed.c#L240) · [统计日志分支](../../lib/observability/production.c#L437)
 
 ### 周期到后，主循环才尝试写一条
 
-`--stats-ms` 指定周期，单位是毫秒，默认 `1000`。主循环每次调用 `dppd_production_poll()` 时传入本轮的单调时间 `now_ms`。到达 `now_ms - logged_ms >= interval` 时才读计数并尝试写日志，随后用 `now_ms` 更新 `logged_ms`。主循环有延迟时，只写本轮这一条。 [默认周期](../../lib/runtime/config.c#L276) · [解析参数](../../lib/runtime/config.c#L357) · [传入本轮时间](../../lib/runtime/managed.c#L233) · [周期判断与更新时间](../../lib/observability/production.c#L437)
+`--stats-ms` 指定周期，单位是毫秒，默认 `1000`。主循环每次调用 `dppd_production_poll()` 时传入本轮的单调时间 `now_ms`。到达 `now_ms - logged_ms >= interval` 时才读计数并尝试写日志，随后用 `now_ms` 更新 `logged_ms`。主循环有延迟时，只写本轮这一条。 [默认周期](../../lib/runtime/config.c#L276) · [解析参数](../../lib/runtime/config.c#L357) · [传入本轮时间](../../lib/runtime/managed.c#L240) · [周期判断与更新时间](../../lib/observability/production.c#L437)
 
 ```text
 主循环传入 now_ms
@@ -169,11 +169,11 @@ TX 速率  = (1380 -  900) / 1.2    = 400 包/秒
 
 第三行说明，停止监测时旧心跳仍可显示，得结合 `state` 和停止流程判断。使用 `--worker-timeout-ms 0` 关闭超时检查时，判断也会跳过。 [配置超时](../../lib/runtime/config.c#L444) · [返回状态、心跳和 stalled](../../lib/observability/production.c#L309)
 
-这条遥测只返回读到的状态。受管主循环另行调用 `dppd_runtime_check_workers()`，根据实时运行状态和心跳判断超时。下一节从这里追 `-ETIMEDOUT`，看看进程为什么会直接失败退出。 [主循环检查 worker](../../lib/runtime/managed.c#L206)
+这条遥测只返回读到的状态。受管主循环另行调用 `dppd_runtime_check_workers()`，根据实时运行状态和心跳判断超时。下一节从这里追 `-ETIMEDOUT`，看看进程为什么会直接失败退出。 [主循环检查 worker](../../lib/runtime/managed.c#L214)
 
 ## 9.6 worker 超时后，受管进程怎样退出
 
-9.5 的 `/dppd/managed/worker` 会报告 `stalled`。真正决定是否退出的是受管主线程。它按实时启停状态和心跳判断 worker 有没有推进，叫停任务后再单独计时，看任务有没有返回。 [主循环检查 worker](../../lib/runtime/managed.c#L206) · [通知停止并等待](../../include/dppd/runtime.h#L109)
+9.5 的 `/dppd/managed/worker` 会报告 `stalled`。真正决定是否退出的是受管主线程。它按实时启停状态和心跳判断 worker 有没有推进，叫停任务后再单独计时，看任务有没有返回。 [主循环检查 worker](../../lib/runtime/managed.c#L214) · [通知停止并等待](../../include/dppd/runtime.h#L109)
 
 ### 两条路径都能返回 -ETIMEDOUT
 
@@ -196,13 +196,13 @@ TX 速率  = (1380 -  900) / 1.2    = 400 包/秒
                     → _Exit(EXIT_FAILURE)
 ```
 
-`timeout_exit()` 只处理 `-ETIMEDOUT`。它读取当前配置版本，向 stderr 尝试写出含 `event=worker_timeout`、`monotonic_ms`、`revision` 和 `error` 的 JSON，然后立即失败退出。日志写入失败会计入 `log_dropped`，函数接着执行 `_Exit()`。启动失败后回收已提交任务、在线更新时暂停 worker，这两处遇到等待超时也走这里。 [超时出口](../../lib/runtime/managed.c#L25) · [事件字段](../../lib/observability/production.c#L100) · [日志写入与失败计数](../../lib/observability/production.c#L76) · [启动失败后停止任务](../../lib/runtime/runtime.c#L315) · [管理轮询后的判断](../../lib/runtime/managed.c#L227)
+`timeout_exit()` 只处理 `-ETIMEDOUT`。它读取当前配置版本，向 stderr 尝试写出含 `event=worker_timeout`、`monotonic_ms`、`revision` 和 `error` 的 JSON，然后立即失败退出。日志写入失败会计入 `log_dropped`，函数接着执行 `_Exit()`。启动失败后回收已提交任务、在线更新时暂停 worker，这两处遇到等待超时也走这里。 [超时出口](../../lib/runtime/managed.c#L26) · [事件字段](../../lib/observability/production.c#L100) · [日志写入与失败计数](../../lib/observability/production.c#L76) · [启动失败后停止任务](../../lib/runtime/runtime.c#L315) · [管理轮询后的判断](../../lib/runtime/managed.c#L235)
 
 ### 为什么跳过正常清理
 
-超时说明主线程还无法确认 worker 已返回。这个 worker 可能还拿着报文 `mbuf`，或者仍在借用规则与路由表。立即退出会跳过后续清理代码，避免主线程在 worker 可能还在用这些对象时先释放它们。 [等待超时的提前返回](../../lib/runtime/runtime.c#L400) · [后续清理的对象](../../lib/runtime/managed.c#L248)
+超时说明主线程还无法确认 worker 已返回。这个 worker 可能还拿着报文 `mbuf`，或者仍在借用规则与路由表。立即退出会跳过后续清理代码，避免主线程在 worker 可能还在用这些对象时先释放它们。 [等待超时的提前返回](../../lib/runtime/runtime.c#L400) · [后续清理的对象](../../lib/runtime/managed.c#L255)
 
-正常停机先关闭管理 socket，再发停止请求、等 `rte_eal_wait_lcore()` 收回任务。每收回一个任务就清除它的 `launched`，全部收回后清除 `workers_started`。接下来才汇总统计、停止遥测、释放等待包和销毁运行资源。如果运行检查返回 `-EIO`，例如 worker 在没有停止请求时意外结束，主循环也会进入这条停机等待路径。等待阶段如果又返回 `-ETIMEDOUT`，仍会立即退出。 [意外结束返回 EIO](../../lib/runtime/runtime.c#L348) · [收回任务](../../lib/runtime/runtime.c#L409) · [正常停机与清理](../../lib/runtime/managed.c#L241)
+正常停机先关闭管理 socket，再发停止请求、等 `rte_eal_wait_lcore()` 收回任务。每收回一个任务就清除它的 `launched`，全部收回后清除 `workers_started`。接下来才汇总统计、停止遥测、释放等待包和销毁运行资源。如果运行检查返回 `-EIO`，例如 worker 在没有停止请求时意外结束，主循环也会进入这条停机等待路径。等待阶段如果又返回 `-ETIMEDOUT`，仍会立即退出。 [意外结束返回 EIO](../../lib/runtime/runtime.c#L348) · [收回任务](../../lib/runtime/runtime.c#L409) · [正常停机与清理](../../lib/runtime/managed.c#L248)
 
 下一节沿“业务进程退出后由谁接手”继续，查看本仓库 `dppd_scope` 启动的子进程怎样走监护、恢复与重启流程。 [监护进程判断退出结果](../../app/dppd_scope/main.c#L437)
 

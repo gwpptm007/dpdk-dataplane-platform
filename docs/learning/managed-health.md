@@ -26,7 +26,7 @@ GET /v1/ready ──┘                                  ↓
 
 继续用两个 worker、两个网口。`runtime_health()` 统计状态为 `RUNNING` 的 worker，再另外统计状态为 `FAILED` 或心跳超时的 worker。同一个线程可以仍标着 `RUNNING`，心跳却已超时，所以同一次查询里可能出现 `workers_running=2`、`workers_failed=1`。反过来，如果第二个线程仍是 `STARTING`、心跳正常，就可能看到 `workers_running=1`、`workers_failed=0`，此时触发的是 `workers-not-running`。 [两个计数分别计算](../../lib/management/flow_management.c#L45) · [心跳超时的条件](../../lib/runtime/runtime.c#L364)
 
-网口是否完成配置和启动，链路能否确认，是两组信息。主循环轮询网口，将结果写进 `link_state`，健康查询读取这个状态。 [轮询和 worker 检查](../../lib/runtime/managed.c#L201) · [读取实际链路结果](../../lib/device/device.c#L942) · [统计网口和链路](../../lib/management/flow_management.c#L58)
+网口是否完成配置和启动，链路能否确认，是两组信息。主循环轮询网口，将结果写进 `link_state`，健康查询读取这个状态。 [轮询和 worker 检查](../../lib/runtime/managed.c#L212) · [读取实际链路结果](../../lib/device/device.c#L942) · [统计网口和链路](../../lib/management/flow_management.c#L58)
 
 | 网口 5 已 `UP`，网口 9 当前为 | 健康查询里的变化 |
 | --- | --- |
@@ -51,7 +51,7 @@ GET /v1/ready ──┘                                  ↓
 
 处理一批报文时，worker 会先尝试将当前包交给 ARP 或 ND 控制报文处理函数，普通 IPv4 或 IPv6 包才接着检查相应的入口地址。未就绪网口上的相应业务包会被丢弃并计数。这样，一个 IPv6 本机地址冲突可以让整体就绪为 `false`，同时 IPv4 仍按自己的检查继续处理。仓库的 ND 用例专门对照了这两件事。 [队列 0 推进检测](../../lib/dataplane/worker.c#L689) · [先处理控制报文，再检查业务包](../../lib/dataplane/worker.c#L364) · [检测通过后的 IPv6 状态更新](../../lib/dataplane/nd6.c#L674) · [IPv6 冲突时仍测试 IPv4](../../tests/integration/managed_nd.py#L360)
 
-停止或启动 worker 由主循环根据配置存储的 `status.ready` 决定。健康接口的 `ready` 还会综合本机地址、网口等条件。现有管理单测显示，ND 检测未完成时，健康查询有 `ND6_NOT_READY`，配置存储仍然可用。 [停止与启动条件](../../lib/runtime/managed.c#L214) · [管理单测的两种 ready](../../tests/unit/test_flow_management.c#L277)
+停止或启动 worker 由主循环根据配置存储的 `status.ready` 决定。健康接口的 `ready` 还会综合本机地址、网口等条件。现有管理单测显示，ND 检测未完成时，健康查询有 `ND6_NOT_READY`，配置存储仍然可用。 [停止与启动条件](../../lib/runtime/managed.c#L224) · [管理单测的两种 ready](../../tests/unit/test_flow_management.c#L277)
 
 下一节对照配置存储真正失去就绪时，健康字段和 worker 会怎样变。 [13.4 写盘异常时，健康检查怎样反映恢复过程](#134-写盘异常时健康检查怎样反映恢复过程)
 
@@ -65,7 +65,7 @@ GET /v1/ready ──┘                                  ↓
 | 管理员修复存储并运行 `persistence-flush` | 已确认保存的版本追到 `42`，配置相关的阻塞原因可以清掉 |
 | 下一轮主循环恢复 worker | worker 全部进入 `RUNNING`，其余阻塞也清空，`/v1/ready` 才回到 `200` |
 
-若清理残留或服务隔离，配置也可能显示未就绪，即使 `dirty=false`。`/v1/status` 的 `residual`、`isolated` 有助于区分原因。现有集成用例注入写盘失败后，会等到 worker 停止，再修复保存并等待就绪。 [恢复命令的 worker 检查](../../lib/management/flow_management.c#L339) · [保存后更新已确认版本](../../lib/control/flow_store.c#L215) · [恢复后主循环重新启动](../../lib/runtime/managed.c#L214) · [写盘失败与就绪恢复用例](../../tests/integration/m5_requests.py#L248)
+若清理残留或服务隔离，配置也可能显示未就绪，即使 `dirty=false`。`/v1/status` 的 `residual`、`isolated` 有助于区分原因。现有集成用例注入写盘失败后，会等到 worker 停止，再修复保存并等待就绪。 [恢复命令的 worker 检查](../../lib/management/flow_management.c#L339) · [保存后更新已确认版本](../../lib/control/flow_store.c#L215) · [恢复后主循环重新启动](../../lib/runtime/managed.c#L226) · [写盘失败与就绪恢复用例](../../tests/integration/m5_requests.py#L248)
 
 网关拿到健康响应的 `data` 后，还会附上自己的审计队列状态。 [13.5 审计日志写不出去，为什么健康查询还能响应](#135-审计日志写不出去为什么健康查询还能响应)
 

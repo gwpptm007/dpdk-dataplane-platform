@@ -41,3 +41,9 @@ managed 模式的 IPC 处理器和 telemetry 都需要同一份健康判定。�
 管理请求、设备恢复、启动回滚和进程关闭统一调用 `dppd_runtime_stop_workers`。它发出停止请求，并等待 EAL 收回已提交的工作函数。设备状态检查回调只发出停止请求，将等待留给主线程。邻居策略操作在等待失败时保留原队列和配置。
 
 worker 返回错误时，runtime 继续等待其他已启动的任务。若等待本身超时，已收回的任务维持完成状态，剩余任务仍持有借用，`workers_started` 仍为真。此时软件规则表、路由、会话表和邻居表必须继续存活。普通进程关闭时等待全部任务；managed 在进度或等待超时后记录故障并直接退出，由操作系统结束整个进程。两种模式继续使用各自的超时策略。[运行接口](../../include/dppd/runtime.h) · [等待实现](../../lib/runtime/runtime.c) · [managed 关闭](../../lib/runtime/managed.c)
+
+## 11. managed 在进程内持有设备回调上下文
+
+DPDK 设备事件回调借用 `&runtime.devices`。初始化回滚或正常停机时，若注销失败，设备层会保留注册，主入口随后才清理 EAL。`dppd_managed_run` 因此使用进程期静态存储保存 runtime，沿用现有的两参数接口。EAL 仍由调用方清理。[managed 接口](../../include/dppd/managed.h) · [主入口](../../app/dppd/main.c)
+
+同一进程一次只允许一个 managed 调用。设备层在所有回调注销、端口关闭、缓冲池归还后清零 `nb_ports`。退出路径以该字段判断能否复用实例，因为初始化失败时返回的是原始错误，不能据此推断回滚已经完成。预检失败且没有设备资源时可以再次启动。若仍有设备资源，后续调用会在打开状态文件前返回失败，保留原注册和设备身份。[设备清理](../../lib/device/device.c) · [managed 实现](../../lib/runtime/managed.c)

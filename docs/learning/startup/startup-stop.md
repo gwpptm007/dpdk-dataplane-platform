@@ -1935,7 +1935,7 @@ break;
 
 [dppd_control_fini](../../../lib/control/control.c#L451) 关闭路由服务，在恢复状态允许且配置待保存时尝试补存，再清理已安装的网卡规则和共享对象。网卡规则的销毁仍需访问驱动，所以安排在网口关闭之前。完成后释放软件匹配表和规则记录。路由或网卡规则清理失败会提前返回，main 会把退出结果记为失败
 
-软件匹配表的最终销毁要求 worker 已停止。普通模式关闭了 worker 等待超时，因此即使某个工作函数返回错误，主线程也会等其余已提交任务全部返回，再记录失败并进入清理。托管模式若等到配置的期限仍有任务在运行，就以失败状态直接退出。 [普通模式的超时设置](../../../lib/runtime/runtime.c#L46) · [托管模式的超时退出](../../../lib/runtime/managed.c#L25)
+软件匹配表的最终销毁要求 worker 已停止。普通模式关闭了 worker 等待超时，因此即使某个工作函数返回错误，主线程也会等其余已提交任务全部返回，再记录失败并进入清理。托管模式若等到配置的期限仍有任务在运行，就以失败状态直接退出。 [普通模式的超时设置](../../../lib/runtime/runtime.c#L46) · [托管模式的超时退出](../../../lib/runtime/managed.c#L26)
 
 ### 为什么关闭一个网口后，池还要等
 
@@ -1952,14 +1952,16 @@ break;
 
 ## 从 main 进入统一配置模式
 
-上一段已经把普通路径读到退出。回到参数解析之后，`--flow-state` 的值写入 `config.flow_state_path`。只要这个字段非空，main 就校验配置并交给 `dppd_managed_run()`，它返回后 main 进入 EAL 清理。两条路径在这里分开。 [参数写入](../../../lib/runtime/config.c#L441) · [main 分流](../../../app/dppd/main.c#L438)
+上一段已经把普通路径读到退出。回到参数解析之后，`--flow-state` 的值写入 `config.flow_state_path`。只要这个字段非空，main 就校验配置并交给 `dppd_managed_run()`，它返回后 main 进入 EAL 清理。 [参数写入](../../../lib/runtime/config.c#L441) · [main 分流](../../../app/dppd/main.c#L438)
+
+托管入口用静态的 `runtime` 保存设备回调持有的地址。即使设备回调注销失败，函数返回后这个地址在 EAL 清理期间仍然有效。同一进程再次进入时会先检查独占标记。设备层确认全部端口已清理后，入口才释放该标记。 [设备回调上下文与入口检查](../../../lib/runtime/managed.c#L78) · [退出时的复用条件](../../../lib/runtime/managed.c#L285)
 
 | 路径 | 配置恢复与资源准备 | 管理请求交给谁 |
 | --- | --- | --- |
 | 普通启动 | 先准备 runtime，再由 control 按选填的路径恢复规则、初始化路由 | `dppd_management_start` 接到普通 control 处理函数 |
 | `--flow-state` | 先打开已有文件并恢复软件规则，再准备 runtime、接上恢复出的匹配表 | `dppd_management_start_flow` 接到统一配置的 flow 管理对象 |
 
-两条路径都调用 `dppd_runtime_init()` 准备网口、队列和 mbuf 池，再调用 `dppd_runtime_start()` 提交 worker。统一配置模式依然使用 Unix socket，换的是请求处理对象。打开 `--managed-routing` 后，再按统一配置接上路由、连接跟踪、ARP 和 ND。 [恢复后准备 runtime](../../../lib/runtime/managed.c#L124) · [管理入口](../../../lib/runtime/managed.c#L190) · [提交 worker](../../../lib/runtime/managed.c#L199)
+两条路径都调用 `dppd_runtime_init()` 准备网口、队列和 mbuf 池，再调用 `dppd_runtime_start()` 提交 worker。统一配置模式依然使用 Unix socket，换的是请求处理对象。打开 `--managed-routing` 后，再按统一配置接上路由、连接跟踪、ARP 和 ND。 [恢复后准备 runtime](../../../lib/runtime/managed.c#L131) · [管理入口](../../../lib/runtime/managed.c#L197) · [提交 worker](../../../lib/runtime/managed.c#L206)
 
 ### 为什么同一个文件读两次
 
@@ -1972,7 +1974,7 @@ break;
   → runtime_init：准备网口和队列
 ```
 
-第一次读取只是预检。预检后到拿锁前，文件可能已更新，所以正式打开后再核对模式和端口。比如进程以 `--ports 0,1` 启动，文件指定端口 1 可以通过端口检查，指定端口 2 则返回 `-ENOTSUP`。当前这个入口只接受软件模式的文件。 [dppd_managed_run](../../../lib/runtime/managed.c#L74) · [加锁并重读](../../../lib/control/flow_store.c#L480)
+第一次读取只是预检。预检后到拿锁前，文件可能已更新，所以正式打开后再核对模式和端口。比如进程以 `--ports 0,1` 启动，文件指定端口 1 可以通过端口检查，指定端口 2 则返回 `-ENOTSUP`。当前这个入口只接受软件模式的文件。 [dppd_managed_run](../../../lib/runtime/managed.c#L75) · [加锁并重读](../../../lib/control/flow_store.c#L480)
 
 `--flow-state` 与普通路径的规则、路由和恢复文件路径互斥，由参数校验直接拒绝混用。读到这里，可以把 `flow_state_path`、`state` 和 `store` 分开看。前者是文件路径，`state` 是读出来的配置，`store` 持有正式加载的配置、恢复后的对象与文件锁。下一段沿 `dppd_flow_store_open()` 查看磁盘上的规则怎样重建成 worker 能查询的匹配表。 [启动参数校验](../../../lib/runtime/config.c#L496)
 
@@ -2001,7 +2003,7 @@ wait_internal → 按任务编号取结果；任务未完成时推进服务后�
 
 软件模式还有最后一步。每批成功时，服务先恢复规则记录和版本。等所有批次完成，`dppd_flow_service_replay_end()` 才把完整规则集合交给 `dppd_software_backend_restore()`，统一构建并发布 CPU 查包用的匹配表。 [批次完成时恢复规则记录](../../../lib/control/flow_service.c#L588) · [结束重放时构建软件匹配表](../../../lib/control/flow_service.c#L1074)
 
-接着回到 `dppd_managed_run()`，从 `dppd_flow_store_software(store)` 看重放结果怎样交给 worker。 [取得匹配表](../../../lib/runtime/managed.c#L182)
+接着回到 `dppd_managed_run()`，从 `dppd_flow_store_software(store)` 看重放结果怎样交给 worker。 [取得匹配表](../../../lib/runtime/managed.c#L189)
 
 ## 重放出来的匹配表怎样交给 worker
 
@@ -2013,7 +2015,7 @@ wait_internal → 按任务编号取结果；任务未完成时推进服务后�
 退出时   请求并等待 worker 停止 → 清除 runtime 借用的匹配表地址 → 关闭 store
 ```
 
-`software` 和 `active` 是两层。`software` 对象由 `store` 持有，里面的 `active` 指向当前规则快照。之后发布新规则时，可以更新 `active`，worker 仍通过原来的 `software` 地址读当前快照。正常退出时主线程先等 worker 退出，清除 `runtime` 对匹配表和路由器的引用，再关闭 `store`。 [发布后的快照读取](../../../lib/dataplane/software_backend.c#L1303) · [等待 worker](../../../lib/runtime/managed.c#L242) · [清除借用的引用](../../../lib/runtime/managed.c#L257)
+`software` 和 `active` 是两层。`software` 对象由 `store` 持有，里面的 `active` 指向当前规则快照。之后发布新规则时，可以更新 `active`，worker 仍通过原来的 `software` 地址读当前快照。正常退出时主线程先等 worker 退出，清除 `runtime` 对匹配表和路由器的引用，再关闭 `store`。 [发布后的快照读取](../../../lib/dataplane/software_backend.c#L1303) · [等待 worker](../../../lib/runtime/managed.c#L249) · [清除借用的引用](../../../lib/runtime/managed.c#L264)
 
 用同一条 UDP 9000 规则对照。假设一个正常 IPv4/UDP 包从该规则适用的入口收到，未启用连接跟踪。`process_batch()` 解析后，把当前包的 `packet` 交给 `routed_decide()`。它再把 `runtime->software_backend`、入口号和 `packet` 传给 `dppd_pipeline_decide_counted()`。进入软件规则分支后，分类函数读取 `active`，开始用这次启动恢复的快照匹配当前包。 [进入决策](../../../lib/dataplane/worker.c#L401) · [传入同一个地址](../../../lib/dataplane/worker.c#L126) · [开始查规则](../../../lib/dataplane/pipeline.c#L40)
 
