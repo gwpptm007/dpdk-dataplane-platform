@@ -1,0 +1,92 @@
+[
+  {
+    "id": "managed-release-instance-paths",
+    "title": "确定实例自己的状态和 socket",
+    "summary": "发布版本变化时，实例路径依然由同一个根目录确定",
+    "symbol": "Deployment.__init__()",
+    "detail": "部署器从实例目录读 deployment.json，并在同一实例内使用 var/flow.state 和 run/control.sock。切换二进制版本后，候选 daemon 仍从实例的状态文件恢复规则，通过同一管理路径提供查询。",
+    "file": "scripts/m5_deploy.py",
+    "start": "def __init__(self, path, timeout=20):",
+    "end": "self.socket = self.root / \"run/control.sock\""
+  },
+  {
+    "id": "managed-release-directory",
+    "title": "用清单摘要找到已安装发布目录",
+    "summary": "A、B 是示意名，实际目录名是由 64 个十六进制字符组成的摘要",
+    "symbol": "Deployment.release()",
+    "detail": "发布目录是 releases/<release_id>。部署器先检查清单摘要，再检查清单中每个文件的路径、大小、权限和摘要。daemon 与 CLI 都从这个目录树取程序。",
+    "file": "scripts/m5_deploy.py",
+    "start": "def release(self, release_id):",
+    "end": "return directory"
+  },
+  {
+    "id": "managed-release-upgrade-order",
+    "title": "先启动候选 B，候选就绪后才切换链接",
+    "summary": "停止 A，按最终状态再检查一次，启动 B 并确认就绪，然后提交选择",
+    "symbol": "Deployment.upgrade()",
+    "detail": "从 A 升级到 B 时，旧进程退出后会再次检查状态。start_process(B) 成功返回后才记录 candidate_ready，再调用 select(B, A) 切换 current。切换期间的请求仍可能遇到服务暂不可用。",
+    "file": "scripts/m5_deploy.py",
+    "start": "self.transaction(record, \"prepared\")",
+    "end": "self.transaction(record, \"committed\")"
+  },
+  {
+    "id": "managed-release-daemon-exec",
+    "title": "按显式发布版本启动 daemon",
+    "summary": "候选进程直接执行 releases/B/bin/dppd，使用实例原有状态路径",
+    "symbol": "worker()",
+    "detail": "worker() 先通过 release_id 取发布目录，再检查本次启动记录，保存实际进程身份与发布版本。execv() 执行候选目录下的 dppd，状态文件和管理 socket 仍取实例目录中的固定路径。",
+    "file": "scripts/m5_deploy.py",
+    "start": "def worker(root, release_id, attempt):",
+    "end": "os.execv(executable, [executable, *arguments, \"--flow-state\", str(deploy.state), \"--control-socket\", str(deploy.socket)])"
+  },
+  {
+    "id": "managed-release-probe-cli",
+    "title": "让候选版本自己的 CLI 查询 daemon",
+    "summary": "就绪探测能在 current 仍指向 A 时直接使用 B 的 dppctl",
+    "symbol": "Deployment.cli()",
+    "detail": "cli(release_id, operation) 用明确的发布目录选择 bin/dppctl，并传入实例固定的管理 socket。B 是否就绪由 B 的 CLI 确认。",
+    "file": "scripts/m5_deploy.py",
+    "start": "def cli(self, release_id, operation, timeout=3):",
+    "end": "text=True, timeout=timeout)"
+  },
+  {
+    "id": "managed-release-probe-ready",
+    "title": "就绪且实际入口为 socket 时结束启动等待",
+    "summary": "本次进程身份、ready 退出码与 socket 身份共同确认候选启动",
+    "symbol": "Deployment.start_process()",
+    "detail": "只检查 attempt 与本次启动一致的活动进程。候选 CLI 的 ready 返回 0 后，核对管理入口的文件类型，记录设备号和 inode 后才返回给升级流程。",
+    "file": "scripts/m5_deploy.py",
+    "start": "self.supervisors.append(child)",
+    "end": "save(self.root / \"run/process.json\", record)"
+  },
+  {
+    "id": "managed-release-select",
+    "title": "替换 current，再记录当前和上一版本",
+    "summary": "临时符号链接先指向 B，os.replace() 替换正式路径",
+    "symbol": "Deployment.select()",
+    "detail": "检查已有 current 是否由部署器管理，再创建指向 releases/B 的临时链接，替换 current 并同步根目录。随后写 current.json 记录 B 和 previous=A，供状态查询和恢复使用。",
+    "file": "scripts/m5_deploy.py",
+    "start": "def select(self, release_id, previous):",
+    "end": "save(self.root / \"current.json\", {\"release\": release_id, \"previous\": previous})"
+  },
+  {
+    "id": "managed-release-gateway-config",
+    "title": "网关通过 current 找到 dppctl",
+    "summary": "网关脚本和 CLI 路径都可从 current 配置，管理 socket 指向独立实例路径",
+    "symbol": "网关启动示例",
+    "detail": "部署文档把网关作为独立 companion 进程启动，给它 current/bin/dppctl 和 run/control.sock。网关本身的脚本在启动时加载，脚本更新需要服务守护器重新启动网关。",
+    "file": "docs/m5_release.md",
+    "start": "python3 /var/lib/dppd-instance/current/libexec/dppd-api.py \\",
+    "end": "--unix /var/lib/dppd-instance/run/api.sock"
+  },
+  {
+    "id": "managed-release-gateway-cli",
+    "title": "下一条 HTTP 请求启动当前版本的 CLI",
+    "summary": "current 已指向 B 后，新启动的 dppctl 从 B 目录运行",
+    "symbol": "Backend.execute()",
+    "detail": "网关按请求启动 CLI。配置的路径是 current/bin/dppctl 时，系统执行该路径会跟随当时的 current，因此切换后新请求通过 B 的 CLI 连接实例的管理 socket。",
+    "file": "app/dppd-api/main.py",
+    "start": "command = [self.program, \"--json\", \"--socket\", self.control_socket, *arguments]",
+    "end": "stderr=subprocess.PIPE, close_fds=True)"
+  }
+]

@@ -78,7 +78,7 @@ int dppctl_config_build(int argc, char **argv, struct dppd_management_request *r
     size_t size = 0, total = 0;
     ssize_t bytes;
     int rc = 0;
-    /** 整个文件先完整解析，限制行长、总长度和条数，不把错误行之前的前缀发送出去 */
+    /** 全部配置行解析成功后，调用方才会发送这一批改动 */
     while ((bytes = getline(&line, &size, file)) >= 0) {
         total += (size_t)bytes;
         if (bytes > 4096 || total > 65536 || memchr(line, '\0', (size_t)bytes) != NULL) {

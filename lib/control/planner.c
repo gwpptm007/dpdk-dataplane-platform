@@ -9,6 +9,10 @@ static int reject(struct dppd_execution_plan *plan, enum dppd_plan_reason reason
     return error;
 }
 
+/**
+ * 以安装口的交换域为准，核对规则匹配的源口和动作指定的目标口
+ *   从安装口 10 取得交换域 → 核对源口 10、目标口 12 的交换域一致
+ */
 static int validate_transfer_domain(const struct dppd_planner_context *context, const struct dppd_rule *rule,
     struct dppd_execution_plan *plan)
 {

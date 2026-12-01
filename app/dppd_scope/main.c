@@ -239,7 +239,7 @@ static int pump(struct manager *manager)
     int ready = poll(items, 6, 50);
     if (ready < 0 && errno != EINTR)
         return -errno;
-    /* 先处理整个线程组的退出，再决定是否允许另一个写入角色 */
+    /** waitpid 收到退出状态后才标记 done，保留原始 status 给 run 判断 */
     for (unsigned int i = 0; i < 3; ++i) {
         struct actor *actor = &manager->actors[i];
         if (actor->done)
@@ -336,7 +336,7 @@ static int stop_monitor(struct manager *manager)
     return rc != 0 ? rc : wait_actor(manager, DPPD_SCOPE_MONITOR, now_ms() + 3000);
 }
 
-/** 业务退出后才读保护文件，重试只处理死亡清理进程尚未释放到监护端的共享锁 */
+/** 持锁读取保护记录的版本和两项计数，遇到锁占用时有限等待 */
 static int recovery_state(struct manager *manager, uint64_t *revision, bool *dirty)
 {
     struct dppd_recovery_guard *guard = calloc(1, sizeof(*guard));
@@ -360,7 +360,7 @@ static int recovery_state(struct manager *manager, uint64_t *revision, bool *dir
     return rc;
 }
 
-/** 只有有效干净记录才允许新业务，有限重试不会跨越监护死亡或新的网络作用域 */
+/** 先核对保护记录，存在残留时启动清理进程，重查确认干净才允许继续 */
 static int recover(struct manager *manager)
 {
     for (unsigned int attempt = 0; attempt < 3 && !stopping; ++attempt) {
@@ -375,6 +375,13 @@ static int recover(struct manager *manager)
         if (rc != 0)
             return rc;
         int status = manager->actors[DPPD_SCOPE_RECOVERY - 1].status;
+        /**
+         * 清理进程退出后，重读保护记录再决定是否重试
+         *   读取失败 → 返回读取错误
+         *   记录干净 → 清理成功
+         *   仍需清理，退出码 75 或被 SIGKILL 终止 → 按剩余次数再试
+         *   仍需清理，其他退出状态 → 停止恢复
+         */
         rc = recovery_state(manager, &revision, &dirty);
         if (rc != 0 || !dirty)
             return rc;
@@ -387,7 +394,7 @@ static int recover(struct manager *manager)
     }
     return stopping ? -ECANCELED : -EAGAIN;
 }
-
+/** 清理旧管理 socket，先核对路径类型和归属 */
 static int remove_control(const struct manager *manager)
 {
     struct stat info;
@@ -422,6 +429,11 @@ static int run(struct manager *manager)
             if (rc == 0)
                 rc = pump(manager);
         }
+        /**
+         * 停机请求或监护出错 → 结束本轮监护
+         * 业务正常退出 0 → 结束监护
+         * 业务异常退出 → 最多恢复重启 3 轮，恢复失败则结束
+         */
         if (rc != 0 || stopping)
             break;
         if (WIFEXITED(business->status) && WEXITSTATUS(business->status) == 0)
@@ -430,6 +442,10 @@ static int run(struct manager *manager)
             rc = -ELOOP;
             break;
         }
+        /**
+         * 确认保护记录已清理 → 停旧监护 → 等新会话就绪
+         * 下一轮再清理旧管理 socket 并启动新业务
+         */
         rc = recover(manager);
         if (rc == 0)
             rc = stop_monitor(manager);

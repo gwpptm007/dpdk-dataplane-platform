@@ -500,7 +500,7 @@ static int exchange(const char *socket_path, const struct dppd_management_reques
     /* sun_path 是定长数组，必须在 memcpy 前为末尾 '\0' 预留一字节 */
     if (path_length == 0 || path_length > DPPD_MANAGEMENT_SOCKET_PATH_MAX)
         return -ENAMETOOLONG;
-    /* CLI 可阻塞等待一次响应；CLOEXEC 防止调用方扩展子进程逻辑时泄漏连接 */
+    /** 每次请求新建管理连接，CLOEXEC 防止连接被后续子进程继承 */
     fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     if (fd < 0)
         return -errno;
@@ -834,7 +834,7 @@ static int build_managed_rule(int argc, char **argv, struct dppd_management_requ
  */
 static int build_request(int argc, char **argv, struct dppd_management_request *request)
 {
-    /** 持久键包住已有规则和定义命令，解析一次后保存规范内容，重试不能换参数 */
+    /** 读取 CLIENT 和 SEQUENCE，再用原有命令的解析逻辑构造规则操作 */
     if (argc >= 1 && strcmp(argv[0], "request-submit") == 0) {
         struct dppd_flow_request_key key;
         if (argc < 4 || parse_u64(argv[1], 1, UINT64_MAX, &key.client) != 0 ||
@@ -1161,9 +1161,9 @@ static int build_request(int argc, char **argv, struct dppd_management_request *
     if (argc >= 5 && argc <= 9 && ((argc - 1) % 2) == 0 && strcmp(argv[0], "delete-batch") == 0) {
         uint32_t i;
 
-        /*
-         * 批量删除有意不接受 any 或 0：用户必须把 get/list 得到的精确 generation 成对
-         * 提供，daemon 才能在删除任何 actual object 前确认整批仍是同一份 desired 视图
+        /**
+         * delete-batch 40000 43 40001 44 → 两组规则 ID 和各自的版本
+         * 版本须为精确的非零值，控制层核对整批后才开始删除
          */
         initialize_request(request, DPPD_MANAGEMENT_RULE_DELETE_BATCH);
         request->payload.delete_batch.count = (uint16_t)((argc - 1) / 2);
@@ -2087,7 +2087,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "dppctl: JSON output is not supported for this operation\n");
         return EXIT_FAILURE;
     }
-    /** 参数校验已通过，此时可以安全读取命令名，health 查询不会因 ready=no 自行失败 */
+    /** health 与 ready 共享响应，ready 命令把未就绪作为失败退出 */
     require_ready = request.operation == DPPD_MANAGEMENT_HEALTH_GET && strcmp(argv[argument], "ready") == 0;
     rc = exchange(socket_path, &request, &response);
     if (rc != 0) {
@@ -2098,7 +2098,7 @@ int main(int argc, char **argv)
         rc = dppctl_json_response(&request, &response);
         return rc != 0 || (require_ready && !response.payload.health.ready) ? EXIT_FAILURE : EXIT_SUCCESS;
     }
-    /* transport 错误与 daemon 业务错误分开报告，便于脚本区分连接和规则失败 */
+    /** 管理响应失败时仍可带回已有回执，回执中的 status 是任务执行结果 */
     if (response.status != 0) {
         int status = response.status;
 

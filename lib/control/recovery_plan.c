@@ -49,6 +49,7 @@ static enum dppd_recovery_plan_reason classify(const struct dppd_recovery_record
         return DPPD_PLAN_NO_TOKEN;
     if (attempt->expected.version != 1)
         return DPPD_PLAN_NO_EXPECTED;
+    /** 先确认盘点完整，再用零匹配判断对象不存在 */
     if (!complete)
         return DPPD_PLAN_INCOMPLETE;
     if (entry->token_matches == 0)

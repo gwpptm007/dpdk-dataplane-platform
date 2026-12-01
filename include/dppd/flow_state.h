@@ -185,7 +185,11 @@ struct dppd_flow_config_result {
     bool applied, durable;
 };
 
-/** 两张定义表独立翻页，共用同一个精确修订号，返回纯数据而不导出驱动句柄 */
+/**
+ * 配置查询结果，一页最多返回 2 个模板和 4 个计数器
+ * revision 是当前配置版本，durable_revision 是已确认写盘的版本
+ * next_table 和 next_count 分别接续两组结果，more_* 表示该组还有下一页
+ */
 struct dppd_flow_config_page {
     uint64_t revision, durable_revision, shared_next_generation, next_table, next_count;
     uint32_t table_count, shared_count, tables_returned, counts_returned;
@@ -194,6 +198,7 @@ struct dppd_flow_config_page {
     struct dppd_shared_count_spec counts[4];
 };
 
+/** 取两个游标之后的配置，expected 为 UINT64_MAX 时读当前版本，版本变动返回 -ESTALE */
 int dppd_flow_store_configuration(struct dppd_flow_store *store, uint64_t expected, uint64_t after_table,
     uint64_t after_count, struct dppd_flow_config_page *page);
 /** 整批配置先校验并准备，禁止删除被引用的定义，写盘失败保留已应用配置并封闭成功回执 */

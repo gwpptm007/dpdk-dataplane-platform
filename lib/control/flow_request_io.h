@@ -13,7 +13,7 @@ struct dppd_flow_request_record {
     uint8_t contents[DPPD_REQUEST_BYTES];
 };
 
-/** 客户端水位不随回执回收而删除，旧键永远不会被误认成新的写请求 */
+/** 已结束的回执可以轮转，客户端已受理的最高序号继续保留 */
 struct dppd_flow_request_ledger {
     struct dppd_flow_request_key clients[DPPD_REQUEST_CLIENTS];
     struct dppd_flow_request_record receipts[DPPD_REQUEST_RECEIPTS];

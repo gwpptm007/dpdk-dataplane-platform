@@ -50,7 +50,7 @@ struct dppd_flow_store {
     uint64_t durable_routing_generation;
 };
 
-/** 在保存配置前收齐持久任务的完整结果，避免策略已经落盘而回执仍停留在受理态 */
+/** 按任务 ID 取回已完成的结果，填入 DONE 回执并标记待保存 */
 static bool collect_requests(struct dppd_flow_store *s)
 {
     if (s->state->requests == NULL)
@@ -88,7 +88,7 @@ static int cleanup_configuration(struct dppd_flow_store *s)
             else
                 remaining = true;
         }
-    /** 模板可能持有共享对象的借用，必须等全部待删除模板清除后再尝试共享回收 */
+    /** 先清完退役模板，再尝试回收计数器，旧快照也可能仍持有计数器引用 */
     if (!remaining)
         for (uint32_t i = 0; i < 64; ++i)
             if (s->retired_counts[i].id != 0) {
@@ -198,7 +198,7 @@ static int snapshot(struct dppd_flow_store *s)
     s->state->revision = revision;
     return 0;
 }
-
+/** 收齐已完成的回执，把规则和回执写入同一份配置，成功后更新已保存版本 */
 static int flush(struct dppd_flow_store *s)
 {
     (void)collect_requests(s);
@@ -545,7 +545,7 @@ int dppd_flow_store_open(const char *path, const struct dppd_flow_store_runtime 
         }
     }
     if (rc == 0 && state->requests != NULL) {
-        /** 文件中未完成的请求没有已提交策略结果，重启后明确中止，旧键不能重新执行 */
+        /** 读取到 PENDING → 写成 DONE/-ECANCELED；读取到 DONE → 保留原结果 */
         bool changed = false;
         for (uint32_t i = 0; i < DPPD_REQUEST_RECEIPTS; ++i) {
             struct dppd_flow_request_result *receipt = &state->requests->receipts[i].result;
@@ -848,7 +848,7 @@ int dppd_flow_store_nd6_flush(struct dppd_flow_store *s, uint64_t epoch, uint64_
     pthread_mutex_unlock(&s->lock);
     return rc;
 }
-
+/** 首次绑定时用文件中的策略和当前网口 MAC 建 ARP 表，新地址从 TENTATIVE 开始 */
 int dppd_flow_store_arp_bind(struct dppd_flow_store *s, const struct dppd_arp_port *ports,
     uint16_t count, uint64_t now_ms)
 {
@@ -1333,7 +1333,7 @@ static bool uses_count(const struct dppd_rule *rule, uint64_t id)
     return false;
 }
 
-/** 候选配置只修改定义，规则不在本事务中迁移，重复键和被引用删除都在驱动前拒绝 */
+/** 在候选配置上增删定义，再校验剩余模板和规则对计数器的引用 */
 static int prepare_configuration(struct dppd_flow_store *s, struct dppd_flow_state *next,
     const struct dppd_flow_config_change *changes, uint32_t count, uint64_t generations[8])
 {
@@ -1388,7 +1388,7 @@ static int prepare_configuration(struct dppd_flow_store *s, struct dppd_flow_sta
             }
         }
     }
-    /** 同批新建的共享引用可填零代次，只有本批实际分配的身份才允许这样解析 */
+    /** 计数器分配版本 → 把模板中指向本批新计数器的零版本替换为实际值 */
     for (uint32_t t = 0; t < next->table_count; ++t)
         for (uint16_t a = 0; a < next->tables[t].spec.example.nb_actions && a < DPPD_RULE_MAX_ACTIONS; ++a) {
             struct dppd_action *action = &next->tables[t].spec.example.actions[a];
@@ -1442,7 +1442,7 @@ static int configure_locked(struct dppd_flow_store *s, uint64_t expected, const 
     rc = prepare_configuration(s, next, changes, count, result->generations);
     if (rc != 0)
         goto done;
-    /** 先可靠保存代次水位，创建失败或突然退出也不能在重启后复用已分配的身份 */
+    /** 先保存下一个可用版本，再创建对象，重启后跳过已分配的版本 */
     if (next->shared_next_generation != s->state->shared_next_generation) {
         s->state->shared_next_generation = next->shared_next_generation;
         rc = dppd_flow_state_write(s->path, s->guard, s->state);
@@ -1504,7 +1504,7 @@ static int configure_locked(struct dppd_flow_store *s, uint64_t expected, const 
         memcpy(receipt->result.generations, result->generations, sizeof(result->generations));
         s->requests_dirty = true;
     }
-    /** 失败不撤回已经采用的期望配置，保留旧对象与新对象，显式 flush 成功后再回收 */
+    /** 采用候选配置 → 保存配置和回执 → 写盘成功后才回收旧对象 */
     rc = flush(s);
     if (rc != 0)
         rc = -EUCLEAN;
@@ -1589,7 +1589,7 @@ static int check_replacement_revision(struct dppd_flow_store *s, uint64_t expect
     return status.revision >= UINT64_MAX - 1U ? -EOVERFLOW : 0;
 }
 
-/** 发布结果和配置一起落盘。flush 记录持久化错误，回执继续反映实际发布结果 */
+/** 先用 applied 记录发布结果 → 再写配置和回执，写盘失败时回执仍保留发布结果 */
 static void finish_replacement(struct dppd_flow_store *s, struct dppd_flow_request_record *record, int rc)
 {
     record->result.phase = DPPD_FLOW_REQUEST_DONE;
@@ -1710,7 +1710,7 @@ struct arp_publish_context {
     struct dppd_flow_arp_state candidate;
 };
 
-/** 引擎已预备好本机地址表，只有全局版本推进成功，才能丢弃旧缓存并重新执行 ACD */
+/** 推进全局版本并写入内存中的 ARP 策略，返回 0 后运行表才切换 */
 static int arp_publish(void *context)
 {
     struct arp_publish_context *c = context;
@@ -1723,6 +1723,7 @@ static int arp_publish(void *context)
     return rc;
 }
 
+/** 校验配置版本和新地址，替换 ARP 策略后登记结果并尝试落盘 */
 static void arp_replace_locked(struct dppd_flow_store *s, const struct dppd_flow_request *request,
     struct dppd_flow_request_record *record)
 {
@@ -1743,7 +1744,7 @@ static void arp_replace_locked(struct dppd_flow_store *s, const struct dppd_flow
     finish_replacement(s, record, rc);
 }
 
-/** 持久受理在进入异步队列前完成，掉电后最多保留明确中止，不能重复执行原键 */
+/** 按请求编号查回执，首次受理先写盘再执行 */
 int dppd_flow_store_request(struct dppd_flow_store *s, const struct dppd_flow_request *request, uint64_t now,
     struct dppd_flow_request_result *result)
 {
@@ -1756,6 +1757,11 @@ int dppd_flow_store_request(struct dppd_flow_store *s, const struct dppd_flow_re
     if (rc != 0)
         return rc;
     pthread_mutex_lock(&s->lock);
+    /**
+     * 按 client 和 sequence 查回执
+     *   ├─ 找到 → 内容相同则返回回执，内容不同则返回 -EEXIST
+     *   └─ 未找到 → 检查写入条件和序号，再决定是否受理
+     */
     int slot = request_slot(s, request->key);
     if (slot >= 0) {
         struct dppd_flow_request_record *old = &s->state->requests->receipts[slot];
@@ -1858,10 +1864,14 @@ int dppd_flow_store_request(struct dppd_flow_store *s, const struct dppd_flow_re
         .revision = s->state->revision};
     ledger->clients[client] = request->key;
     ledger->cursor = ((uint32_t)slot + 1U) % DPPD_REQUEST_RECEIPTS;
+    /**
+     * 保存 PENDING 和客户端序号
+     *   ├─ 成功 → 进入下方的任务提交或配置更新
+     *   └─ 失败 → 记录 DONE 和写盘错误，直接返回
+     */
     s->requests_dirty = true;
     rc = flush(s);
     if (rc != 0) {
-        /** 受理写盘失败时绝不入队，修复保存后也只保留失败结果 */
         record->result.phase = DPPD_FLOW_REQUEST_DONE;
         record->result.status = rc;
         s->requests_dirty = true;

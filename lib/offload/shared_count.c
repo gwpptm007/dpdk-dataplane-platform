@@ -42,7 +42,7 @@ int dppd_flow_shared_count_create(const struct dppd_shared_count_spec *spec, str
     return 0;
 }
 
-/** 按计数句柄读取驱动累计值，包数和字节数都有效时才写入输出 */
+/** 读取共享句柄的累计值并保留计数，包数和字节数都有效才写入输出 */
 int dppd_flow_shared_count_query(const struct dppd_shared_count_handle *handle, uint64_t *hits, uint64_t *bytes,
     struct dppd_flow_error *error)
 {

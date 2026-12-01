@@ -1,0 +1,662 @@
+[
+  {
+    "id": "transfer-cli-ports",
+    "title": "给三个网口参数各自填字段",
+    "summary": "40000 是首条规则 ID，INSTALL=10、SRC=10、DST=12",
+    "symbol": "dppctl_transfer_build()",
+    "detail": "INSTALL 指定规则交给哪个 ethdev 安装，SRC 和 DST 分别指定交换流量的方向。本例安装口恰好也是源端点。",
+    "file": "app/dppctl/transfer_cli.c",
+    "start": "struct dppd_transfer_spec *spec = &request->payload.transfer;",
+    "end": "spec->destination_port_id = (uint16_t)value;"
+  },
+  {
+    "id": "transfer-cli-direction",
+    "title": "记录模板、方向和计数选项",
+    "summary": "uplink-vf 约束请求里的角色，bidir 表示生成两个方向",
+    "symbol": "dppctl_transfer_build()",
+    "detail": "例子的 count 会给每条规则各加一个 COUNT，priority:10 写入共同的优先级。plan 默认不指定旧版本，apply 额外接收精确的集合版本。",
+    "file": "app/dppctl/transfer_cli.c",
+    "start": "spec->scenario = DPPD_TRANSFER_TEMPLATE_COUNT;",
+    "end": "spec->with_count = 1;"
+  },
+  {
+    "id": "transfer-dispatch",
+    "title": "让 plan 和 apply 进入同一个入口",
+    "summary": "服务端根据请求操作设置 apply 参数",
+    "symbol": "dppd_management_handle()",
+    "detail": "服务端把同一个 transfer 参数结构交给 dppd_control_transfer。操作是 TRANSFER_APPLY 时传 true，计划请求传 false。",
+    "file": "lib/management/server.c",
+    "start": "case DPPD_MANAGEMENT_TRANSFER_PLAN:",
+    "end": "sizeof(response->payload.transfer.message));"
+  },
+  {
+    "id": "transfer-edges",
+    "title": "生成两个方向的匹配条件",
+    "summary": "bidir 生成规则 40000 和 40001，匹配端点分别为 10 和 12",
+    "symbol": "dppd_transfer_graph_build()",
+    "detail": "两条规则都使用安装口 10 和优先级 10。匹配项是 represented port 和无额外约束的以太网，规则域为 TRANSFER，要求网卡执行。",
+    "file": "lib/control/transfer.c",
+    "start": "struct dppd_transfer_graph next = {.count = spec->bidirectional ? 2 : 1};",
+    "end": "rule->matches[1].type = DPPD_MATCH_ETH;"
+  },
+  {
+    "id": "transfer-actions",
+    "title": "将两个方向的输出端点对调",
+    "summary": "按 10 → 12 和 12 → 10 分别填最后一个动作",
+    "symbol": "dppd_transfer_graph_build()",
+    "detail": "COUNT 在输出动作之前，每个方向有自己的计数。本例两条规则的动作分别为 COUNT 后送向 12，COUNT 后送向 10。",
+    "file": "lib/control/transfer.c",
+    "start": "rule->actions[rule->nb_actions - 1].type = DPPD_ACTION_REPRESENTED_PORT;",
+    "end": "return fail(-ENOTSUP, \"transfer cannot use software execution\", message, message_size);"
+  },
+  {
+    "id": "transfer-topology",
+    "title": "区分 ethdev 编号和交换域信息",
+    "summary": "拓扑先从驱动读取网口身份和交换域",
+    "symbol": "dppd_topology_discover_with_reader()",
+    "detail": "端口 10 和 12 是 ethdev 编号。交换端口编号由驱动报告，只在自己的交换域内解释，representor 也有独立的驱动标志。",
+    "file": "lib/device/topology.c",
+    "start": "int rc = rte_eth_dev_info_get(cfg->ports[i], &info);",
+    "end": "endpoint->switch_port_id = info.switch_info.port_id;"
+  },
+  {
+    "id": "transfer-roles",
+    "title": "检查请求模板和端点角色",
+    "summary": "uplink-vf 要求源为 uplink，目标为 VF，并核对角色来源",
+    "symbol": "verified_role()",
+    "detail": "双向仍使用这个模板检查原请求的 10 和 12，然后生成反向边。具名模板还要求角色发现成功，uplink 对应普通 ethdev，VF 对应 representor。",
+    "file": "lib/control/transfer.c",
+    "start": "static bool verified_role(const struct dppd_endpoint *endpoint)",
+    "end": ": endpoint->kind == DPPD_ENDPOINT_REPRESENTOR;"
+  },
+  {
+    "id": "transfer-alias",
+    "title": "拒绝同一个交换端口的两个别名",
+    "summary": "不同 ethdev 编号仍可能指向同域中的同一交换端口",
+    "symbol": "dppd_transfer_graph_build()",
+    "detail": "图构造先查源和目的端点，核对模板角色及证据。两端的 switch_domain_id 和 switch_port_id 同时相同会返回 -EINVAL。",
+    "file": "lib/control/transfer.c",
+    "start": "const struct dppd_endpoint *source = dppd_topology_find(context->topology, spec->source_port_id);",
+    "end": "return fail(-EINVAL, \"source and destination alias the same switch port\", message, message_size);"
+  },
+  {
+    "id": "transfer-domain-install",
+    "title": "以安装口的交换域为基准",
+    "summary": "先读 INSTALL 的交换域，再核对匹配项所指端点",
+    "symbol": "validate_transfer_domain()",
+    "detail": "INSTALL=10 必须存在并带有效域。以该域检查 REPRESENTED_PORT 匹配项，缺失端点返回 -ENOENT，域未知返回 -ENOTSUP，跨域返回 -EXDEV。",
+    "file": "lib/control/planner.c",
+    "start": "install_endpoint = dppd_topology_find(context->topology, context->install_port_id);",
+    "end": "return reject(plan, DPPD_PLAN_REASON_TRANSFER_DOMAIN_MISMATCH, -EXDEV);"
+  },
+  {
+    "id": "transfer-domain-action",
+    "title": "核对输出动作也在同一个域",
+    "summary": "动作端点和匹配端点都通过后，才选择向网卡下发",
+    "symbol": "validate_transfer_domain()",
+    "detail": "若示例里 12 的交换域与安装口 10 不同，正向的输出动作就会被拒绝。bidir 的两条边都要独立经过规划。",
+    "file": "lib/control/planner.c",
+    "start": "endpoint = dppd_topology_find(context->topology, rule->actions[i].conf.ethdev_port_id);",
+    "end": "return reject(plan, DPPD_PLAN_REASON_TRANSFER_DOMAIN_MISMATCH, -EXDEV);"
+  },
+  {
+    "id": "transfer-requires-driver",
+    "title": "记下仍需驱动校验",
+    "summary": "规划通过后填写 RTE_FLOW 和 requires_validation",
+    "symbol": "dppd_plan_rule()",
+    "detail": "共享交换域证明候选拓扑满足项目约束。驱动是否支持这组实际匹配和动作，由 apply 的事务校验确认。",
+    "file": "lib/control/planner.c",
+    "start": "rc = validate_transfer_domain(context, rule, plan);",
+    "end": "plan->requires_validation = true;"
+  },
+  {
+    "id": "transfer-generation",
+    "title": "比对计划返回的集合版本",
+    "summary": "假设 plan 返回 42，任何其他写入把集合推进到 43 后，按 42 安装就会失败",
+    "symbol": "dppd_control_transfer()",
+    "detail": "这个版本用于整份规则集合。apply 必须带当前的精确值，过期或 ANY 都返回 -ESTALE，随后应基于新版本重做计划。",
+    "file": "lib/control/transfer.c",
+    "start": "uint64_t generation = dppd_rule_repository_generation(&control->rules);",
+    "end": "return fail(-ESTALE, \"repository changed; build a fresh transfer plan\", message, message_size);"
+  },
+  {
+    "id": "transfer-occupied-id",
+    "title": "确认两条新规则 ID 都空闲",
+    "summary": "40000 或 40001 已存在时，双向计划会被拒绝",
+    "symbol": "dppd_control_transfer()",
+    "detail": "两条规则都按新建处理。图写入当前集合版本后，逐一查每个规则 ID，只有查到 -ENOENT 才能继续。",
+    "file": "lib/control/transfer.c",
+    "start": "next.repository_generation = generation;",
+    "end": "return fail(rc == 0 ? -EEXIST : rc, \"rule ID is already present or unavailable\", message, message_size);"
+  },
+  {
+    "id": "transfer-overlap",
+    "title": "比较可能抢同一批流量的规则",
+    "summary": "同交换域、group 0、同优先级，入口相交就拒绝",
+    "symbol": "overlaps()",
+    "detail": "例子里的两条规则使用通配以太网。有一条旧规则在同域、同组、优先级也是 10，并匹配端点 12，就会和反向规则相交。旧规则未限定源端点时，也会冲突。",
+    "file": "lib/control/transfer.c",
+    "start": "static bool overlaps(const struct dppd_topology *topology, const struct dppd_transfer_graph *graph,",
+    "end": "return true;"
+  },
+  {
+    "id": "transfer-overlap-alias",
+    "title": "将源端点别名视为同一个入口",
+    "summary": "实际入口由交换域和交换端口共同确定",
+    "symbol": "same_switch_endpoint()",
+    "detail": "即使旧规则写的是另一个 ethdev 编号，只要代表同域同交换端口，就与新规则的入口相交。",
+    "file": "lib/control/transfer.c",
+    "start": "static bool same_switch_endpoint(const struct dppd_topology *topology, uint16_t first, uint16_t second)",
+    "end": "left->switch_port_id == right->switch_port_id;"
+  },
+  {
+    "id": "transfer-plan-only",
+    "title": "计划扫描完成后返回规则图",
+    "summary": "扫描已有规则时携带同一个 generation，plan 在创建前返回",
+    "symbol": "dppd_control_transfer()",
+    "detail": "分页扫描遇到规则集合变化时返回错误。计划检查通过只返回规则图、交换域和版本，实际驱动事务要等 apply。",
+    "file": "lib/control/transfer.c",
+    "start": "struct dppd_rule page[4];",
+    "end": "if (!apply) {"
+  },
+  {
+    "id": "transfer-batch",
+    "title": "把两个方向放进同一批创建请求",
+    "summary": "重新规划通过后，两个方向共用一次控制层批量创建",
+    "symbol": "dppd_control_transfer()",
+    "detail": "requests 先清零，每项填安装口 10 和对应的规则。清零留下的 expected_generation 为 0，表示这批只新建。",
+    "file": "lib/control/transfer.c",
+    "start": "struct dppd_control_batch_create_request requests[DPPD_TRANSFER_MAX_EDGES] = {0};",
+    "end": "rc = dppd_control_create_batch(control, requests, next.count, created);"
+  },
+  {
+    "id": "transfer-batch-validate",
+    "title": "整个批次先完成校验",
+    "summary": "40001 校验失败时，40000 也不会开始创建",
+    "symbol": "dppd_transaction_run()",
+    "detail": "事务按条目调用校验函数。两个方向都通过后才能进入准备资源阶段，再进入按条创建阶段。",
+    "file": "lib/control/transaction.c",
+    "start": "rc = backend->validate(backend->context, item);",
+    "end": "transaction->state = DPPD_TRANSACTION_PREPARING;"
+  },
+  {
+    "id": "transfer-driver",
+    "title": "实际创建时将规则交给网卡驱动",
+    "summary": "普通 COUNT 的方向规则由驱动创建并返回句柄",
+    "symbol": "rte_flow_backend.c · transaction_commit()",
+    "detail": "commit 带着安装口和规则调用驱动。若创建成功，本地对象保存驱动句柄并标记 installed。带共享计数或 TAP 身份的规则有各自的创建入口。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "dppd_install_timer_start(&timer);",
+    "end": "object->installed = true;"
+  },
+  {
+    "id": "transfer-commit-fail",
+    "title": "第二条创建失败时撤销已尝试的安装",
+    "summary": "40000 已创建、40001 创建失败，事务会进入清理",
+    "symbol": "dppd_transaction_run()",
+    "detail": "提交失败的当前条目也可能持有资源，rollback_items 会逆序检查本批准备过的条目，撤销创建并归还预留资源。",
+    "file": "lib/control/transaction.c",
+    "start": "transaction->state = DPPD_TRANSACTION_COMMITTING;",
+    "end": "rollback_items(transaction, backends, i + 1U);"
+  },
+  {
+    "id": "transfer-isolation",
+    "title": "清理失败时把状态标为需要恢复",
+    "summary": "出现清理错误时返回 -EUCLEAN，后续普通写入被隔离",
+    "symbol": "control_create_batch_impl()",
+    "detail": "事务保存原创建错误和独立的清理错误。控制层用 rollback_code 识别可能残留的网卡对象，并记录恢复状态。",
+    "file": "lib/control/control.c",
+    "start": "/** 撤销也失败时可能仍有残留对象，记录恢复错误并封锁后续普通写入 */",
+    "end": "service->recovery_last_error = transaction.rollback_code;"
+  },
+  {
+    "id": "transfer-persist",
+    "title": "安装成功后登记内存记录并保存",
+    "summary": "先登记规则版本和事务结果，收尾后才保存配置",
+    "symbol": "control_create_batch_impl()",
+    "detail": "保存发生在实际规则和内存记录更新之后。若这时写盘报错，要查看实际规则状态和持久化状态，再决定如何处理。",
+    "file": "lib/control/control.c",
+    "start": "results[i].transaction_id = transaction_id;",
+    "end": "rc = persist_current_repository(service);"
+  },
+  {
+    "id": "transfer-result",
+    "title": "从结果区分安装和报文验收",
+    "summary": "返回更新后的集合版本和每条已安装规则的版本",
+    "symbol": "dppd_control_transfer()",
+    "detail": "创建请求成功时，网卡驱动已经返回句柄。要确认报文实际命中和是否绕过 CPU，还要看后续报文与计数证据。",
+    "file": "lib/control/transfer.c",
+    "start": "next.rules[i].generation = created[i].generation;",
+    "end": "return fail(0, \"hardware handles created; traffic and CPU bypass have not been verified\", message, message_size);"
+  },
+  {
+    "id": "transfer-count-request",
+    "title": "分别查询两个方向的规则版本",
+    "summary": "count 40000 43 查 10 → 12，count 40001 44 查 12 → 10",
+    "symbol": "build_request()",
+    "detail": "继续用上一节的例子，假定安装后这两条规则的版本分别为 43 和 44。命令把规则 ID 和期望版本放入 count_query。实际查询时使用安装结果返回的版本。",
+    "file": "app/dppctl/main.c",
+    "start": "if (argc == 3 && (strcmp(argv[0], \"count\") == 0 || strcmp(argv[0], \"rule-age\") == 0)) {",
+    "end": "parse_expected(argv[2], &request->payload.count_query.expected_generation) != 0)"
+  },
+  {
+    "id": "transfer-count-dispatch",
+    "title": "管理服务把规则 ID 和版本交给控制层",
+    "summary": "RULE_COUNT_QUERY 把查询结果写入响应的 count 字段",
+    "symbol": "dppd_management_handle()",
+    "detail": "一次请求查一条规则。服务端分别传入规则 ID、期望版本以及结果地址。",
+    "file": "lib/management/server.c",
+    "start": "case DPPD_MANAGEMENT_RULE_COUNT_QUERY:",
+    "end": "request->payload.count_query.expected_generation, &response->payload.count);"
+  },
+  {
+    "id": "transfer-count-version",
+    "title": "用规则记录核对期望版本",
+    "summary": "规则被替换后，用旧版本查询会返回 -ESTALE",
+    "symbol": "dppd_control_query_count()",
+    "detail": "先按规则 ID 读取已登记的记录，再比对命令中的规则版本。做前后比较时，指定相同版本可以保证两次查询针对同一版本的规则。",
+    "file": "lib/control/control.c",
+    "start": "int dppd_control_query_count(struct dppd_control_service *service, uint64_t rule_id, uint64_t expected_generation,",
+    "end": "return -ESTALE;"
+  },
+  {
+    "id": "transfer-count-handle",
+    "title": "按规则 ID 和版本取已安装的句柄",
+    "summary": "定位 40000/43 或 40001/44 在项目中保存的驱动对象",
+    "symbol": "dppd_rte_flow_backend_find_version()",
+    "detail": "控制层用记录里的 ID 和版本查找硬件对象。找到且状态为 installed 才返回对象里的 handle。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "const struct dppd_flow_handle *dppd_rte_flow_backend_find_version(const struct dppd_rte_flow_backend *backend,",
+    "end": "return &object->handle;"
+  },
+  {
+    "id": "transfer-count-backend",
+    "title": "确认为 COUNT 动作后再交给驱动",
+    "summary": "检查设备状态、句柄和查询入口，再调用 query_count",
+    "symbol": "dppd_rte_flow_backend_query_count()",
+    "detail": "没有 COUNT 动作时返回 -ENODATA，驱动查询入口缺失时返回 -ENOTSUP。普通网卡实现的 query_count 指向 dppd_flow_query_count。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "int dppd_rte_flow_backend_query_count(const struct dppd_rte_flow_backend *backend, uint64_t rule_id,",
+    "end": "return backend->api.query_count(handle, hits, bytes, error);"
+  },
+  {
+    "id": "transfer-count-query",
+    "title": "读取网卡累计值，保留计数",
+    "summary": "查询结构清零使 reset 为 0，rte_flow_query 读取这条规则的累计值",
+    "symbol": "dppd_flow_query_count()",
+    "detail": "把安装端口、驱动句柄和 COUNT 动作交给 rte_flow_query。两次查询间的计数增量用来判断哪个方向有新匹配。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "int dppd_flow_query_count(const struct dppd_flow_handle *handle, uint64_t *hits, uint64_t *bytes,",
+    "end": "rc = rte_flow_query(handle->port_id, handle->flow, &action, &query, &flow_error);"
+  },
+  {
+    "id": "transfer-count-valid",
+    "title": "确认包数和字节数都有效",
+    "summary": "hits_set 和 bytes_set 都为真时才返回两个累计值",
+    "symbol": "dppd_flow_query_count()",
+    "detail": "驱动缺少任一项时返回 -ENODATA。有效结果中的 hits 是匹配包数，bytes 是驱动报告的匹配字节数。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "if (!query.hits_set || !query.bytes_set) {",
+    "end": "*bytes = query.bytes;"
+  },
+  {
+    "id": "transfer-count-delta",
+    "title": "按方向比较同版本的两次读数",
+    "summary": "40000 从 100 到 103，40001 保持 80，示例中只有 10 → 12 增加 3 次匹配",
+    "symbol": "print_response()",
+    "detail": "先核对输出的 ID 和版本，再用后一次 hits 减去前一次 hits。示例假定两轮查询之间规则版本和设备稳定，计数未复位。要验证实际收到的报文，还要核对目标端口的收包。",
+    "file": "app/dppctl/main.c",
+    "start": "case DPPD_MANAGEMENT_RULE_COUNT_QUERY:",
+    "end": "response->payload.count.bytes);"
+  },
+  {
+    "id": "transfer-shared-version",
+    "title": "先创建带独立版本的共享计数器",
+    "summary": "在安装口 10 创建 transfer 域里的共享对象 900，记下它的版本 G",
+    "symbol": "dppd_control_shared_count_create()",
+    "detail": "创建后以返回的对象版本替换命令示例中的 G。对象版本来自 shared_count_revision，随后 transfer-plan 另行返回规则集合版本。",
+    "file": "lib/control/control.c",
+    "start": "candidate.generation = service->shared_count_revision + 1U;",
+    "end": "service->shared_count_revision = candidate.generation;"
+  },
+  {
+    "id": "transfer-shared-scope",
+    "title": "检查对象属于同一个安装口和域",
+    "summary": "按 900/G 找到对象，再核对安装口 10 和 transfer 域",
+    "symbol": "dppd_control_transfer()",
+    "detail": "两条规则都装在端口 10，并共用该口的共享对象。缺少该版本的对象会失败，安装口或域不匹配返回 -EXDEV。",
+    "file": "lib/control/transfer.c",
+    "start": "rc = dppd_control_shared_count_get(control, spec->shared_count_id, spec->shared_count_generation, &shared);",
+    "end": "return fail(-EXDEV, \"shared count belongs to a different install port or domain\", message, message_size);"
+  },
+  {
+    "id": "transfer-shared-edges",
+    "title": "两个方向写入相同的对象引用",
+    "summary": "40000 和 40001 都加 SHARED_COUNT 动作，填写同一个 900/G",
+    "symbol": "dppd_transfer_graph_build()",
+    "detail": "在 11.5 的拓扑上重新构造一个示例，用 shared-count:900:G 代替独立 count。循环为两条规则写入同一对对象 ID 与版本，匹配和输出端口仍按各自方向填写。",
+    "file": "lib/control/transfer.c",
+    "start": "rule->actions[action].type = DPPD_ACTION_SHARED_COUNT;",
+    "end": "rule->actions[action++].conf.shared_count.generation = spec->shared_count_generation;"
+  },
+  {
+    "id": "transfer-shared-references",
+    "title": "安装准备时各持有一个共享引用",
+    "summary": "两次 prepare 绑定同一个驱动句柄，整批安装成功后引用数为 2",
+    "symbol": "transaction_prepare()",
+    "detail": "resolve_shared 为当前规则动作找到对象和已有驱动句柄。prepare 预留规则槽位并登记引用。两个槽位各持有一次引用，驱动随后用这些绑定创建各自的规则。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "int rc = resolve_shared(backend, item->plan.install_port_id, &item->rule, &binding, references, NULL);",
+    "end": "++references[action]->references;"
+  },
+  {
+    "id": "transfer-shared-query",
+    "title": "按共享对象身份查询合计",
+    "summary": "dppctl shared-count-query 900 G 经对象信息找到同一份驱动累计值",
+    "symbol": "dppd_control_shared_count_query()",
+    "detail": "先取得对象定义与引用数，再用对象的确切版本读 hits 和 bytes。示例里的两条规则只绑定共享动作，按各自规则 ID 查独立 COUNT 会得到 -ENODATA。",
+    "file": "lib/control/control.c",
+    "start": "int dppd_control_shared_count_query(const struct dppd_control_service *service, uint64_t id, uint64_t expected,",
+    "end": "*result = next;"
+  },
+  {
+    "id": "transfer-shared-total",
+    "title": "驱动用一个共享句柄返回两边合计",
+    "summary": "从零计起，两个方向分别命中 3 次和 2 次时，共享 hits 为 5",
+    "symbol": "dppd_flow_shared_count_query()",
+    "detail": "查询通过安装口和对象句柄读取一份累计值，reset 保持为零。包数和字节数都有效时才写回，以对象为单位返回两个方向的合计。",
+    "file": "lib/offload/shared_count.c",
+    "start": "struct rte_flow_query_count query = {0};",
+    "end": "*bytes = query.bytes;"
+  },
+  {
+    "id": "transfer-age-action",
+    "title": "给每个方向各加一个 AGE 动作",
+    "summary": "同一命令带 age:30，规则 40000 和 40001 各有 30 秒闲置阈值",
+    "symbol": "dppd_transfer_graph_build()",
+    "detail": "每次构造一个方向，都会把这条规则的 AGE 写入它自己的动作列表。共享 COUNT 仍共用一个对象，两个 AGE 分别随各自的规则句柄安装。",
+    "file": "lib/control/transfer.c",
+    "start": "if (spec->age_timeout_seconds != 0) {",
+    "end": "rule->actions[action++].conf.age_timeout_seconds = spec->age_timeout_seconds;"
+  },
+  {
+    "id": "transfer-age-version",
+    "title": "用规则 ID 和版本查询某一个方向",
+    "summary": "rule-age 40000 43 查正向，rule-age 40001 44 查反向",
+    "symbol": "dppd_control_query_age()",
+    "detail": "假定这两条在本次安装的版本仍为 43 和 44。控制层按该条规则定位驱动 AGE 结果。命令只查询，主循环中的老化轮询负责执行回收。",
+    "file": "lib/control/age.c",
+    "start": "int dppd_control_query_age(const struct dppd_control_service *service, uint64_t id, uint64_t expected,",
+    "end": "*result = next;"
+  },
+  {
+    "id": "transfer-age-driver",
+    "title": "直接读取驱动对这条规则的老化判断",
+    "summary": "驱动返回 aged，闲置时间另由 sec_since_last_hit_valid 标记是否有效",
+    "symbol": "dppd_flow_query_age()",
+    "detail": "查的是该版本规则句柄的 AGE。驱动已经报告 aged 时，即使未提供精确闲置秒数，控制层仍能使用 aged；CLI 的闲置秒数会显示 unknown。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "int dppd_flow_query_age(const struct dppd_flow_handle *handle, struct dppd_flow_age_result *result,",
+    "end": ".sec_since_last_hit = query.sec_since_last_hit_valid ? query.sec_since_last_hit : 0};"
+  },
+  {
+    "id": "transfer-age-poll",
+    "title": "主循环在管理请求后轮询规则老化",
+    "summary": "每轮把单调时间和扫描预算传给控制层，控制层判断本轮是否到查询时间",
+    "symbol": "main()",
+    "detail": "处理完管理请求和设备检查后，主循环调用 AGE 轮询。轮询分页扫描规则，只查询有 AGE 动作的条目。",
+    "file": "app/dppd/main.c",
+    "start": "(void)dppd_control_age_poll(&control, dppd_monotonic_ms() * UINT64_C(1000000), DPPD_AGE_POLL_BUDGET);",
+    "end": "(void)dppd_control_age_poll(&control, dppd_monotonic_ms() * UINT64_C(1000000), DPPD_AGE_POLL_BUDGET);"
+  },
+  {
+    "id": "transfer-age-remove",
+    "title": "只移除已报告过期的那个方向",
+    "summary": "如果反向 40001 过期，则用它的精确版本 44 回收该条",
+    "symbol": "dppd_control_age_poll()",
+    "detail": "驱动查询失败时记 query_errors，查询成功且 aged 为真才调用单条删除。删除 40001 成功会释放其共享计数引用，40000 仍可引用同一个对象。",
+    "file": "lib/control/age.c",
+    "start": "rc = dppd_control_query_age(service, rule->id, rule->generation, &state);",
+    "end": "increment(&service->age.delete_errors);"
+  },
+  {
+    "id": "transfer-remove-request",
+    "title": "按两组规则 ID 和精确版本提交删除",
+    "summary": "两条都在时，用 dppctl delete-batch 40000 43 40001 44",
+    "symbol": "build_request()",
+    "detail": "每组参数是一条规则自己的 ID 和已安装版本。命令解析将它们写入固定数组，请求里的两条都要通过控制层预检。",
+    "file": "app/dppctl/main.c",
+    "start": "if (argc >= 5 && argc <= 9 && ((argc - 1) % 2) == 0 && strcmp(argv[0], \"delete-batch\") == 0) {",
+    "end": "parse_u64(argv[i * 2 + 2], 1, UINT64_MAX - 1U, &entry->expected_generation) != 0)"
+  },
+  {
+    "id": "transfer-remove-dispatch",
+    "title": "服务端把整个请求交给批量删除入口",
+    "summary": "数目有效后调用 dppd_control_remove_batch，响应按同样顺序返回各条结果",
+    "symbol": "dppd_management_handle()",
+    "detail": "管理层先保证成员数在固定数组边界内，控制层随后统一预检整批成员的版本和实际对象。",
+    "file": "lib/management/server.c",
+    "start": "case DPPD_MANAGEMENT_RULE_DELETE_BATCH:",
+    "end": "request->payload.delete_batch.count, response->payload.delete_batch.rules);"
+  },
+  {
+    "id": "transfer-remove-preflight",
+    "title": "整批检查通过后才执行实际删除",
+    "summary": "先核对每条规则当前仍存在、版本相同，再记录安装位置与对象类型",
+    "symbol": "control_remove_batch_impl()",
+    "detail": "如果 40001 已被 11.7 的老化轮询成功回收，原来的成对请求查找 40001 时就返回 -ENOENT，40000 此时尚未进入实际删除。如果条目还在但版本变了，则返回 -ESTALE。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_rule_repository_get(&service->rules, requests[i].rule_id, &items[i].rule);",
+    "end": "items[i].plan.install_port_id = items[i].rule.install_port_id;"
+  },
+  {
+    "id": "transfer-remove-restore",
+    "title": "后一个删除失败时尝试重建已删的前缀",
+    "summary": "若 40000 已删除而 40001 删除失败，先恢复 40000 的原规则和版本",
+    "symbol": "control_remove_batch_impl()",
+    "detail": "removed_actual 记录此前成功删除的成员数，用其对应的旧定义重建。重建成功后仍返回原删除错误，重建失败时进入恢复隔离并返回 -EUCLEAN。设备按顺序完成删除和重建。",
+    "file": "lib/control/control.c",
+    "start": "restore_rc = restore_actual_rules(service, items, removed_actual);",
+    "end": "removed_actual++;"
+  },
+  {
+    "id": "transfer-remove-publish",
+    "title": "实际对象都删除后，再移除规则记录并保存",
+    "summary": "规则记录逐条移除，返回的 generation 是移除时推进得到的集合版本",
+    "symbol": "control_remove_batch_impl()",
+    "detail": "如果删除前集合仍为 44，返回值依序为 45 和 46。两条记录都移除后才保存配置。此时若保存报错，处理重点是补写快照。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_rule_repository_remove(&service->rules, items[i].rule.id, items[i].rule.generation, &removed,",
+    "end": "rc = persist_current_repository(service);"
+  },
+  {
+    "id": "transfer-remove-shared-ref",
+    "title": "归还每条已删规则占用的共享引用",
+    "summary": "成功删除并释放槽位时，该条规则对 900/G 的引用减 1",
+    "symbol": "release_object()",
+    "detail": "一次成功的老化删除会把 2 个引用降到 1 个；两条都删掉会降到 0 个。引用数量记录规则与对象的关系，累计命中次数仍由共享对象保存。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "static int release_object(struct dppd_rte_flow_backend *backend, struct dppd_rte_flow_object *object)",
+    "end": "--object->shared_refs[i]->references;"
+  },
+  {
+    "id": "transfer-remove-shared-object",
+    "title": "双向规则和共享对象各有自己的生命周期",
+    "summary": "共享对象必须单独删除，尚有规则引用时返回 -EBUSY",
+    "symbol": "destroy_shared()",
+    "detail": "当引用数为 0 时，可以用对象自己的准确版本 G 请求删除 900。驱动销毁成功后才释放对象身份。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "static int destroy_shared(struct dppd_rte_flow_backend *backend, struct dppd_shared_count_object *object,",
+    "end": "return shared_error(error, -EBUSY, \"object is still referenced by prepared or installed rules\");"
+  },
+  {
+    "id": "transfer-restore-entry",
+    "title": "在 worker 收包之前恢复规则快照",
+    "summary": "配置 state path 时，启动流程先把快照交给控制层恢复",
+    "symbol": "main()",
+    "detail": "接着看保存时两条规则都还在的快照。示例对象为 900，版本 7，引用它的 40000 和 40001 分别是版本 43 和 44。启动恢复会重新创建它们。",
+    "file": "app/dppd/main.c",
+    "start": "int restore_rc = dppd_control_persistence_restore(&control, config.state_path);",
+    "end": "if (restore_rc != 0) {"
+  },
+  {
+    "id": "transfer-restore-snapshot",
+    "title": "快照保存对象定义和规则引用",
+    "summary": "规则集合版本、共享对象版本与各条规则版本分别保存",
+    "symbol": "struct dppd_persisted_snapshot",
+    "detail": "快照中保存对象 900 的安装口和域，以及两个方向对 900/7 的引用。驱动句柄和累计命中属于运行状态，恢复时重新创建硬件对象并从新基线开始读数。",
+    "file": "include/dppd/persistence.h",
+    "start": "struct dppd_persisted_snapshot {",
+    "end": "uint64_t shared_revision;"
+  },
+  {
+    "id": "transfer-restore-shared",
+    "title": "重建对象 900，再重放引用它的规则",
+    "summary": "按快照里的安装口核对当前拓扑，随后用对象原 ID 和版本调用创建接口",
+    "symbol": "control_restore_impl()",
+    "detail": "对于示例中的 TRANSFER 对象，安装口 10 要存在且有有效的交换域。共享对象先取得新句柄，后面的两个规则才能解析它们的 900/7 引用。",
+    "file": "lib/control/control.c",
+    "start": "for (i = 0; i < snapshot.shared_count; ++i) {",
+    "end": "rc = dppd_rte_flow_backend_shared_count_create(&service->rte_flow, &snapshot.shared_counts[i], &error);"
+  },
+  {
+    "id": "transfer-restore-plan",
+    "title": "按当前拓扑为两条旧定义重新规划",
+    "summary": "使用快照中的 40000/43 和 40001/44，各自重新生成安装计划",
+    "symbol": "control_restore_impl()",
+    "detail": "规则的 ID、版本和共享对象引用从快照复制。规划根据本次进程的拓扑和运行模式判断是否能装，之后仍要经过实际校验和创建。",
+    "file": "lib/control/control.c",
+    "start": "items[i].rule = snapshot.rules[i];",
+    "end": "rc = dppd_plan_rule(&planner_context, &items[i].rule, &items[i].plan);"
+  },
+  {
+    "id": "transfer-restore-bind",
+    "title": "两条规则都绑定新创建的共享句柄",
+    "summary": "按动作中保存的对象 ID 和版本查找新句柄，再交给对应动作下标",
+    "symbol": "resolve_shared()",
+    "detail": "40000 和 40001 保留 900/7 这一逻辑引用。恢复出的共享对象句柄来自本次驱动创建，规则准备阶段会重新取得各自的引用。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "if (action->type != DPPD_ACTION_SHARED_COUNT)",
+    "end": "binding->actions[i] = shared->handle.opaque;"
+  },
+  {
+    "id": "transfer-restore-publish",
+    "title": "两条都装好后才发布规则集合",
+    "summary": "安装事务成功后，用快照中的规则集合版本恢复本地记录",
+    "symbol": "control_restore_impl()",
+    "detail": "共享对象和引用规则都通过实际安装后，规则集合恢复到快照版本。随后恢复共享对象版本序列并完成事务，启动流程才能继续。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_rule_repository_restore(&service->rules, snapshot.rules, snapshot.count, snapshot.repository_generation);",
+    "end": "service->shared_count_revision = snapshot.shared_revision;"
+  },
+  {
+    "id": "transfer-restore-batch-failure",
+    "title": "恢复第二条失败时先撤销已经动过的规则",
+    "summary": "规则安装事务先核对全批，再准备和提交，失败后由事务回滚",
+    "symbol": "control_restore_impl()",
+    "detail": "假设 40000 已创建而 40001 创建失败。先撤销规则的安装和准备资源，撤销成功后保留原安装错误，撤销也失败时转入隔离并返回 -EUCLEAN。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_transaction_init(&transaction, service->next_transaction_id++, items, snapshot.count);",
+    "end": "rc = -EUCLEAN;"
+  },
+  {
+    "id": "transfer-restore-reverse-rollback",
+    "title": "按与规则创建相反的顺序撤销资源",
+    "summary": "从最后一条往前检查，已准备或已提交的条目交给对应的回滚回调",
+    "symbol": "rollback_items()",
+    "detail": "两条规则时从 40001 查到 40000。即使创建返回失败，当前条目持有资源也要清理。每条规则的回滚成功后，才有机会释放它持有的共享引用。",
+    "file": "lib/control/transaction.c",
+    "start": "transaction->state = DPPD_TRANSACTION_ROLLING_BACK;",
+    "end": "commit_was_attempted = i < commit_attempts;"
+  },
+  {
+    "id": "transfer-restore-clean-unpublished",
+    "title": "失败时检查发布状态和已有残留",
+    "summary": "快照尚未发布且服务仍可操作时，统一清理本轮触碰过的共享对象",
+    "symbol": "control_restore_impl()",
+    "detail": "已有规则回滚错误时，控制层保留可定位句柄并留在隔离状态。清理仍有错误或残留也会进入隔离。若异常出现在规则集合发布之后，同样交给恢复处理。",
+    "file": "lib/control/control.c",
+    "start": "if (rc != 0 && shared_touched && !published && service->recovery_state == DPPD_CONTROL_RECOVERY_READY) {",
+    "end": "rc = isolate_control(service, rc);"
+  },
+  {
+    "id": "transfer-restore-clean-shared",
+    "title": "先清规则引用，再尝试销毁共享对象",
+    "summary": "清理函数在处理规则槽位后检查共享对象，并计算剩余对象数",
+    "symbol": "dppd_rte_flow_backend_reconcile()",
+    "detail": "释放规则成功后对应引用减少。共享对象须等引用数归零才能销毁。返回的残留数量包含规则和共享对象，供恢复入口决定是否隔离。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "if (rc != 0 && first_error == 0)",
+    "end": "*residual_objects = backend->count + backend->shared_count_count;"
+  },
+  {
+    "id": "transfer-restore-startup-isolation",
+    "title": "启动区分普通恢复错误和残留隔离",
+    "summary": "普通错误结束启动，-EUCLEAN 且需要恢复时进入受限管理状态",
+    "symbol": "main()",
+    "detail": "还有残留时保留清理所需状态。隔离启动继续提供查询与清理重试，保留 worker 停止状态。",
+    "file": "app/dppd/main.c",
+    "start": "if (restore_rc != -EUCLEAN || control.recovery_state != DPPD_CONTROL_RECOVERY_RECONCILIATION_REQUIRED) {",
+    "end": "recovery_isolation = true;"
+  },
+  {
+    "id": "transfer-evidence-baseline",
+    "title": "安装成功后先记录 COUNT 和 worker 基线",
+    "summary": "用实际返回的规则版本查硬件安装状态，然后分别读两份累计值",
+    "symbol": "live_run()",
+    "detail": "脚本的基本实机阶段先检查当前规则已由 rte_flow 安装。随后读硬件 COUNT 的 hits、bytes，以及 worker 的 RX/TX 统计，分别作为后面做差和对照的起点。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "status = fields(ctl(\"rule-status\", rid, installed_generation)[\"stdout\"])",
+    "end": "workers_before = {key: int(number) for key, number in fields(ctl(\"stats\")[\"stdout\"]).items()}"
+  },
+  {
+    "id": "transfer-evidence-paused-window",
+    "title": "把外部收发放在 daemon 全部线程暂停的窗口内",
+    "summary": "外部测试前后都观察线程状态，并分别保留状态记录",
+    "symbol": "live_run()",
+    "detail": "脚本等待全部线程暂停后才进行外部收发，收发结束后再核对一次。这把报文送达与测试期间 worker 能否处理数据联系起来。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "stopped_threads = wait_stopped(pid)",
+    "end": "(destination / \"paused-tasks-after.json\").write_text(json.dumps(all_tasks_stopped(pid), indent=2))"
+  },
+  {
+    "id": "transfer-evidence-delivery",
+    "title": "用外部两份 PCAP 核对报文送达",
+    "summary": "发送侧和接收侧都按帧字节及每种帧的份数与预期比较",
+    "symbol": "verify_packet_evidence()",
+    "detail": "两个已知帧各重复 8 次时，两份 PCAP 都必须各有相同的 16 帧，并且每种帧的字节和数量都匹配。这样能发现缺包、重复或改写。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "expected = Counter({frame: packets for frame in frames})",
+    "end": "raise ValueError(\"真实提交/外部接收 PCAP 的报文字节或包数不一致\")"
+  },
+  {
+    "id": "transfer-evidence-hit-delta",
+    "title": "用硬件计数差核对规则命中",
+    "summary": "COUNT 的包数和字节数增量必须都与该轮报文相符",
+    "symbol": "verify_packet_evidence()",
+    "detail": "长度 96 与 128 字节的两种帧各发 8 份，脚本据此期待命中增加 16，字节累计增加 1792。这一步与 PCAP 核对使用不同来源。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "expected_packets = len(frames) * packets",
+    "end": "raise ValueError(\"真实硬件 COUNT 增量与报文数量/长度不一致\")"
+  },
+  {
+    "id": "transfer-evidence-worker",
+    "title": "把 worker 统计与暂停窗口一起核对",
+    "summary": "worker 的 RX/TX 包数和字节数四项都要存在，测试前后均相同",
+    "symbol": "verify_packet_evidence()",
+    "detail": "外部确认送达、硬件确认命中、全部线程暂停与 worker 统计持平同时成立，脚本才接受该轮绕过 worker 的证据。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "for key in (\"rx_packets\", \"rx_bytes\", \"tx_packets\", \"tx_bytes\"):",
+    "end": "return {\"packets\": expected_packets, \"bytes\": expected_bytes, \"byte_exact\": True}"
+  },
+  {
+    "id": "transfer-evidence-shared-directions",
+    "title": "共享 COUNT 的两方向分窗口验证",
+    "summary": "同一个对象的累计值在正反两个时段分别取基线和结束值",
+    "symbol": "run_shared_stage()",
+    "detail": "这复用了 11.6 的合计逻辑。脚本让正向和反向在各自窗口内单独发送，分别对照共享计数增量、对应的外部帧和 worker 统计。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "for tag, reverse in ((\"shared-forward\", False), (\"shared-reverse\", True)):",
+    "end": "_check_batch(batch, before, _count(ctl, \"shared-count-query\", rid, shared_generation))"
+  }
+]

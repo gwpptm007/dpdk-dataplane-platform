@@ -278,5 +278,245 @@
     "file": "lib/dataplane/worker.c",
     "start": "if (decision->action == DPPD_PACKET_FORWARD && !dppd_arp_port_ready(runtime->arp, decision->egress_port)) {",
     "end": "decision->drop_reason = DPPD_DROP_ARP_NOT_READY;"
+  },
+  {
+    "id": "arp-replace-flush",
+    "title": "清动态邻居和等待包，保留本机地址状态",
+    "summary": "检查邻居版本后清 entries 和 waiting，冲突状态仍在 locals",
+    "symbol": "flush_neighbors()",
+    "detail": "arp-flush 走 guarded 分支。等待包先从队列摘出，再在锁外释放，198.51.100.1 仍为 DUPLICATE。",
+    "file": "lib/dataplane/arp.c",
+    "start": "int rc = revision == 0 || (guarded && epoch == 0) ? -EINVAL :",
+    "end": "rte_pktmbuf_free(retired[i]);"
+  },
+  {
+    "id": "arp-replace-workers",
+    "title": "在线替换先等待 worker 停止",
+    "summary": "新请求符合基本条件时暂停收发，等待 worker 退出",
+    "symbol": "dppd_flow_management_handle()",
+    "detail": "旧等待包有可能已被取出。先让 worker 退出，再切换策略可避免旧包跨越切换。同一请求键的重试会查询原回执或检查内容。",
+    "file": "lib/management/flow_management.c",
+    "start": "if (request->payload.durable_request.operation == DPPD_FLOW_REQUEST_ARP_REPLACE && status.ready) {",
+    "end": "rc = quiesce_neighbors(runtime);"
+  },
+  {
+    "id": "arp-replace-config",
+    "title": "校验全局版本，再提交整份 ARP 策略",
+    "summary": "按当前路由校验新策略，再传入邻居版本和发布回调",
+    "symbol": "arp_replace_locked()",
+    "detail": "示例把网口 1 的地址改为 198.51.100.3。传入的是全量策略，包含其他网口的本机地址和 reachable_ms。",
+    "file": "lib/control/flow_store.c",
+    "start": "static void arp_replace_locked(struct dppd_flow_store *s, const struct dppd_flow_request *request,",
+    "end": "now_ns() / UINT64_C(1000000), arp_publish, &context);"
+  },
+  {
+    "id": "arp-replace-check",
+    "title": "检查当前 ARP 表是否允许替换",
+    "summary": "版本不匹配返回 ESTALE，未允许清理且表非空返回 EBUSY",
+    "symbol": "dppd_arp_replace()",
+    "detail": "候选表的本机地址已处于 TENTATIVE。reset_neighbors=true 表示允许清理旧邻居和等待包，仍要求 epoch 和邻居版本匹配。",
+    "file": "lib/dataplane/arp.c",
+    "start": "int rc = dppd_arp_create_policy(&candidate, policy, table->ports, table->port_count, now);",
+    "end": "rc = publish(context);"
+  },
+  {
+    "id": "arp-replace-switch",
+    "title": "发布成功后换入新地址，释放旧等待包",
+    "summary": "把新 locals 装进原 ARP 表，解锁后由 candidate 析构释放旧包",
+    "symbol": "dppd_arp_replace()",
+    "detail": "即使配置中的某个本机 IP 沿用原值，它也会从 TENTATIVE 重新探测。worker 恢复后队列 0 继续调用 tick。",
+    "file": "lib/dataplane/arp.c",
+    "start": "memcpy(candidate->waiting, table->waiting, sizeof(table->waiting));",
+    "end": "dppd_arp_destroy(candidate);"
+  },
+  {
+    "id": "arp-durable-applied",
+    "title": "先登记内存发布结果，再写盘",
+    "summary": "替换返回 0 时 applied 为真，随后 flush 保存配置和终态回执",
+    "symbol": "finish_replacement()",
+    "detail": "以网口 1 换成 198.51.100.3 为例，内存中已经使用新策略时，已保存版本还要等写盘结果。",
+    "file": "lib/control/flow_store.c",
+    "start": "static void finish_replacement(struct dppd_flow_store *s, struct dppd_flow_request_record *record, int rc)",
+    "end": "(void)flush(s);"
+  },
+  {
+    "id": "arp-durable-write",
+    "title": "写临时文件并同步，再替换目标文件",
+    "summary": "先同步文件内容，rename 后再同步父目录",
+    "symbol": "dppd_flow_state_write()",
+    "detail": "替换前失败会保留旧文件。若替换已经完成但目录同步失败，仍不能确认本次更新可靠落盘。",
+    "file": "lib/control/flow_state.c",
+    "start": "fd = mkostemp(temporary, O_CLOEXEC);",
+    "end": "else if (fsync(directory) != 0)"
+  },
+  {
+    "id": "arp-durable-version",
+    "title": "写盘成功后更新已保存版本",
+    "summary": "失败时记录 dirty 和错误码，成功时更新 durable_revision",
+    "symbol": "flush()",
+    "detail": "例如内存版本从 41 增到 42，配置和终态回执写盘成功后，已保存版本才跟上 42。",
+    "file": "lib/control/flow_store.c",
+    "start": "int rc = snapshot(s);",
+    "end": "s->requests_dirty = false;"
+  },
+  {
+    "id": "arp-durable-receipt",
+    "title": "回执分别报告 applied 和 durable",
+    "summary": "写盘失败可同时出现 applied=true、durable=false 和外层 EUCLEAN",
+    "symbol": "request_result()",
+    "detail": "运行策略保留。写盘故障期间暂停转发，补写成功且管理状态就绪后才恢复 worker。",
+    "file": "lib/control/flow_store.c",
+    "start": "result->durable = !s->status.dirty && !s->requests_dirty;",
+    "end": "return s->status.dirty || s->requests_dirty || s->status.residual || status.isolated ? -EUCLEAN : 0;"
+  },
+  {
+    "id": "arp-durable-fields",
+    "title": "文件记录 ARP 策略代次和配置",
+    "summary": "保存本机地址、网口、VLAN 和 reachable_ms，供重启使用",
+    "symbol": "wire_arp()",
+    "detail": "读写双方都围绕 generation 和 policy。邻居、等待包及地址检测状态由新进程中的 ARP 表维护。",
+    "file": "lib/control/flow_state.c",
+    "start": "static int wire_arp(struct codec *c, struct dppd_flow_arp_state *state, bool writing)",
+    "end": "return c->error;"
+  },
+  {
+    "id": "arp-durable-load",
+    "title": "重启时加锁读出统一配置文件",
+    "summary": "将文件解码到 state，交给管理流程建立运行表",
+    "symbol": "dppd_flow_store_open()",
+    "detail": "进程从 --flow-state 指定的文件恢复 .3 和其他配置。随后才结合当前网口初始化 ARP。",
+    "file": "lib/control/flow_store.c",
+    "start": "int guard = dppd_flow_state_lock(canonical);",
+    "end": "s->state = state;"
+  },
+  {
+    "id": "arp-durable-rebuild",
+    "title": "用恢复的策略和当前网口 MAC 重建 ARP 表",
+    "summary": "新建空缓存和等待队列，本机地址重新进入 TENTATIVE",
+    "symbol": "dppd_flow_store_arp_bind()",
+    "detail": "启动时的 ports 带当前网卡 MAC。新表会生成新的 neighbor_epoch，等 worker 重新检测地址，并按需学习邻居。",
+    "file": "lib/control/flow_store.c",
+    "start": "const struct dppd_arp_policy disabled = {0};",
+    "end": "s->arp_port_count = count;"
+  },
+  {
+    "id": "arp-page-args",
+    "title": "把续页参数填入请求",
+    "summary": "命令参数依次是 AFTER、REVISION、EPOCH",
+    "symbol": "dppctl_conntrack_build()",
+    "detail": "首页可直接运行 arp-list。例子中的第二页传入 41 73 9001，分别来自上页的 next-id、revision 和 epoch。",
+    "file": "app/dppctl/conntrack_cli.c",
+    "start": "if (operation == DPPD_MANAGEMENT_CONNTRACK_LIST || operation == DPPD_MANAGEMENT_ND6_LIST || operation == DPPD_MANAGEMENT_ARP_LIST) {",
+    "end": "return 0;"
+  },
+  {
+    "id": "arp-page-dispatch",
+    "title": "管理面把请求交给 ARP 邻居表",
+    "summary": "把 after、期望身份和版本传给查询，结果写进 arp_neighbors",
+    "symbol": "dppd_flow_management_handle()",
+    "detail": "管理层调用 dppd_flow_store_arp_list，再进入 dppd_arp_list_guarded 和 list_neighbors。",
+    "file": "lib/management/flow_management.c",
+    "start": "case DPPD_MANAGEMENT_ARP_LIST:",
+    "end": "&response->payload.arp_neighbors);"
+  },
+  {
+    "id": "arp-page-guard",
+    "title": "核对是否仍是同一张表、同一个版本",
+    "summary": "续页缺参数返回 EINVAL，运行表身份或版本不符返回 ESTALE",
+    "symbol": "list_neighbors()",
+    "detail": "例如第一页读到 revision=73，第二页查询前版本已增到 74，需要从第一页重新查。校验与本页复制使用同一把锁。",
+    "file": "lib/dataplane/arp.c",
+    "start": "static int list_neighbors(struct dppd_arp *table, uint64_t after, uint64_t epoch, uint64_t revision,",
+    "end": "? -ESTALE : 0;"
+  },
+  {
+    "id": "arp-page-sort",
+    "title": "在游标之后按 ID 留下最小的 8 条",
+    "summary": "扫表时找插入点，满页后保留更小的候选",
+    "symbol": "list_neighbors()",
+    "detail": "扫描顺序里 44 在 20 前面。插入 20 时把 44 向右挪，随后更小的 41 会把 44 挤到下一页。",
+    "file": "lib/dataplane/arp.c",
+    "start": "const struct dppd_arp_entry *entry = &table->entries[i];",
+    "end": "page->entries[position] = *entry;"
+  },
+  {
+    "id": "arp-page-cursor",
+    "title": "把最后一条记录的 ID 写成续页游标",
+    "summary": "本页最后一条是 41，下次只取 ID 大于 41 的记录",
+    "symbol": "list_neighbors()",
+    "detail": "每页返回的是本页记录的副本。下一页请求要把这个游标和本页的 epoch、revision 一起带回。",
+    "file": "lib/dataplane/arp.c",
+    "start": "if (page->count != 0)",
+    "end": "page->next_id = page->entries[page->count - 1].id;"
+  },
+  {
+    "id": "arp-page-output",
+    "title": "根据 more 判断还要不要翻页",
+    "summary": "命令打印 epoch、revision、next-id 和 more",
+    "symbol": "arp_print()",
+    "detail": "示例第二页只有 44、46，最后仍会返回 next-id=46。more=no 表示查询到此结束。",
+    "file": "app/dppctl/conntrack_cli.c",
+    "start": "const struct dppd_arp_page *page = &response->payload.arp_neighbors;",
+    "end": "page->next_id, page->more ? \"yes\" : \"no\");"
+  },
+  {
+    "id": "arp-diag-ready",
+    "title": "用 ready 看本机地址的就绪原因",
+    "summary": "启用 ARP 时，任何已配置的本机地址未到 PREFERRED，都产生 arp-not-ready",
+    "symbol": "runtime_health()",
+    "detail": "这是整台程序的健康结果。出现 arp-not-ready 后，用 arp-status 找具体网口和地址。动态邻居仍在解析或已经失败时，ready 仍可能显示就绪。",
+    "file": "lib/management/flow_management.c",
+    "start": "struct dppd_arp_status arp_neighbors;",
+    "end": "output->blockers |= DPPD_HEALTH_ARP_NOT_READY;"
+  },
+  {
+    "id": "arp-diag-local",
+    "title": "用 arp-status 找到网口 1 的本机地址",
+    "summary": "看 local port=1 address=198.51.100.1 的 state",
+    "symbol": "arp_print()",
+    "detail": "tentative 表示仍在检测，duplicate 表示发生冲突，preferred 表示该地址已可用。同一网口有多个本机地址时，要对照每一条记录。页首的 pending 和 failed 是汇总值。",
+    "file": "app/dppctl/conntrack_cli.c",
+    "start": "const struct dppd_arp_status *status = &response->payload.arp;",
+    "end": "local->vlan_depth, local->vlan[0], local->vlan[1]);"
+  },
+  {
+    "id": "arp-diag-ingress",
+    "title": "入口本机地址未就绪时丢当前 IPv4 包",
+    "summary": "入口检查失败，累计 arp_not_ready_drops 并释放报文",
+    "symbol": "process_batch()",
+    "detail": "这是逐包检查，按当前包的接收网口判断。arp-status 定位到的地址状态可以和这里被检查的网口对应起来。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (packet.l3_type == DPPD_L3_IPV4 && !dppd_arp_port_ready(runtime->arp, ingress->port_id)) {",
+    "end": "rte_pktmbuf_free(rx[i]);"
+  },
+  {
+    "id": "arp-diag-egress",
+    "title": "出口本机地址未就绪时撤销转发决定",
+    "summary": "原本可转发的包仍要通过出口 ARP 就绪检查",
+    "symbol": "routed_decide()",
+    "detail": "即使下一跳 MAC 已可用，网口 1 的本机地址未就绪时，原来的 FORWARD 也会被改成 DROP，原因是 ARP_NOT_READY。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (decision->action == DPPD_PACKET_FORWARD && !dppd_arp_port_ready(runtime->arp, decision->egress_port)) {",
+    "end": "decision->drop_reason = DPPD_DROP_ARP_NOT_READY;"
+  },
+  {
+    "id": "arp-diag-neighbor",
+    "title": "用 arp-list 查看网口 1 的下一跳",
+    "summary": "按 port=1 和 address=198.51.100.2 查 MAC、state 和 probes",
+    "symbol": "arp_print()",
+    "detail": "incomplete 表示在等 MAC，failed 表示探测已失败。stale、delay 和 probe 都可能仍提供缓存中的旧 MAC。",
+    "file": "app/dppctl/conntrack_cli.c",
+    "start": "const struct dppd_arp_page *page = &response->payload.arp_neighbors;",
+    "end": "entry->probes, entry->changed_ms, entry->due_ms, entry->used_ms);"
+  },
+  {
+    "id": "arp-diag-resolve",
+    "title": "把下一跳状态对应到 worker 的转发决定",
+    "summary": "解析中标记 ARP_PENDING，失败冷却时保留 NO_NEIGHBOR",
+    "symbol": "routed_decide()",
+    "detail": "缺静态 MAC 时才在出口查询动态 ARP。返回 0 用取到的 MAC 走转发检查，返回 -EAGAIN 才尝试入等包队列。失败冷却期间走缺邻居的丢弃路径。",
+    "file": "lib/dataplane/worker.c",
+    "start": "int rc = dppd_arp_resolve(runtime->arp, decision->ipv4.port_id,",
+    "end": "decision->drop_reason = DPPD_DROP_ARP_PENDING;"
   }
 ]

@@ -381,9 +381,9 @@ void dppd_runtime_request_stop(struct dppd_runtime *runtime)
 }
 
 /**
- * 等待已提交启动任务的 worker 返回，收集工作函数结果并更新运行状态
- * launched 为 false 的条目无需等待；已返回的任务清除 launched，全部结束后清除 workers_started
- * 成功返回 0，任务失败返回其错误；启用进度超时的模式可能返回 -ETIMEDOUT，此时仍不能释放线程使用的资源
+ * 等待已启动的 worker 返回并收集结果，所有队列共用本轮等待起点
+ * 收回一个任务 → 清除 launched，全部收回后清除 workers_started
+ * 等待超时 → 返回 -ETIMEDOUT，尚未返回的 worker 仍可能借用资源
  */
 int dppd_runtime_wait(struct dppd_runtime *runtime)
 {
@@ -399,7 +399,7 @@ int dppd_runtime_wait(struct dppd_runtime *runtime)
 
         if (!worker->launched)
             continue;
-        /** 管理模式停机也有时限，已请求停止的卡死线程不能绕过主循环心跳检查后永久等待 */
+        /** 停止后的等待按本轮起点计时，此处不再看心跳年龄 */
         while (runtime->config.worker_timeout_ms != 0 && rte_eal_get_lcore_state(worker->lcore_id) == RUNNING) {
             if (dppd_monotonic_ms() - started > runtime->config.worker_timeout_ms)
                 return -ETIMEDOUT;
@@ -417,7 +417,7 @@ int dppd_runtime_wait(struct dppd_runtime *runtime)
     runtime->workers_started = false;
     return result;
 }
-
+/** 将所有 worker 自己的汇总相加，供全局遥测和日志读取 */
 void dppd_runtime_stats_read(const struct dppd_runtime *runtime, struct dppd_stats_values *total)
 {
     uint16_t i;
@@ -432,7 +432,7 @@ void dppd_runtime_stats_read(const struct dppd_runtime *runtime, struct dppd_sta
         dppd_stats_accumulate(total, &values);
     }
 }
-
+/** 按网口和队列编号汇总 port_stats，编号不存在时返回 -ENOENT */
 int dppd_runtime_stats_query(const struct dppd_runtime *runtime, uint16_t port_id, uint16_t queue_id,
     struct dppd_stats_values *total)
 {

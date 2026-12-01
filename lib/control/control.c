@@ -313,10 +313,10 @@ static int remove_actual_rule(struct dppd_control_service *service, uint64_t rul
 }
 
 /**
- * 恢复批量删除或更新过程中已经删掉的那一部分旧对象
- * 账本尚未变化，所以要保留原 ID、版本、端口和执行位置，不能调用普通 apply 分配一个新版本
- * 这里通过创建事务重建对象，count 为零表示还没有删掉任何旧对象，无需补偿
- * 恢复失败时把错误交回上层，由上层决定隔离，不能假装账本中的规则已经重新存在
+ * 重建批量操作中已经删掉的对象，保留原 ID、规则版本、安装口和执行位置
+ * 规则记录留在集合中，创建事务可重新取得网卡句柄
+ * count 为 0 时直接返回成功，其他情况由事务重建
+ * 恢复失败时返回错误，由调用方决定是否进入隔离
  */
 static int restore_actual_rules(struct dppd_control_service *service, struct dppd_transaction_item *items,
     uint32_t count)
@@ -507,7 +507,7 @@ int dppd_control_persistence_attach(struct dppd_control_service *service, const 
     service->persistence_last_error = 0;
     return 0;
 }
-
+/** 从快照依次重建共享对象与规则，整批成功后发布原版本 */
 static int control_restore_impl(struct dppd_control_service *service, const char *path)
 {
     struct dppd_persisted_snapshot snapshot;
@@ -534,9 +534,9 @@ static int control_restore_impl(struct dppd_control_service *service, const char
     observe_stage(service, DPPD_RULE_STAGE_LOAD);
     rc = dppd_persistence_load(path, &snapshot);
     if (rc == -ENOENT) {
-        /*
-         * 显式配置了 state path 就要求启动时建立可持久化的空基线。若目录或权限
-         * 不可用，daemon 直接启动失败，不能悄悄退化成仅内存模式
+        /**
+         * 快照尚不存在 → 绑定路径 → 写出可持久化的空快照
+         * 文件路径不可写时返回错误，让启动流程处理
          */
         observe_stage(service, DPPD_RULE_STAGE_PREFLIGHT);
         rc = dppd_control_persistence_attach(service, path);
@@ -553,7 +553,7 @@ static int control_restore_impl(struct dppd_control_service *service, const char
         goto cleanup;
     }
 
-    /* 在接触硬件前完成所有本地内存分配，避免提交后因 ENOMEM 进入模糊状态 */
+    /** 在创建驱动对象前分配路径副本和事务条目 */
     observe_stage(service, DPPD_RULE_STAGE_PREPARE);
     path_copy = strdup(path);
     if (path_copy == NULL) {
@@ -568,7 +568,7 @@ static int control_restore_impl(struct dppd_control_service *service, const char
         }
     }
 
-    /** 先重建共享对象，后面的规则才能按精确身份解析引用，任一步失败都不能发布半张表 */
+    /** 按快照中的 ID 和版本先重建共享对象，后续规则才能绑定新的驱动句柄 */
     for (i = 0; i < snapshot.shared_count; ++i) {
         struct dppd_flow_error error;
         const struct dppd_endpoint *endpoint =
@@ -607,10 +607,10 @@ static int control_restore_impl(struct dppd_control_service *service, const char
             items[i].rule.fallback == DPPD_FALLBACK_PREFER_HARDWARE && planner_context.software_equivalent) {
             struct dppd_flow_error flow_error;
 
-            /*
-             * 恢复事务必须在进入 prepare 前完成每条可回退规则的 backend 选择
-             * 这里额外 validate 一次仅作无副作用的能力探测；失败后整个批次仍可
-             * 与其他硬件规则一起原子提交，不会因为 net_ring 等 PMD 而拒绝启动
+            /**
+             * 允许回退的规则先由驱动检查能力
+             * 检查失败 → 改按软件能力重新规划 → 一同进入恢复事务
+             * TRANSFER 规则要求硬件执行，走后面的事务校验
              */
             rc = dppd_rte_flow_backend_validate_rule(&service->rte_flow, items[i].plan.install_port_id, &items[i].rule,
                 &flow_error);
@@ -632,14 +632,14 @@ static int control_restore_impl(struct dppd_control_service *service, const char
         rc = dppd_transaction_init(&transaction, service->next_transaction_id++, items, snapshot.count);
         if (rc != 0)
             goto cleanup;
-        /* 全量 validate/prepare/commit；任一失败由 transaction 自动逆序回滚 */
+        /** 依次执行整批校验、准备和提交，准备或提交失败时逆序撤销 */
         rc = dppd_transaction_run(&transaction, &backends);
         if (rc != 0) {
             observe_transaction(service, &transaction);
             if (transaction.rollback_code != 0) {
-                /*
-                 * transaction 已尽力回滚，但 backend 仍持有可定位对象。保留 service
-                 * 和 handle，交给恢复隔离模式中的显式 retry；不能继续向下发布规则
+                /**
+                 * 规则撤销失败 → 保留残留句柄 → 进入恢复隔离
+                 * 普通写入暂停，待清理重试处理这些对象
                  */
                 service->recovery_state = DPPD_CONTROL_RECOVERY_RECONCILIATION_REQUIRED;
                 service->recovery_last_error = transaction.rollback_code;
@@ -653,9 +653,9 @@ static int control_restore_impl(struct dppd_control_service *service, const char
     rc = dppd_rule_repository_restore(&service->rules, snapshot.rules, snapshot.count, snapshot.repository_generation);
     if (rc != 0) {
         dppd_rule_observation_fault(&service->observation, rc);
-        /*
-         * restore 已全量预检且不分配，正常不应失败；仍保留防御性硬件回滚，避免
-         * 未来 repository 实现变化时留下“硬件已装、desired 未发布”的对象
+        /**
+         * 驱动对象已创建，规则表发布失败时先撤销这些对象
+         * 随后按本次恢复的清理分支处理共享对象
          */
         if (snapshot.count != 0) {
             rollback_rc = dppd_transaction_rollback_committed(&transaction, &backends);
@@ -675,7 +675,7 @@ static int control_restore_impl(struct dppd_control_service *service, const char
             goto cleanup;
     }
 
-    /* 文件正是本次恢复来源，因此可以确认磁盘与内存 generation 完全一致 */
+    /** 内存已采用快照中的规则集合版本，记录当前同步状态 */
     service->persistence_path = path_copy;
     path_copy = NULL;
     service->persisted_generation = snapshot.repository_generation;
@@ -684,7 +684,7 @@ static int control_restore_impl(struct dppd_control_service *service, const char
     rc = 0;
 
 cleanup:
-    /** 规则回滚成功后才能撤销共享对象，残留引用或删除失败必须继续隔离并保留句柄 */
+    /** 规则撤销完成后清理共享对象，失败或仍有残留时进入隔离 */
     if (rc != 0 && shared_touched && !published && service->recovery_state == DPPD_CONTROL_RECOVERY_READY) {
         uint32_t residual;
         int cleanup_rc = dppd_rte_flow_backend_reconcile(&service->rte_flow, &residual);
@@ -994,10 +994,10 @@ static int control_apply_impl(struct dppd_control_service *service, uint16_t ins
 /**
  * 批量新建规则，将各条的安装结果写入 results
  *
- * 检查新 ID 和容量 → 生成计划 → 事务安装 → 写入内存记录 → 收尾并保存
- * 安装失败 → 回滚本批规则；回滚也失败 → 进入恢复隔离
+ * 检查新 ID 和容量 → 生成计划 → 整批校验和准备 → 逐条安装 → 登记并保存
+ * 双向规则第二条安装失败时逆序撤销本批，撤销也失败时进入恢复隔离
  *
- * 每条 expected_generation 必须为 0；返回 0 表示成功，负值表示错误
+ * 每条 expected_generation 必须为 0，成功返回 0，失败返回负错误码
  */
 static int control_create_batch_impl(struct dppd_control_service *service,
     const struct dppd_control_batch_create_request *requests, uint32_t request_count,
@@ -1166,7 +1166,7 @@ static int control_create_batch_impl(struct dppd_control_service *service,
         results[i].plan = items[i].plan;
     }
     service->observation.applied = true;
-    /** 实际规则和内存记录均已更新，释放事务临时资源后保存配置 */
+    /** 本批规则已安装并登记，收尾后保存配置，保存失败时标记待补写 */
     rc = dppd_transaction_finalize(&transaction, &backends);
     if (rc != 0) {
         rc = -EUCLEAN;
@@ -1180,12 +1180,12 @@ cleanup:
 }
 
 /**
- * 按精确版本批量删除规则，将删除结果写入 results
+ * 按精确规则版本批量删除，results 记录每次删除后的集合版本
  *
- * 备份旧规则及其执行位置 → 删除软件表或网卡中的规则 → 移除内存记录 → 保存配置
- * 实际规则删除中途失败 → 用创建事务恢复已删除的旧规则
+ * 整批核对并备份 → 逐条删除执行对象 → 移除规则记录 → 保存配置
+ * 实际对象删除中途失败 → 重建已删对象 → 重建失败则进入恢复隔离
  *
- * 返回 0 表示成功，负值表示错误；保存失败时，删除已经生效
+ * 返回 0 表示成功，保存失败返回 -EUCLEAN，此时删除已经生效
  */
 static int control_remove_batch_impl(struct dppd_control_service *service,
     const struct dppd_control_batch_remove_request *requests, uint32_t request_count,
@@ -1213,8 +1213,8 @@ static int control_remove_batch_impl(struct dppd_control_service *service,
         return -ENOMEM;
 
     /**
-     * 删除任何实际对象前先检查整批：旧版本必须精确、ID 不重复、对应规则只存在于软件表或网卡中的一处
-     * 同时把规则及其执行位置保存下来，后续即使对象已删除也知道应该怎样重建
+     * 逐条核对记录、精确版本和唯一的执行位置，整批通过后才开始删除
+     * 备份规则与实际执行位置，失败时按原版本重建
      */
     for (i = 0; i < request_count; ++i) {
         uint32_t previous;
@@ -1676,7 +1676,7 @@ int dppd_control_rule_status(const struct dppd_control_service *service, uint64_
     dppd_control_persistence_status(service, &result->persistence);
     return 0;
 }
-
+/** 按规则 ID 和版本读取已登记规则的命中数与字节数，成功时填充 result */
 int dppd_control_query_count(struct dppd_control_service *service, uint64_t rule_id, uint64_t expected_generation,
     struct dppd_control_count_result *result)
 {
@@ -1691,9 +1691,9 @@ int dppd_control_query_count(struct dppd_control_service *service, uint64_t rule
     if (recovery_write_preflight(service) != 0)
         return -EUCLEAN;
 
-    /*
-     * repository 是 desired state 的发布点。先读 repository 再定位同 generation
-     * 的硬件 handle，确保查询结果不会来自尚未发布或已经退休的 flow
+    /**
+     * 先读当前规则记录，再用 ID 和该条规则版本定位已安装对象
+     * 命令传 any 时也按读到的确切版本查找
      */
     rc = dppd_rule_repository_get(&service->rules, rule_id, &rule);
     if (rc != 0)

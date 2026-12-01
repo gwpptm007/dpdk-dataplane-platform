@@ -201,7 +201,7 @@ static int status_callback(const char *command, const char *parameters, struct r
     ADD_U64("age_delete_errors", status.service.age_delete_errors);
     return 0;
 }
-
+/** 解析 port,queue → 读取选中网口和队列的计数 → 返回筛选条件、采样时间和累计值 */
 static int stats_callback(const char *command, const char *parameters, struct rte_tel_data *data)
 {
     (void)command;
@@ -282,7 +282,7 @@ static int rule_callback(const char *command, const char *parameters, struct rte
     ADD_U64("bytes", row.bytes);
     return 0;
 }
-
+/** 按队列读 worker 的位置、状态和心跳，返回心跳年龄及超时判断 */
 static int worker_callback(const char *command, const char *parameters, struct rte_tel_data *data)
 {
     (void)command;
@@ -302,7 +302,7 @@ static int worker_callback(const char *command, const char *parameters, struct r
     unsigned int lcore = worker->lcore_id;
     int socket = worker->socket_id;
     uint32_t timeout = active->runtime->config.worker_timeout_ms;
-    /** 运行标志仅由管理线程发布，查询线程不并发读取非原子的生命周期字段 */
+    /** 读取主循环发布的监测标志，开启监测且配置超时时才判断心跳 */
     bool stalled =
         active->monitored && timeout != 0 && (heartbeat == 0 || (now >= heartbeat && now - heartbeat > timeout));
     pthread_mutex_unlock(&publication_lock);
@@ -433,6 +433,7 @@ int dppd_production_poll(struct dppd_production *p, uint64_t now_ms)
     if (changed)
         dppd_production_log(p->health.ready ? DPPD_PRODUCTION_READY : DPPD_PRODUCTION_ISOLATED, status.last_error,
             status.service.revision);
+    /** 到期后写入累计 RX、TX 和规则丢包，每次写入尝试后重新计时 */
     if (p->runtime->config.stats_period_ms != 0 && now_ms - p->logged_ms >= interval) {
         struct dppd_stats_values stats;
         dppd_runtime_stats_read(p->runtime, &stats);

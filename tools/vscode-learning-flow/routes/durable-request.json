@@ -1,0 +1,1032 @@
+[
+  {
+    "id": "durable-request-key",
+    "title": "为本次创建分配客户端编号和序号",
+    "summary": "命令开头的 77 和 1 组成请求键，规则 ID 11 仍留在创建参数里",
+    "symbol": "build_request()",
+    "detail": "客户端 77 用序号 1 提交这次创建。回执丢失时沿用这两个数，下一次独立写请求使用比本客户端已受理的最高序号更大的数。两个数都必须非零。",
+    "file": "app/dppctl/main.c",
+    "start": "if (argc >= 1 && strcmp(argv[0], \"request-submit\") == 0) {",
+    "end": "parse_u64(argv[2], 1, UINT64_MAX, &key.sequence) != 0 ||"
+  },
+  {
+    "id": "durable-request-wrap",
+    "title": "把创建命令的解析结果放进请求",
+    "summary": "内部解析器从 flow-create 开始读取，外层补上请求键和操作类型",
+    "symbol": "build_request()",
+    "detail": "示例创建参数给出了模板表 1、队列 0 和规则 ID 11。调用原有解析逻辑后，外层的 durable_request 同时携带请求键和规则定义。",
+    "file": "app/dppctl/main.c",
+    "start": "int rc = build_request(argc - 3, argv + 3, &inner);",
+    "end": "memcpy(r->payload.change.expected, inner.payload.flow_change.expected, sizeof(r->payload.change.expected));"
+  },
+  {
+    "id": "durable-request-dispatch",
+    "title": "服务端把请求和回执输出位置一起交给控制层",
+    "summary": "受管模式的 REQUEST_SUBMIT 路径调用 dppd_flow_store_request()",
+    "symbol": "dppd_flow_management_handle()",
+    "detail": "输入取自 request.payload.durable_request，处理结果写入 response.payload.durable_result。客户端接收的是当前可查到的回执，阶段可能是 PENDING，也可能是 DONE。",
+    "file": "lib/management/flow_management.c",
+    "start": "rc = dppd_flow_store_request(flows->store, &request->payload.durable_request,",
+    "end": "dppd_monotonic_ms() * UINT64_C(1000000), &response->payload.durable_result);"
+  },
+  {
+    "id": "durable-request-encode",
+    "title": "按固定格式编码实际规则参数",
+    "summary": "创建请求逐项编码模板表、队列、预期版本和规则定义",
+    "symbol": "dppd_flow_request_encode()",
+    "detail": "规则 ID 11 随规则定义进入编码。把 ID 改为 12 会改变编码结果，命令行字符串的写法和 C 结构体填充字节不参与比对。",
+    "file": "lib/control/flow_request.c",
+    "start": "const struct dppd_flow_state_rule *entry = &r->payload.change.rules[i];",
+    "end": "*length = offset;"
+  },
+  {
+    "id": "durable-request-known",
+    "title": "同一个键已有回执，先比内容再返回",
+    "summary": "长度和字节都相同就读原回执，内容变了就返回 -EEXIST",
+    "symbol": "dppd_flow_store_request()",
+    "detail": "原样重发 (77, 1) 只读取回执。沿用 (77, 1) 却改成创建规则 12 时返回 -EEXIST。两个分支都在锁内判断，并从 goto done 退出，跳过下面的受理和入队。",
+    "file": "lib/control/flow_store.c",
+    "start": "int slot = request_slot(s, request->key);",
+    "end": "goto done;"
+  },
+  {
+    "id": "durable-request-watermark",
+    "title": "查不到回执时，检查该客户端的最高已受理序号",
+    "summary": "该客户端已经用过相同或更大的序号，返回 -ESTALE",
+    "symbol": "dppd_flow_store_request()",
+    "detail": "完成回执可以被后续请求覆盖。假设 (77, 1) 被覆盖，客户端 77 保留的最高已受理序号仍然至少为 1，旧请求不会重新占用槽位。",
+    "file": "lib/control/flow_store.c",
+    "start": "int client = -1, empty = -1;",
+    "end": "rc = -ESTALE;"
+  },
+  {
+    "id": "durable-request-first",
+    "title": "首次受理先建立 PENDING 回执",
+    "summary": "保存编码、请求键和当前阶段，推进客户端最高已受理序号",
+    "symbol": "dppd_flow_store_request()",
+    "detail": "新请求通过检查并取得槽位后，才登记为 PENDING。后续要先把受理记录写盘，写盘成功才可以提交创建任务。",
+    "file": "lib/control/flow_store.c",
+    "start": "struct dppd_flow_request_record *record = &ledger->receipts[slot];",
+    "end": "rc = flush(s);"
+  },
+  {
+    "id": "durable-request-get",
+    "title": "用 request-get 77 1 单独读取回执",
+    "summary": "服务端按同一个键查询，并返回现有的阶段和结果",
+    "symbol": "dppd_flow_store_request_get()",
+    "detail": "查询只接收客户端编号和序号。命中时读原回执，查不到时返回 -ENOENT，已被客户端最高序号跨过的键返回 -ESTALE。",
+    "file": "lib/control/flow_store.c",
+    "start": "int slot = request_slot(s, key), rc = -ENOENT;",
+    "end": "rc = -ESTALE;"
+  },
+  {
+    "id": "durable-request-write-file",
+    "title": "把 PENDING 和当前规则写到同一份文件",
+    "summary": "写同目录临时文件 → 同步文件 → 替换正式文件 → 同步父目录",
+    "symbol": "dppd_flow_state_write()",
+    "detail": "flush() 先取得当前规则快照，再写整份配置。这时请求已登记为 PENDING，规则 11 的创建任务还没提交。文件同步保住内容，父目录同步确认正式文件名的替换。",
+    "file": "lib/control/flow_state.c",
+    "start": "fd = mkostemp(temporary, O_CLOEXEC);",
+    "end": "else if (fsync(directory) != 0)"
+  },
+  {
+    "id": "durable-request-accept-error",
+    "title": "第一次写盘出错，直接结束这次受理",
+    "summary": "内存回执改成 DONE 并填入写盘错误，随后返回，跳过创建任务",
+    "symbol": "dppd_flow_store_request()",
+    "detail": "返回时，外层响应报告保存状态异常，回执里原样保留写盘错误。即使以后修复保存，同键重发也会查到失败回执。",
+    "file": "lib/control/flow_store.c",
+    "start": "ledger->cursor = ((uint32_t)slot + 1U) % DPPD_REQUEST_RECEIPTS;",
+    "end": "goto done;"
+  },
+  {
+    "id": "durable-request-create-job",
+    "title": "写盘成功后再提交规则 11 的创建任务",
+    "summary": "用回执位置 slot 保存任务编号，留给主循环收取结果",
+    "symbol": "dppd_flow_store_request()",
+    "detail": "resolve() 先解析实际用到的模板和规则，再由 dppd_flow_service_submit() 创建 JOB_NEW。任务编号放进 request_jobs[slot]，与回执位置对应。创建任务提交成功后，当前回执仍是 PENDING。",
+    "file": "lib/control/flow_store.c",
+    "start": "rc = resolve(s, request->queue, request->payload.change.rules, request->count, creates);",
+    "end": "&s->request_jobs[slot])"
+  },
+  {
+    "id": "durable-request-advance-job",
+    "title": "主循环逐轮推进已提交的任务",
+    "summary": "每轮先推进规则服务，再尝试收取结果",
+    "symbol": "dppd_flow_store_process()",
+    "detail": "受管进程主循环调用这里。规则服务会启动等待中的 JOB_NEW，并推进创建流程。进度走完之后，完成结果才可以被 collect_requests() 取出。",
+    "file": "lib/control/flow_store.c",
+    "start": "rc = dppd_flow_service_process(s->service, now, budget);",
+    "end": "(void)collect_requests(s);"
+  },
+  {
+    "id": "durable-request-copy-done",
+    "title": "取到任务结果后，把回执更新为 DONE",
+    "summary": "复制执行状态、是否生效、配置修订号和规则版本",
+    "symbol": "collect_requests()",
+    "detail": "任务还没结束时，这次收取会跳过该回执。完成时把结果复制回原槽位，清掉对应的任务编号，并标记回执需要写盘。DONE 表示处理结束，执行是否成功看 status 和 applied。",
+    "file": "lib/control/flow_store.c",
+    "start": "if (dppd_flow_service_collect(s->service, &s->request_jobs[i], &result) != 0)",
+    "end": "memset(&s->request_jobs[i], 0, sizeof(s->request_jobs[i]));"
+  },
+  {
+    "id": "durable-request-save-done",
+    "title": "把规则和 DONE 回执一起保存",
+    "summary": "规则修订号变化或回执变更，主循环就调用 flush()",
+    "symbol": "dppd_flow_store_process()",
+    "detail": "创建成功时，第二次写盘把规则 11 和 DONE 回执放进同一份配置。任务失败也会更新回执，即使规则修订号不变，requests_dirty 仍会触发保存。",
+    "file": "lib/control/flow_store.c",
+    "start": "if (status.revision != s->status.durable_revision || s->requests_dirty) {",
+    "end": "rc = saved;"
+  },
+  {
+    "id": "durable-request-response",
+    "title": "用回执阶段和保存状态判断结果",
+    "summary": "PENDING 可以已经写盘，DONE 也可能尚未写盘",
+    "symbol": "request_result()",
+    "detail": "PENDING 且 durable=true 表示受理记录已保存。创建成功要确认响应成功、DONE、status=0、applied=true 和 durable=true。写出最终快照失败时，进程仍可持有 DONE 和实际应用结果，查询会返回 -EUCLEAN。",
+    "file": "lib/control/flow_store.c",
+    "start": "result->durable = !s->status.dirty && !s->requests_dirty;",
+    "end": "return s->status.dirty || s->requests_dirty || s->status.residual || status.isolated ? -EUCLEAN : 0;"
+  },
+  {
+    "id": "durable-request-reopen",
+    "title": "启动时先加锁，再读正式配置",
+    "summary": "打开同一份 flow-state，取得锁后读取当前文件",
+    "symbol": "dppd_flow_store_open()",
+    "detail": "启动先读取正式文件中保存的版本、规则和回执。示例里，有没有规则 11 取决于这次读到的是版本 41 还是已经包含规则 11 的版本 42。",
+    "file": "lib/control/flow_store.c",
+    "start": "int guard = dppd_flow_state_lock(canonical);",
+    "end": "rc = dppd_flow_state_load(canonical, &state);"
+  },
+  {
+    "id": "durable-request-restore-rules",
+    "title": "根据文件中的规则重建转发配置",
+    "summary": "按队列取出已保存的规则，提交当前批次并等待恢复完成",
+    "symbol": "build()",
+    "detail": "恢复依据 state->rules。版本 41 没有规则 11，版本 42 中的规则 11 会用文件保存的版本重建。这里提交的是规则恢复任务，原请求键留在回执表里。",
+    "file": "lib/control/flow_store.c",
+    "start": "const struct dppd_flow_state_rule *entry = &s->state->rules[offset];",
+    "end": "rc = wait_internal(s, false, &result);"
+  },
+  {
+    "id": "durable-request-cancel-pending",
+    "title": "磁盘仍是 PENDING 时，把回执记为已取消",
+    "summary": "旧请求变成 DONE，结果是 -ECANCELED，版本取本次读到的配置",
+    "symbol": "dppd_flow_store_open()",
+    "detail": "(77, 1) 只留下受理记录时，启动把它改成 DONE/-ECANCELED。文件中原有的 DONE 回执跳过这段处理。两种情况下都保留原请求键，稍后仍可用同一个键查回执。",
+    "file": "lib/control/flow_store.c",
+    "start": "if (receipt->key.client != 0 && receipt->phase == DPPD_FLOW_REQUEST_PENDING) {",
+    "end": "changed = true;"
+  },
+  {
+    "id": "durable-request-save-cancel",
+    "title": "先保存取消结果，再完成启动",
+    "summary": "有回执被改写才写盘，保存错误进入启动清理",
+    "symbol": "dppd_flow_store_open()",
+    "detail": "启动如果改过 PENDING，就先把取消结果落盘。写盘失败进入 teardown()。成功路径随后把 store 标为 ready，并记录从文件恢复的配置版本。",
+    "file": "lib/control/flow_store.c",
+    "start": "receipt->status = -ECANCELED;",
+    "end": "int cleanup = teardown(s);"
+  },
+  {
+    "id": "durable-request-reopen-test",
+    "title": "对照受理后退出和完成后退出的恢复结果",
+    "summary": "子进程直接退出，父进程重新打开同一文件核对规则和回执",
+    "symbol": "test_flow_request.c",
+    "detail": "测试两轮分别只保存受理、保存最终结果。父进程用原请求核对回执。只保存受理时得到 -ECANCELED 且规则不存在。保存完成时得到成功回执，规则也能查到。",
+    "file": "tests/unit/test_flow_request.c",
+    "start": "if (committed)",
+    "end": "assert(dppd_flow_store_get(store, 20 + committed, &absent) == (committed ? 0 : -ENOENT));"
+  },
+  {
+    "id": "durable-request-file-sync",
+    "title": "文件同步失败时，正式文件还没有替换",
+    "summary": "fsync 临时文件报错，后面的 rename 被跳过",
+    "symbol": "dppd_flow_state_write()",
+    "detail": "对第二次写盘注入临时文件同步失败时，旧正式文件依旧保存版本 41 和 PENDING。规则 11 即便在退出前已发布到内存，重启也会按旧文件恢复。",
+    "file": "lib/control/flow_state.c",
+    "start": "if (rc == 0 && fsync(fd) != 0)",
+    "end": "unlink(temporary);"
+  },
+  {
+    "id": "durable-request-directory-sync",
+    "title": "目录同步失败时，正式文件名已经替换",
+    "summary": "rename 完成后才 fsync 父目录，两个动作之间存在故障窗口",
+    "symbol": "dppd_flow_state_write()",
+    "detail": "进程退出但系统仍运行时，随后打开该路径可以读到已经替换的新文件。父目录同步失败仍会报告保存失败，整机断电后能否保留这次目录改动还不确定。",
+    "file": "lib/control/flow_state.c",
+    "start": "if (rc == 0 && rename(temporary, path) != 0)",
+    "end": "else if (fsync(directory) != 0)"
+  },
+  {
+    "id": "durable-request-crash-inject",
+    "title": "在第二次写盘切换两个故障注入点",
+    "summary": "先成功保存受理，再按测试轮次让文件或父目录同步失败",
+    "symbol": "test_crash_saves()",
+    "detail": "实际用例使用规则 40、版本 91 和 92，对应这里的规则 11、版本 41 和 42。两轮都确认退出前内存结果为 DONE 和 applied=true，此时 durable=false，查询返回 -EUCLEAN。子进程随后直接退出，跳过关闭和补写。",
+    "file": "tests/unit/test_flow_request.c",
+    "start": "fail_regular_sync = renamed == 0;",
+    "end": "_Exit(0);"
+  },
+  {
+    "id": "durable-request-crash-check",
+    "title": "父进程重开文件，核对两份快照各留下什么",
+    "summary": "替换前失败恢复旧规则和取消结果，替换后失败可读到新规则和成功结果",
+    "symbol": "test_crash_saves()",
+    "detail": "测试保留操作系统运行，只结束子进程。第一轮重开得到版本 91，规则 40 不存在。第二轮重开得到版本 92，规则 40 与完成回执含有相同代次。",
+    "file": "tests/unit/test_flow_request.c",
+    "start": "assert(result.phase == DPPD_FLOW_REQUEST_DONE && result.applied == (renamed != 0));",
+    "end": "assert(rule.generation == 92 && result.generations[0] == 92);"
+  },
+  {
+    "id": "durable-request-lost-response",
+    "title": "连接断开时，用原请求键查结果",
+    "summary": "测试代理收到服务端回包后直接断开，客户端随后按原编号查询",
+    "symbol": "m5_requests.py",
+    "detail": "测试先用 (77, 1) 创建规则 11，再用 (77, 2) 删除，丢掉的是删除请求的响应。尽管客户端提交命令报错，查询原键仍能证明删除已生效。创建响应丢失时同理，用 request-get 77 1 查询。",
+    "file": "tests/integration/m5_requests.py",
+    "start": "response = backend.recv(131072)",
+    "end": "assert removed[\"applied\"] and \"total=0\" in cli(\"list\").stdout"
+  },
+  {
+    "id": "durable-request-build-get",
+    "title": "把 request-get 77 1 构造成纯查询",
+    "summary": "只发送客户端 77 和序号 1，操作码设为 REQUEST_GET",
+    "symbol": "build_request()",
+    "detail": "查询无需重传规则参数。如果得到 PENDING，继续查同一个键。若得到 ENOENT，表示暂时无此键的回执且序号尚未被最高值覆盖，仍需执行这个请求时可同键原样提交。ESTALE 表示该序号已被水位覆盖，应先核对当前规则。",
+    "file": "app/dppctl/main.c",
+    "start": "if (argc == 3 && strcmp(argv[0], \"request-get\") == 0) {",
+    "end": "? -EINVAL"
+  },
+  {
+    "id": "durable-request-cli-error",
+    "title": "先看管理响应是否出错",
+    "summary": "EUCLEAN 可以同时带回已执行但尚未确认保存的回执",
+    "symbol": "main()",
+    "detail": "外层 response.status 反映这次管理请求的状态。即使返回 -EUCLEAN，只要有回执，CLI 仍会打印给客户端。先查明保存或隔离问题，再用原键查询。",
+    "file": "app/dppctl/main.c",
+    "start": "if (response.status != 0) {",
+    "end": "(void)print_response(&response);"
+  },
+  {
+    "id": "durable-request-cli-result",
+    "title": "再看回执里的执行结果和保存状态",
+    "summary": "phase、status、applied 和 durable 合起来说明本次任务的结果",
+    "symbol": "print_response()",
+    "detail": "同键重发只能读原结果。收到已保存、明确未应用的失败结果后，如果业务仍要执行，可以在核对当前规则和版本后，用更大的序号发起新请求。若已成功应用并保存，原请求就已结束。",
+    "file": "app/dppctl/main.c",
+    "start": "const struct dppd_flow_request_result *r = &response->payload.durable_result;",
+    "end": "return r->status;"
+  },
+  {
+    "id": "durable-request-json-result",
+    "title": "JSON 输出分别保存管理状态和执行状态",
+    "summary": "外层 status 来自管理响应，data.status 来自规则操作回执",
+    "symbol": "dppctl_json_response()",
+    "detail": "命令行文本中的 phase=done 在 JSON 是 data.state=complete。管理动作出错但仍有回执时，JSON 保留这份回执。下一节从这两个状态进入 HTTP 适配层。",
+    "file": "app/dppctl/json.c",
+    "start": "bool durable_result =",
+    "end": "boolean(value->durable), boolean(response->status == -EUCLEAN), value->revision);"
+  },
+  {
+    "id": "durable-request-http-wiring",
+    "title": "启动时给 HTTP 接口接上 dppctl 和控制 socket",
+    "summary": "Credentials 提供请求身份，Application 用 Backend 执行管理命令",
+    "symbol": "main()",
+    "detail": "Backend 保存 dppctl 的程序路径、控制 socket 和执行时限。TCP 或 Unix HTTP 服务都用 Handler 处理请求，并把同一个 Application 和 Credentials 交给服务实例。",
+    "file": "app/dppd-api/main.py",
+    "start": "credentials = Credentials(args.tokens)",
+    "end": "application = Application(Backend(args.dppctl, args.socket, args.timeout - 1))"
+  },
+  {
+    "id": "durable-request-http-authenticate",
+    "title": "从 Authorization 取得角色和客户端编号",
+    "summary": "认证返回 Principal，Handler 把它和请求体一起传给 Application",
+    "symbol": "Handler.request()",
+    "detail": "示例凭据绑定客户端 77。Handler 认证后取得它的角色与编号，再把 HTTP 方法、路径、身份和请求体交给 dispatch()。创建和查询都使用这个客户端编号。",
+    "file": "app/dppd-api/main.py",
+    "start": "principal = self.server.credentials.authenticate(self.headers.get(\"Authorization\"))",
+    "end": "status, value = self.server.application.dispatch(self.command, self.path, principal, body)"
+  },
+  {
+    "id": "durable-request-http-create",
+    "title": "将 POST 创建规则转成 request-submit",
+    "summary": "客户端编号取自认证身份，序号和规则参数取自 JSON",
+    "symbol": "Application.dispatch()",
+    "detail": "POST /v1/rules/create 要求 operator 或 admin。示例从身份拿到 77，从 JSON 拿到序号 1、模板 1、队列 0 和规则 11，组合成 request-submit 77 1 flow-create 1 0，再拼上规则参数。",
+    "file": "app/dppd-api/main.py",
+    "start": "elif path in (\"/v1/rules/create\", \"/v1/rules/update\"):",
+    "end": "integer(value[\"queue\"], 0, 7), *rule]"
+  },
+  {
+    "id": "durable-request-http-rule",
+    "title": "把 drop 规则译成固定的命令参数",
+    "summary": "规则 11 变成 apply-drop 11 0 0 0 software",
+    "symbol": "rule_arguments()",
+    "detail": "本例依次传入规则编号 11、端口 0、创建时的期望版本 0、默认优先级 0 和软件执行方式 software。网关填入固定的 apply-drop 命令名。",
+    "file": "app/dppd-api/main.py",
+    "start": "def rule_arguments(value, expected):",
+    "end": "result = [\"apply-drop\", ident, port, expected, priority, \"software\"]"
+  },
+  {
+    "id": "durable-request-http-execute",
+    "title": "执行 dppctl --json，把命令交给 daemon",
+    "summary": "在参数前补上 dppctl 路径、--json 和控制 socket，再启动子进程",
+    "symbol": "Backend.execute()",
+    "detail": "dppctl 仍通过已有管理协议把请求送给 daemon。受理、回执保存和请求去重都沿用 12.1 至 12.5 的路径。HTTP 网关读取 dppctl 输出的 JSON 再生成回复。",
+    "file": "app/dppd-api/main.py",
+    "start": "command = [self.program, \"--json\", \"--socket\", self.control_socket, *arguments]",
+    "end": "stderr=subprocess.PIPE, close_fds=True)"
+  },
+  {
+    "id": "durable-request-http-get",
+    "title": "用原登录身份和 URL 中的序号查回执",
+    "summary": "GET /v1/requests/1 对客户端 77 生成 request-get 77 1",
+    "symbol": "Application.dispatch()",
+    "detail": "URL 只提供序号 1，客户端编号仍取自当前凭据。用提交时的同一身份查询，就能查到同一份受理或完成回执。",
+    "file": "app/dppd-api/main.py",
+    "start": "elif re.fullmatch(r\"/v1/requests/[0-9]+\", path):",
+    "end": "arguments = [\"request-get\", principal.client, integer(path.rsplit(\"/\", 1)[1], 1)]"
+  },
+  {
+    "id": "durable-request-http-status",
+    "title": "按管理状态和等待状态生成 HTTP 状态码",
+    "summary": "管理成功且等待处理给 202，取得完成回执给 200，管理冲突给 409",
+    "symbol": "Application.dispatch()",
+    "detail": "这里读取外层 status。已取得完成回执时，200 仍可带有任务执行错误，执行结果要继续看 data.status、applied 和 durable。管理状态为 -EUCLEAN 时映射成 503。",
+    "file": "app/dppd-api/main.py",
+    "start": "code = result[\"status\"]",
+    "end": "return status, result"
+  },
+  {
+    "id": "durable-request-timeout-deadline",
+    "title": "为子进程输出和退出共用一个截止时间",
+    "summary": "以单调时钟计算剩余时间，等待超时就报告原请求状态未知",
+    "symbol": "Backend.execute()",
+    "detail": "网关启动 dppctl 后设定 deadline。读取管道时按剩余时间等待，管道读完后等待子进程退出也沿用这条期限。超过期限会产生 backend_timeout_state_unknown。",
+    "file": "app/dppd-api/main.py",
+    "start": "deadline = time.monotonic() + self.timeout",
+    "end": "for key, _ in selector.select(remaining):"
+  },
+  {
+    "id": "durable-request-timeout-send",
+    "title": "控制 socket 上先发送，再等 daemon 回复",
+    "summary": "dppctl 可能已经送出 (77, 1)，却还在等待 recv",
+    "symbol": "exchange()",
+    "detail": "发送请求和取得回包分别发生在 send 和 recv。假设 daemon 已收到创建规则 11 的请求，网关计时耗尽时，受理、入队或写盘都可能已经发生。",
+    "file": "app/dppctl/main.c",
+    "start": "bytes = send(fd, request, sizeof(*request), MSG_NOSIGNAL);",
+    "end": "bytes = recv(fd, response, sizeof(*response), 0);"
+  },
+  {
+    "id": "durable-request-timeout-child",
+    "title": "超时后终止仍在运行的 dppctl 子进程",
+    "summary": "finally 清理子进程和管道，daemon 里的任务仍由其自身推进",
+    "symbol": "Backend.execute()",
+    "detail": "这里 kill 的是 Popen 返回的 dppctl。随后等待子进程退出并关闭管道，此处没有向 daemon 发送取消请求。因此 (77, 1) 能否查到回执仍要看 daemon。",
+    "file": "app/dppd-api/main.py",
+    "start": "except subprocess.TimeoutExpired:",
+    "end": "child.stderr.close()"
+  },
+  {
+    "id": "durable-request-timeout-reply",
+    "title": "返回 HTTP 504 和结果未知的错误码",
+    "summary": "Handler 使用 Failure 的 HTTP 状态与错误代码构造回复",
+    "symbol": "Handler.request()",
+    "detail": "backend_timeout_state_unknown 从 Backend.execute 传到 Handler。响应里的 error.code 交代网关等待超时，随后用原客户端凭据 GET /v1/requests/1 核对任务结果。",
+    "file": "app/dppd-api/main.py",
+    "start": "status, value = self.server.application.dispatch(self.command, self.path, principal, body)",
+    "end": "self.reply(status, value)"
+  },
+  {
+    "id": "durable-request-receipt-limit",
+    "title": "回执槽和客户端最高序号各自保存",
+    "summary": "回执有 128 份槽位，客户端序号有单独的 32 份记录",
+    "symbol": "struct dppd_flow_request_ledger",
+    "detail": "receipts 记录请求内容和执行结果，clients 记录每个客户端的最高已受理序号。两者单独保存，所以槽位滚动覆盖旧回执之后，仍能识别相同或更早的序号。",
+    "file": "lib/control/flow_request_io.h",
+    "start": "#define DPPD_REQUEST_CLIENTS 32U",
+    "end": "uint32_t cursor;"
+  },
+  {
+    "id": "durable-request-receipt-cycle",
+    "title": "新请求优先从游标开始找可用回执槽",
+    "summary": "槽位为空或已完成时可以使用，PENDING 槽会被跳过",
+    "symbol": "dppd_flow_store_request()",
+    "detail": "用游标和取模扫描回执槽。若 (77, 1) 的 DONE 回执所在槽后来被复用，查旧回执将失败，客户端 77 的最高已受理序号仍用来判断旧键。",
+    "file": "lib/control/flow_store.c",
+    "start": "uint32_t candidate = (ledger->cursor + i) % DPPD_REQUEST_RECEIPTS;",
+    "end": "slot = (int)candidate;"
+  },
+  {
+    "id": "durable-request-http-rule-get",
+    "title": "改查 GET /v1/rules/11 核对当前规则",
+    "summary": "网关根据路径中的规则 ID 生成 dppctl get 11",
+    "symbol": "Application.dispatch()",
+    "detail": "GET /v1/requests/1 的外层 -ESTALE 对应 HTTP 409，表示无法按原编号取得回执。改查规则 ID 11，可以知道规则当前是否存在，并取得用于后续操作的代次。",
+    "file": "app/dppd-api/main.py",
+    "start": "elif re.fullmatch(r\"/v1/rules/[0-9]+\", path):",
+    "end": "arguments = [\"get\", integer(path.rsplit(\"/\", 1)[1], 1)]"
+  },
+  {
+    "id": "durable-request-rule-live-get",
+    "title": "服务按 ID 查询当前已发布的规则",
+    "summary": "RULE_GET 只把规则 ID 交给规则存储",
+    "symbol": "dppd_flow_management_handle()",
+    "detail": "规则查询使用 rule_id，返回当前规则对象。如果规则 11 在之后被修改、删除或重新创建，返回的就是查询时的状态。原请求 (77, 1) 的回执属于另一份记录。",
+    "file": "lib/management/flow_management.c",
+    "start": "case DPPD_MANAGEMENT_RULE_GET:",
+    "end": "rc = dppd_flow_store_get(flows->store, request->payload.get.rule_id, &response->payload.rule);"
+  },
+  {
+    "id": "durable-request-rule-generation",
+    "title": "读当前规则的 generation、匹配条件和动作",
+    "summary": "返回的规则可用于核对当前配置和准备后续操作",
+    "symbol": "rule()",
+    "detail": "JSON 带有 data.rule.id 和 generation，并包含端口、优先级、匹配条件和动作。它能说明规则 11 当前是什么版本，无法用来还原 (77, 1) 的历史回执。",
+    "file": "app/dppctl/json.c",
+    "start": "static void rule(const struct dppd_rule *value)",
+    "end": "(unsigned int)value->fallback < 3 ? fallbacks[value->fallback] : \"unknown\", value->group, value->priority);"
+  },
+  {
+    "id": "durable-request-recovery-http-status",
+    "title": "先查 /v1/status 看当前版本和写盘状态",
+    "summary": "GET /v1/status 对应 dppctl flow-status",
+    "symbol": "Application.dispatch()",
+    "detail": "检查 dirty、ready、residual、isolated 以及当前和已保存的配置版本。对于规则 11 已应用但第二次写盘失败的情况，先确认服务处于可通过补写恢复的状态。",
+    "file": "app/dppd-api/main.py",
+    "start": "simple = {\"/v1/health\": \"health\", \"/v1/ready\": \"health\", \"/v1/status\": \"flow-status\",",
+    "end": "arguments = [simple[path]]"
+  },
+  {
+    "id": "durable-request-recovery-status",
+    "title": "汇总规则与回执的写盘状态",
+    "summary": "规则或回执待写都会使对外 dirty 为真，并影响 ready",
+    "symbol": "dppd_flow_store_status()",
+    "detail": "状态查询合并配置 dirty 和 requests_dirty，再考虑关闭、残留和异步服务隔离，得到对外 ready。版本相同时也要看 dirty，因为仍可能只有回执尚待写盘。",
+    "file": "lib/control/flow_store.c",
+    "start": "status->dirty |= s->requests_dirty;",
+    "end": "status->ready &= !status->service.isolated;"
+  },
+  {
+    "id": "durable-request-recovery-http-flush",
+    "title": "修复存储问题后，由管理员提交补写命令",
+    "summary": "POST /v1/recovery/flush 要求 admin，空 JSON 请求体映射到 persistence-flush",
+    "symbol": "Application.dispatch()",
+    "detail": "这个接口把当前状态重新保存。要查询原来的 (77, 1)，仍使用绑定客户端 77 的凭据。执行修复的管理员凭据可以属于另一个客户端。",
+    "file": "app/dppd-api/main.py",
+    "start": "if path in (\"/v1/recovery/flush\", \"/v1/recovery/retry\"):",
+    "end": "arguments = [\"persistence-flush\" if path.endswith(\"flush\") else \"flow-retry\"]"
+  },
+  {
+    "id": "durable-request-recovery-guard",
+    "title": "未就绪时等待 worker 停止，再执行恢复",
+    "summary": "服务未就绪且 worker 还在运行时，恢复操作返回 -EBUSY",
+    "symbol": "dppd_flow_management_handle()",
+    "detail": "管理层等主循环完成停止和注销读者。允许后，PERSISTENCE_FLUSH 调用存储的 flush 入口，FLOW_RETRY 则进入清理重试路径。",
+    "file": "lib/management/flow_management.c",
+    "start": "case DPPD_MANAGEMENT_PERSISTENCE_FLUSH:",
+    "end": ": dppd_flow_store_retry(flows->store);"
+  },
+  {
+    "id": "durable-request-recovery-flush",
+    "title": "在存储锁内补写当前配置",
+    "summary": "当前实例已建立且无关闭或残留状态时，可以重试写盘",
+    "symbol": "dppd_flow_store_flush()",
+    "detail": "原任务已应用，回执保留在内存中。补写进入 flush，遇到无法按补写恢复的关闭或残留状态仍返回 -EUCLEAN。",
+    "file": "lib/control/flow_store.c",
+    "start": "int dppd_flow_store_flush(struct dppd_flow_store *s)",
+    "end": "int rc = !s->status.ready || s->status.closing || s->status.residual ? -EUCLEAN : flush(s);"
+  },
+  {
+    "id": "durable-request-recovery-save",
+    "title": "同一份快照写入现有规则和原回执",
+    "summary": "保存成功后推进已保存版本，并清除配置和回执的待写状态",
+    "symbol": "flush()",
+    "detail": "先收取完成结果，再拍下当前规则快照并写完整配置。示例中第二次写盘失败后，补写保存现有规则 11 和原来的 DONE 回执，未产生新的创建任务。",
+    "file": "lib/control/flow_store.c",
+    "start": "static int flush(struct dppd_flow_store *s)",
+    "end": "s->requests_dirty = false;"
+  },
+  {
+    "id": "durable-request-recovery-workers",
+    "title": "由运行主循环根据就绪状态停止或启动 worker",
+    "summary": "状态恢复 ready 后，后续主循环可重新启动原有 worker",
+    "symbol": "dppd_managed_run()",
+    "detail": "写盘失败时先停止 worker。修复后主循环再次读取状态，ready 且 worker 尚未启动时调用 dppd_runtime_start()。规则配置仍是已应用的版本。",
+    "file": "lib/runtime/managed.c",
+    "start": "if (!status.ready && runtime.workers_started) {",
+    "end": "timeout_exit(rc, store);"
+  },
+  {
+    "id": "durable-request-recovery-proof",
+    "title": "用测试核对补写前后的同一个请求",
+    "summary": "先见已应用但未持久，补写后再查得到已应用且已持久",
+    "symbol": "test_flow_request.c",
+    "detail": "单测对完成后的写盘注入失败，第一次 request_get 返回 -EUCLEAN、applied=true 和 durable=false。恢复写盘后，用同一个 key 查询返回成功，applied 和 durable 都为真。",
+    "file": "tests/unit/test_flow_request.c",
+    "start": "assert(dppd_flow_store_request_get(store, request.key, &result) == -EUCLEAN && result.applied && !result.durable);",
+    "end": "assert(dppd_flow_store_request_get(store, request.key, &result) == 0 && result.applied && result.durable);"
+  },
+  {
+    "id": "durable-request-config-http",
+    "title": "从 HTTP 把两项配置放进同一个请求",
+    "summary": "POST /v1/configuration 要求管理员，并接收序号、配置版本和 changes",
+    "symbol": "Application.dispatch()",
+    "detail": "示例用绑定客户端 88 的管理员凭据提交序号 1，预期配置版本为 42。changes 同时包含新增计数器 800 和新增引用它的模板 2。网关准备的是 request-submit 88 1 flow-config-apply 42，加上它为本次请求生成的配置文件。",
+    "file": "app/dppd-api/main.py",
+    "start": "content = configuration_lines(value[\"changes\"])",
+    "end": "integer(value[\"revision\"])]"
+  },
+  {
+    "id": "durable-request-config-lines",
+    "title": "把 changes 转成 CLI 认识的配置行",
+    "summary": "先校验 1～8 个配置项，再按操作构造对应参数",
+    "symbol": "configuration_lines()",
+    "detail": "count_add 转成 count-add 800 0 ingress。template_add 转成 template-add，携带模板键 2、容量 8 和示例规则，示例动作包含 shared:800:0。这里处理的是两条定义；真正依模板创建规则 22 要另发 flow-create。",
+    "file": "app/dppd-api/main.py",
+    "start": "if operation == \"count_add\":",
+    "end": "lines.append(\" \".join(arguments))"
+  },
+  {
+    "id": "durable-request-config-temp",
+    "title": "网关写临时文件，调用结束后删除",
+    "summary": "同一批配置行通过一个由网关创建的临时文件传给 CLI",
+    "symbol": "Application.dispatch()",
+    "detail": "传给 dppctl 的参数以 flow-config-apply 42 <临时文件> 结尾。网关用 finally 删除临时文件；daemon 收到的是 CLI 已解析出的配置项。相同内容重发时，临时文件名可以不同。",
+    "file": "app/dppd-api/main.py",
+    "start": "descriptor, name = tempfile.mkstemp(prefix=\"dppd-api-config-\")",
+    "end": "os.unlink(name)"
+  },
+  {
+    "id": "durable-request-config-cli",
+    "title": "CLI 把文件逐项解析到 changes 数组",
+    "summary": "批次中的每一项都通过解析，调用方才会发送",
+    "symbol": "dppctl_config_build()",
+    "detail": "第 0 项是计数器 800，第 1 项是模板 2。每行解析出操作、对象键和参数，并存入下一个数组位置。某一行格式错误时，整个构造调用失败。",
+    "file": "app/dppctl/config_cli.c",
+    "start": "uint32_t slot = request->payload.flow_config_apply.count;",
+    "end": "return rc != 0 ? rc : request->payload.flow_config_apply.count == 0 ? -EINVAL : 0;"
+  },
+  {
+    "id": "durable-request-config-wrap",
+    "title": "把序号、预期版本和整批配置装进持久请求",
+    "summary": "外层包用 REQUEST_SUBMIT，操作类型是 CONFIGURE",
+    "symbol": "build_request()",
+    "detail": "持久请求保留 (88, 1)、expected_revision=42、count=2 以及两个结构化配置项。预期版本限制这批改动基于哪一版整份配置，序号标识这一批请求。",
+    "file": "app/dppctl/main.c",
+    "start": "if (inner.operation == DPPD_MANAGEMENT_FLOW_CONFIG_APPLY) {",
+    "end": "memcpy(r->payload.configuration, inner.payload.flow_config_apply.changes, sizeof(r->payload.configuration));"
+  },
+  {
+    "id": "durable-request-config-apply",
+    "title": "先保存受理回执，再在同一次调用里应用配置",
+    "summary": "CONFIGURE 分支把两项配置一起交给 configure_locked()",
+    "symbol": "dppd_flow_store_request()",
+    "detail": "收到全新的 (88, 1) 时先把 PENDING 回执写盘，成功后才进入这一分支。这里直接处理模板和共享计数器定义，不走普通规则创建的异步队列。回执保留两项配置的键和结果。",
+    "file": "lib/control/flow_store.c",
+    "start": "} else if (request->operation == DPPD_FLOW_REQUEST_CONFIGURE) {",
+    "end": "&configured, record);"
+  },
+  {
+    "id": "durable-request-config-preflight",
+    "title": "改动前先确认可写、任务空闲、配置版本匹配",
+    "summary": "有待处理规则任务返回 -EBUSY，预期版本与当前版本不一致返回 -ESTALE",
+    "symbol": "configure_locked()",
+    "detail": "只有预检通过，才开始从现有版本 42 构造候选 43。只要仍有任务或处于隔离状态，定义批次就得等到合适的时机。这里的 -ESTALE 指配置版本，与请求序号过期是两个不同判断。",
+    "file": "lib/control/flow_store.c",
+    "start": "struct dppd_flow_template_id prepared[64] = {{0}};",
+    "end": "rc = -EOVERFLOW;"
+  },
+  {
+    "id": "durable-request-config-zero-encoding",
+    "title": "编码原请求时保留零版本的含义",
+    "summary": "零版本表示引用同批待分配的计数器，编码单独标记这一点",
+    "symbol": "rule_bytes()",
+    "detail": "模板声明 shared:800:0。编码对规则副本设置临时值，同时把原先为零的动作记入 unresolved 位图。这样仍可比较原请求，后来填入实际版本 50 的配置不会改掉原回执的请求内容。",
+    "file": "lib/control/flow_request.c",
+    "start": "uint64_t unresolved = 0;",
+    "end": "number(data, offset, unresolved);"
+  },
+  {
+    "id": "durable-request-config-candidate",
+    "title": "先复制现有配置，再在候选配置里准备整批改动",
+    "summary": "根据旧版本 42 计算候选版本 43，准备成功后再创建对象",
+    "symbol": "configure_locked()",
+    "detail": "next 先复制已有定义，再把新模板和新计数器加到候选中。已有规则的匹配和动作保持原样。只有通过批次校验的候选配置才进入下一阶段。",
+    "file": "lib/control/flow_store.c",
+    "start": "next->revision = expected + 1U;",
+    "end": "rc = prepare_configuration(s, next, changes, count, result->generations);"
+  },
+  {
+    "id": "durable-request-config-generation",
+    "title": "给新共享计数器分配实际版本",
+    "summary": "计数器 800 取得示例版本 50，下一可用版本推进到 51",
+    "symbol": "prepare_configuration()",
+    "detail": "计数器定义的 ID 和版本都写入候选配置；新版本也留在结果数组的相同位置，供模板引用和回执读取。配置版本 43 是整批提交的版本，计数器版本 50 标识计数器 800 的这次创建。",
+    "file": "lib/control/flow_store.c",
+    "start": "generations[i] = next->shared_next_generation++;",
+    "end": "change->spec.count.port_id, change->spec.count.domain};"
+  },
+  {
+    "id": "durable-request-config-reference",
+    "title": "在候选模板里将 800:0 改成 800:50",
+    "summary": "按计数器 ID 查同一批的 COUNT_ADD，把其分配结果写入模板动作",
+    "symbol": "prepare_configuration()",
+    "detail": "先收集整批的新增与删除，再扫模板的共享计数动作。模板 2 只在找到这一批新增的计数器 800 时才能把零换成 50。已有计数器的精确引用需要同时匹配 ID 和版本。",
+    "file": "lib/control/flow_store.c",
+    "start": "if (action->type == DPPD_ACTION_SHARED_COUNT && action->conf.shared_count.generation == 0)",
+    "end": "action->conf.shared_count.generation = generations[i];"
+  },
+  {
+    "id": "durable-request-config-reserve",
+    "title": "实际创建之前保存下一可用版本",
+    "summary": "先把版本分配进度写进当前文件，再创建共享计数器与模板",
+    "symbol": "configure_locked()",
+    "detail": "这次写盘保留配置 42，更新的是计数器分配进度 51。后续创建失败时，重启也会避开已经分配出去的 50。看到分配进度已推进，仍要查回执与配置确认对象是否创建并应用。",
+    "file": "lib/control/flow_store.c",
+    "start": "if (next->shared_next_generation != s->state->shared_next_generation) {",
+    "end": "s->status.last_error = rc;"
+  },
+  {
+    "id": "durable-request-config-create",
+    "title": "先创建共享计数器，再创建引用它的模板",
+    "summary": "计数器 800 已可按 800:50 找到后，才实际创建模板 2",
+    "symbol": "configure_locked()",
+    "detail": "先执行所有 COUNT_ADD，再遍历候选模板。已有模板的句柄继续使用；新增模板传给 dppd_flow_template_create。两步成功后才推进服务配置版本。",
+    "file": "lib/control/flow_store.c",
+    "start": "rc = dppd_flow_shared_counts_replay_add(s->counts, &next->counts[n], &info);",
+    "end": "rc = dppd_flow_service_config_revision(s->service, expected);"
+  },
+  {
+    "id": "durable-request-config-integration",
+    "title": "集成用例从回执读取实际版本，再创建规则",
+    "summary": "(88, 1) 提交定义，(77, 3) 用实际版本和模板 2 创建规则 22",
+    "symbol": "m5_requests.py",
+    "detail": "用例文件的 shared:800:0 用于模板定义。拿到结果后，用返回的 count_generation 构造 flow-create 的实际引用。用例随后检查共享计数和重启后的回执。",
+    "file": "tests/integration/m5_requests.py",
+    "start": "configured = submit(88, 1, \"flow-config-apply\", revision, changes)",
+    "end": "created = submit(77, 3, \"flow-create\", 2, 0, \"apply-drop\", 22, 0, 0, f\"shared:800:{count_generation}\")"
+  },
+  {
+    "id": "durable-request-config-before-apply",
+    "title": "采用配置之前失败，先清理本批已创建的资源",
+    "summary": "登记新建模板和计数器的回收信息，保留之前的配置版本",
+    "symbol": "configure_locked()",
+    "detail": "如果创建模板 2 失败，计数器 800 可能已创建。把已建资源交给清理函数，成功后仍保持版本 42，applied 为 false。清理受阻时保留残留资源信息供稍后重试。",
+    "file": "lib/control/flow_store.c",
+    "start": "memcpy(s->retired_counts, created, sizeof(created));",
+    "end": "if (cleaned != 0)"
+  },
+  {
+    "id": "durable-request-config-adopt",
+    "title": "将候选配置切为当前配置并记下已应用",
+    "summary": "切换版本到 43，完成原请求 (88, 1) 的回执，再进行最终写盘",
+    "symbol": "configure_locked()",
+    "detail": "通过准备后把现有模板引用表换成 prepared，并用 next 更新当前配置。这个位置把 applied 置为 true，写下 DONE 和计数器实际版本。之后写盘再失败，也要按已应用看待。",
+    "file": "lib/control/flow_store.c",
+    "start": "memcpy(s->tables, prepared, sizeof(prepared));",
+    "end": "memcpy(receipt->result.generations, result->generations, sizeof(result->generations));"
+  },
+  {
+    "id": "durable-request-config-final-save",
+    "title": "保存新配置和回执后，再回收被替换的对象",
+    "summary": "写盘成功推进 durable_revision，随后才执行 cleanup_configuration()",
+    "symbol": "flush()",
+    "detail": "配置 43 已应用时，写盘失败会保留 43 的内存配置和 DONE 回执，可在排除存储故障后补写。若写盘成功而清理失败，则 43 已持久，残留旧对象仍要继续清理。两种路径都可能得到 -EUCLEAN。",
+    "file": "lib/control/flow_store.c",
+    "start": "int rc = snapshot(s);",
+    "end": "rc = cleanup_configuration(s);"
+  },
+  {
+    "id": "durable-request-config-fail-receipt",
+    "title": "采用之前失败时，将 PENDING 改为失败回执",
+    "summary": "批次失败结果保存到同一个请求编号下，原样重发仍可查询",
+    "symbol": "configure_locked()",
+    "detail": "如果批次未应用，这里记录 DONE、错误码和当前版本。结果里可能有事先分配的计数器版本，仍要结合 applied 和实际配置查询来判断是否生效。原回执已经标为 DONE 的成功路径不会进入这个判断。",
+    "file": "lib/control/flow_store.c",
+    "start": "if (receipt != NULL && receipt->result.phase == DPPD_FLOW_REQUEST_PENDING) {",
+    "end": "if (s->status.dirty || flush(s) != 0)"
+  },
+  {
+    "id": "durable-request-config-cleanup",
+    "title": "先销毁模板，再尝试删除共享计数器",
+    "summary": "模板可能还引用计数器，清理顺序和建立顺序相反",
+    "symbol": "cleanup_configuration()",
+    "detail": "只有待删模板全清理成功，才尝试移除旧共享计数器。出现残留时保存相应句柄并标为 residual，修复后走 flow-retry；重写配置文件本身无法释放这些对象。",
+    "file": "lib/control/flow_store.c",
+    "start": "static int cleanup_configuration(struct dppd_flow_store *s)",
+    "end": "s->configuration_residual = true;"
+  },
+  {
+    "id": "durable-request-config-fault-proof",
+    "title": "对照测试中三种 -EUCLEAN 的应用状态",
+    "summary": "准备失败未应用，写盘失败已应用未保存，回收失败已应用且已保存",
+    "symbol": "test_failures()",
+    "detail": "该单测直接调用配置入口，注入创建、同步或销毁故障。对照 result.applied、result.durable、当前版本和 residual 后，再分别选择保存修复或清理重试。",
+    "file": "tests/unit/test_flow_configuration.c",
+    "start": "fail_created = fail_destroy = true;",
+    "end": "fail_destroy = false;"
+  },
+  {
+    "id": "durable-request-config-query",
+    "title": "读原请求回执，再核对当前配置版本和定义",
+    "summary": "配置查询返回当前版本、已保存版本、待保存及残留状态",
+    "symbol": "dppd_flow_store_configuration()",
+    "detail": "先用客户端 88 的凭据查 /v1/requests/1。另查 GET /v1/configuration 对照当前对象和版本。回执回答这批请求当时的结果；当前配置回答模板 2 与计数器 800 现在是哪些定义。下一节继续看配置翻页时怎样固定版本。",
+    "file": "lib/control/flow_store.c",
+    "start": "int dppd_flow_store_configuration(struct dppd_flow_store *s, uint64_t expected, uint64_t after_table,",
+    "end": "page->shared_count = s->state->shared_count;"
+  },
+  {
+    "id": "durable-request-config-page-http",
+    "title": "续页带上第一页的配置版本和两个游标",
+    "summary": "HTTP 接收 revision、after_table 和 after_count，游标必须配合版本",
+    "symbol": "Application.dispatch()",
+    "detail": "第一页 GET /v1/configuration 可以省略参数。下一页用 GET /v1/configuration?revision=43&after_table=2&after_count=900，分别表示从模板键 2、计数器 ID 900 后接着读。只给游标会得到 HTTP 400。",
+    "file": "app/dppd-api/main.py",
+    "start": "fields(query, (), (\"revision\", \"after_table\", \"after_count\"))",
+    "end": "integer(query.get(\"after_count\", \"0\"))]"
+  },
+  {
+    "id": "durable-request-config-page-cli",
+    "title": "CLI 把版本和两个游标送给 daemon",
+    "summary": "预期版本缺省时用 UINT64_MAX 表示读取当前版本",
+    "symbol": "dppctl_config_build()",
+    "detail": "第一页 flow-config-get 默认从头读取当前配置。续页命令 flow-config-get 43 2 900 把预期版本和两个游标写进 flow_config_get。它们共同约束这次读取。",
+    "file": "app/dppctl/config_cli.c",
+    "start": "if ((argc == 1 || argc == 2 || argc == 4) && strcmp(argv[0], \"flow-config-get\") == 0) {",
+    "end": "decimal_range(argv[3], 0, UINT64_MAX - 1U, &request->payload.flow_config_get.after_count) != 0))"
+  },
+  {
+    "id": "durable-request-config-page-daemon",
+    "title": "查询参数交给受管配置存储",
+    "summary": "管理层原样传入 expected、after_table 和 after_count",
+    "symbol": "dppd_flow_management_handle()",
+    "detail": "daemon 调用 dppd_flow_store_configuration() 生成这一页的数据，再放入管理响应。读取配置定义和它的保存状态都从这里进入。",
+    "file": "lib/management/flow_management.c",
+    "start": "case DPPD_MANAGEMENT_FLOW_CONFIG_GET:",
+    "end": "&response->payload.flow_configuration);"
+  },
+  {
+    "id": "durable-request-config-page-revision",
+    "title": "先在锁内比版本，再读取这一页",
+    "summary": "预期 43 而当前已到 44 时返回 -ESTALE，请从新版本的第一页重读",
+    "symbol": "dppd_flow_store_configuration()",
+    "detail": "检查版本和复制页面共用同一把锁。结果中的 revision 是当前配置版本，durable_revision 是已确认写盘的版本，dirty、residual 另外说明保存和清理状态。每次读取拿的是检查时的当前配置。",
+    "file": "lib/control/flow_store.c",
+    "start": "int rc = expected != UINT64_MAX && expected != s->state->revision ? -ESTALE : 0;",
+    "end": "page->residual = s->status.residual;"
+  },
+  {
+    "id": "durable-request-config-page-tables",
+    "title": "模板独立翻页，每页最多 2 项",
+    "summary": "跳过小于等于 after_table 的键，next_table 记最后返回的键",
+    "symbol": "dppd_flow_store_configuration()",
+    "detail": "示例模板键按 1、2、4 排列。第一页返回 1 和 2，next_table=2，more_tables=true。用 2 续页时返回模板 4。游标是对象键，适合键值不连续的配置。",
+    "file": "lib/control/flow_store.c",
+    "start": "if (s->state->tables[i].key <= after_table)",
+    "end": "page->next_table = s->state->tables[i].key;"
+  },
+  {
+    "id": "durable-request-config-page-counts",
+    "title": "共享计数器独立翻页，每页最多 4 项",
+    "summary": "按 after_count 过滤，next_count 和 more_counts 独立计算",
+    "symbol": "dppd_flow_store_configuration()",
+    "detail": "示例计数器 ID 为 300、500、800、900、950。第一页返回前四项，next_count=900，more_counts=true。续页返回 950。模板和计数器可同时续读，判断结束时分别查看各自的 more 标志。",
+    "file": "lib/control/flow_store.c",
+    "start": "if (s->state->counts[i].id <= after_count)",
+    "end": "page->next_count = s->state->counts[i].id;"
+  },
+  {
+    "id": "durable-request-config-page-json",
+    "title": "从 JSON 回包取出下一页需要的值",
+    "summary": "用同一个 revision 带上两组游标，版本过期则重新读取",
+    "symbol": "dppctl_json_response()",
+    "detail": "读取 data.revision、next_table、next_count 和各自的 more 标志。某类对象已翻完时保留它的最后一个游标，继续翻另一类。若服务端返回 HTTP 409 / -ESTALE，从新版本的第一页重新建立两组游标。",
+    "file": "app/dppctl/json.c",
+    "start": "const struct dppd_flow_config_page *page = &response->payload.flow_configuration;",
+    "end": "page->table_count, page->shared_count);"
+  },
+  {
+    "id": "durable-request-config-rule-remove-http",
+    "title": "先提交使用模板 2 的规则删除请求",
+    "summary": "删除规则 22 要带规则自身的 generation，并确认任务已完成",
+    "symbol": "Application.dispatch()",
+    "detail": "如果规则 22 仍使用模板 2，先按规则的 ID 和精确版本提交删除，查该请求回执确认已经应用。计数器 800 的版本 50 只用于计数器操作。",
+    "file": "app/dppd-api/main.py",
+    "start": "elif path == \"/v1/rules/remove\":",
+    "end": "integer(value[\"queue\"], 0, 7), integer(value[\"id\"], 1), integer(value[\"generation\"], 1)]"
+  },
+  {
+    "id": "durable-request-config-remove-lines",
+    "title": "把模板删除和计数器删除放进同一批配置",
+    "summary": "template_delete 带模板键，count_delete 带计数器 ID 和精确版本",
+    "symbol": "configuration_lines()",
+    "detail": "管理员把 template_delete 2 与 count_delete 800 50 放入同一个 changes，并使用规则删除完成后的配置版本作为预期版本。模板的键 2 和计数器的版本 50 各自标识要删的对象。",
+    "file": "app/dppd-api/main.py",
+    "start": "elif operation == \"count_delete\":",
+    "end": "arguments = [\"template-delete\", integer(item[\"key\"], 1)]"
+  },
+  {
+    "id": "durable-request-config-template-reference",
+    "title": "模板仍被已安装规则使用时，配置批次返回 -EBUSY",
+    "summary": "检查每条已安装规则的 table_key 是否指向待删除模板",
+    "symbol": "prepare_configuration()",
+    "detail": "如果规则 22 的 table_key 仍为 2，就拒绝这批删除。规则删除完成后，这个检查通过，模板 2 才会从候选配置移除。",
+    "file": "lib/control/flow_store.c",
+    "start": "if (s->state->rules[r].table_key == change->key)",
+    "end": "memmove(next->tables + n, next->tables + n + 1, (--next->table_count - n) * sizeof(next->tables[0]));"
+  },
+  {
+    "id": "durable-request-config-count-version",
+    "title": "删除共享计数器时核对它的当前版本",
+    "summary": "版本与当前对象不一致时返回 -ESTALE",
+    "symbol": "prepare_configuration()",
+    "detail": "对 800 声明 expected_generation=50。只有当前定义确实是 800:50，才把它从候选配置的计数器列表移除。随后还要检查候选配置中的引用。",
+    "file": "lib/control/flow_store.c",
+    "start": "if (change->expected_generation != s->state->counts[slot].generation)",
+    "end": "(--next->shared_count - (uint32_t)n) * sizeof(next->counts[0]));"
+  },
+  {
+    "id": "durable-request-config-count-reference",
+    "title": "整批准备后，查还有哪些模板和规则引用计数器",
+    "summary": "剩余任一模板或规则仍引用 800，整批返回 -EBUSY",
+    "symbol": "prepare_configuration()",
+    "detail": "这一步扫描候选配置。模板 2 与计数器 800 可以同批删除，因为检查时模板 2 已从候选列表移除。若还有其他保留模板或规则引用 800，批次依然无法通过。",
+    "file": "lib/control/flow_store.c",
+    "start": "if (uses_count(&next->tables[t].spec.example, changes[i].key))",
+    "end": "qsort(next->tables, next->table_count, sizeof(next->tables[0]), compare_tables);"
+  },
+  {
+    "id": "durable-request-config-reference-test",
+    "title": "用现有断言核对活规则和配置引用如何阻止删除",
+    "summary": "单独删除仍有引用的模板或计数器，测试都得到 -EBUSY",
+    "symbol": "test_live()",
+    "detail": "实际测试使用模板 101 和计数器 99:50，先安装两条引用规则，再分别试删模板和计数器。两次都被拦截。这个例子的 101、99 对应学习示例的模板 2、计数器 800。",
+    "file": "tests/unit/test_flow_configuration.c",
+    "start": "changes[0] = (struct dppd_flow_config_change){.operation = DPPD_FLOW_CONFIG_TEMPLATE_DELETE, .key = 101};",
+    "end": "struct dppd_flow_remove_request remove = {1, installed.generations[0]};"
+  },
+  {
+    "id": "durable-request-config-stage-retired",
+    "title": "采用候选配置时登记待回收的模板和计数器",
+    "summary": "将消失的定义对应的真实对象分别放进 retired_tables 与 retired_counts",
+    "symbol": "configure_locked()",
+    "detail": "逻辑删除成功后，当前配置只保留候选里的定义。待销毁的模板句柄和计数器版本保留给 cleanup_configuration()，它会在配置保存后尝试实际回收。",
+    "file": "lib/control/flow_store.c",
+    "start": "s->retired_tables[t] = s->tables[t];",
+    "end": "*s->state = *next;"
+  },
+  {
+    "id": "durable-request-config-publish-remove",
+    "title": "受管规则删除通过软件匹配表批次发布",
+    "summary": "把规则 ID 和版本送给 change_batch()，replacement=NULL 表示删除",
+    "symbol": "software_publish()",
+    "detail": "规则 22 删除时，服务层把它转换为一项软件规则变更。变更里的 expected_generation 锁定旧对象代次，NULL 替换指针表示新表里移除此规则。",
+    "file": "lib/control/flow_service.c",
+    "start": "changes[i] = (struct dppd_software_change){job->requests[i].rule.id,",
+    "end": "return dppd_software_backend_change_batch(service->config.software, changes, job->result.count);"
+  },
+  {
+    "id": "durable-request-config-snapshot-remove",
+    "title": "从副本移除规则，旧快照还能给已有 worker 使用",
+    "summary": "复制当前表，清掉副本里的规则槽并归还副本对应的引用",
+    "symbol": "dppd_software_backend_change_batch()",
+    "detail": "新表不再持有规则 22。旧表尚未销毁，先前得到旧表的 worker 仍可按原动作处理这一轮报文。副本清槽时只归还它自身取得的引用。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "struct dppd_software_rule_object *object = &next->objects[slots[i]];",
+    "end": "--next->count;"
+  },
+  {
+    "id": "durable-request-config-snapshot-retire",
+    "title": "发布新表，给旧表留下 QSBR 回收标记",
+    "summary": "active 切到新表，旧表地址和 token 放入待回收记录",
+    "symbol": "publish_locked()",
+    "detail": "发布后，新进入的读者看到已经移除规则 22 的新表。旧表的 token 记录需要等待读者跨过的进度，回收器据此确认旧表可以销毁。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "previous = atomic_exchange_explicit(&backend->active, next, memory_order_release);",
+    "end": "retired->token = rte_rcu_qsbr_start(backend->qsbr);"
+  },
+  {
+    "id": "durable-request-config-worker-quiescent",
+    "title": "worker 处理完一轮后报告安全点",
+    "summary": "这一轮收包、规则匹配和计数都结束后，再报告旧指针不再使用",
+    "symbol": "worker.c",
+    "detail": "worker 扫描各网口队列，再用当前队列编号向软件匹配表报告静默点。该步骤记录读者进度；实际销毁由回收器执行。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_software_backend_worker_quiescent(runtime->software_backend, worker->queue_id);",
+    "end": "dppd_ipv4_router_reader_quiescent(runtime->ipv4_router, worker->queue_id);"
+  },
+  {
+    "id": "durable-request-config-qsbr",
+    "title": "读者尚未通过安全点时，先保留旧表",
+    "summary": "QSBR 检查未通过就留下记录，通过后才调用 snapshot_destroy()",
+    "symbol": "reclaim_locked()",
+    "detail": "检查使用非等待模式。worker 没到旧表的安全点时，这轮回收继续处理其他记录。相关在线读者都进到安全点，才把这一张旧表摘下来并销毁。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "if (rte_rcu_qsbr_check(backend->qsbr, retired->token, false) == 0) {",
+    "end": "snapshot_destroy(retired->snapshot, backend->capacity);"
+  },
+  {
+    "id": "durable-request-config-metrics-release",
+    "title": "最后一个快照引用归还后，解除共享计数绑定",
+    "summary": "snapshot_destroy() 逐槽归还引用，最后一个引用才释放 metrics 的共享租约",
+    "symbol": "metrics_put()",
+    "detail": "旧表可能仍持有规则 22 的 metrics，使计数器 800:50 还有引用。销毁可回收的旧表时逐槽调用 metrics_put()。引用数从 1 减到 0 时，它才解除共享绑定。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "if (metrics != NULL && atomic_fetch_sub_explicit(&metrics->references, 1, memory_order_acq_rel) == 1) {",
+    "end": "free(metrics);"
+  },
+  {
+    "id": "durable-request-config-count-in-use",
+    "title": "真实计数器还有引用时先保留对象",
+    "summary": "对象仍有引用返回 -EBUSY，清理层记录残留等待重试",
+    "symbol": "dppd_flow_shared_counts_remove()",
+    "detail": "配置可能已经保存，旧快照却暂时保留 800:50 的引用。计数器删除检查 references，返回的 -EBUSY 被清理层归为残留，管理请求因而可能返回 -EUCLEAN，即使已应用且已保存。",
+    "file": "lib/control/flow_shared_count.c",
+    "start": "if (object->info.references != 0) {",
+    "end": "if (object->uncertain || object->handle.opaque == NULL) {"
+  },
+  {
+    "id": "durable-request-config-readers-test",
+    "title": "测试先保留在线读者，再模拟它跨过安全点",
+    "summary": "读者仍在线时删除已经应用并持久，清理重试等读者退出后成功",
+    "symbol": "test_live()",
+    "detail": "测试故意让读者在规则删除后尚未报告安全点。删除模板和计数器得到 -EUCLEAN，但 applied 和 durable 都已经为真。报告安全点并注销读者后，flow-retry 重新执行清理并成功。",
+    "file": "tests/unit/test_flow_configuration.c",
+    "start": "assert(dppd_flow_store_configure(store, status.service.revision, changes, 2, &result) == -EUCLEAN);",
+    "end": "assert(dppd_flow_store_retry(store) == 0);"
+  },
+  {
+    "id": "durable-request-config-retry-cleanup",
+    "title": "用 flow-retry 继续回收已登记的残留",
+    "summary": "配置有残留且文件已保存时，再执行 cleanup_configuration()",
+    "symbol": "dppd_flow_store_retry()",
+    "detail": "受管恢复入口等 worker 停止后再允许重试。回收先尝试释放已安全的旧快照，再销毁模板，最后删除共享计数器。清理成功后，残留状态消失，原批次的已采用定义仍然有效。",
+    "file": "lib/control/flow_store.c",
+    "start": "int rc = s->configuration_residual && !s->status.dirty ? cleanup_configuration(s) : available(s);",
+    "end": "rc = dppd_flow_service_retry(s->service);"
+  },
+  {
+    "id": "durable-request-config-count-recreated",
+    "title": "同 ID 重建后，读回本次分配的新版本",
+    "summary": "再次新增 800 时取得下一可用代次，示例由 50 变为 51",
+    "symbol": "test_live()",
+    "detail": "删除完成后重新提交 count_add。若期间没有其他分配，800 的新版本为 51。实际测试用计数器 99 演示删除、旧版本查询失败，随后同 ID 新增获得 51。业务调用应以实际回执的版本为准。",
+    "file": "tests/unit/test_flow_configuration.c",
+    "start": "assert(dppd_flow_store_query_shared(store, 99, 50, &hits, &bytes) == -ESTALE);",
+    "end": "assert(dppd_flow_store_configure(store, result.revision, changes, 1, &result) == 0 && result.generations[0] == 51);"
+  },
+  {
+    "id": "durable-request-config-count-http",
+    "title": "查询指定计数器时带上精确版本",
+    "summary": "GET /v1/counts/800?generation=51 转成 shared-count-query 800 51",
+    "symbol": "Application.dispatch()",
+    "detail": "HTTP 查询用路径里的 ID 和参数里的 generation 共同定位对象。例中旧客户端如果还带 50，得到 -ESTALE / HTTP 409。拿到重建回执中的 51 后，用新版本读取新对象的累计值。",
+    "file": "app/dppd-api/main.py",
+    "start": "elif re.fullmatch(r\"/v1/counts/[0-9]+\", path):",
+    "end": "arguments = [\"shared-count-query\", integer(path.rsplit(\"/\", 1)[1], 1), integer(query[\"generation\"], 1)]"
+  },
+  {
+    "id": "durable-request-config-count-daemon",
+    "title": "管理查询先定位同一代计数器，再读取累计值",
+    "summary": "daemon 保持 ID 和预期版本，查对象信息后才查 hits 与 bytes",
+    "symbol": "dppd_flow_management_handle()",
+    "detail": "旧版本在读取对象信息时就可以返回 -ESTALE。查到精确对象后，查询接口仍带着同一对 ID 和版本读取计数。返回给调用方的对象信息也包含真实版本。",
+    "file": "lib/management/flow_management.c",
+    "start": "case DPPD_MANAGEMENT_SHARED_COUNT_QUERY: {",
+    "end": "&response->payload.shared_count_result.bytes);"
+  },
+  {
+    "id": "durable-request-config-count-exact",
+    "title": "按 ID 找对象，再用 generation 判断是不是同一代",
+    "summary": "800 当前已经是 51 时，800:50 的 exact() 比较失败",
+    "symbol": "exact()",
+    "detail": "ID 查找只找到当前占用这个 ID 的对象。版本检查还要求版本有效且完全相等。尚未重建因此找不到对象、或者已重建导致版本不同，都可返回 -ESTALE。",
+    "file": "lib/control/flow_shared_count.c",
+    "start": "static bool exact(const struct shared_object *object, uint64_t generation)",
+    "end": "return object != NULL && generation != 0 && generation != UINT64_MAX && object->info.spec.generation == generation;"
+  },
+  {
+    "id": "durable-request-config-count-query",
+    "title": "只有精确版本且没有残留，才读取计数",
+    "summary": "版本过期与对象残留分别得到 -ESTALE 和 -EUCLEAN",
+    "symbol": "dppd_flow_shared_counts_query()",
+    "detail": "重新创建后查询 800:51 才会走到该对象的 query 回调。版本不符就返回错误；即使版本正确，如果对象标记残留，也先返回 -EUCLEAN。查询成功才填充 hits 和 bytes。",
+    "file": "lib/control/flow_shared_count.c",
+    "start": "uint64_t found_hits = 0, found_bytes = 0;",
+    "end": "*bytes = found_bytes;"
+  },
+  {
+    "id": "durable-request-config-count-reuse-test",
+    "title": "测试验证同 ID 重建后，旧绑定和旧删除都被拒绝",
+    "summary": "旧版本不能绑定到新对象，也不能把这个新对象删除",
+    "symbol": "test_flow_shared_count.c",
+    "detail": "底层单测重建 ID 42 后，断言新版本比旧版本大。用旧版本的规则绑定计数器、用旧版本调用删除都返回 -ESTALE；用新版本才能删掉当前对象。",
+    "file": "tests/unit/test_flow_shared_count.c",
+    "start": "assert(info.spec.generation > old.spec.generation);",
+    "end": "assert(dppd_flow_shared_counts_remove(counts, 42, old.spec.generation) == -ESTALE);"
+  }
+]

@@ -133,7 +133,7 @@ fail:
     journal->faulted = true;
     return rc;
 }
-
+/** 读取当前保护记录对应的清理进度，没有日志时从 PENDING 开始 */
 int dppd_cleanup_journal_open(struct dppd_cleanup_journal *journal, const struct dppd_recovery_guard *guard,
     const struct dppd_recovery_scope *scope)
 {
@@ -186,7 +186,7 @@ int dppd_cleanup_journal_open(struct dppd_cleanup_journal *journal, const struct
         goto fail;
     }
     encode(journal, canonical);
-    /* 绑定字段必须与当前恢复事故完全相同，序号和进展槽位单独解码 */
+    /** 核对保护记录和会话，再逐条核对尝试编号并读取清理状态 */
     if (memcmp(bytes, canonical, 20) != 0 || get_u32_le(bytes + 20) != checksum(bytes) ||
         memcmp(bytes + 32, canonical + 32, 96) != 0 || get_u64_le(bytes + 24) == 0) {
         rc = -ESTALE;

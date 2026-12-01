@@ -633,9 +633,9 @@ int dppd_management_handle(struct dppd_control_service *control, const struct dp
             request->payload.rule_status.expected_generation, &response->payload.rule_status);
         break;
     case DPPD_MANAGEMENT_RULE_COUNT_QUERY:
-        /*
-         * COUNT 查询不改变 repository generation，也不重置 PMD counter
-         * hits/bytes 是否可用最终由目标 PMD 的 rte_flow_query() 决定
+        /**
+         * 查询指定规则版本的累计值，保留规则集合版本和驱动计数器
+         * 硬件 COUNT 要求驱动将 hits 与 bytes 同时标为有效
          */
         rc = dppd_control_query_count(control, request->payload.count_query.rule_id,
             request->payload.count_query.expected_generation, &response->payload.count);

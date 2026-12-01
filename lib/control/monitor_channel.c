@@ -308,7 +308,7 @@ static int authorize(struct dppd_monitor_server *server, const struct dppd_monit
     server->recovery_revision = recovery.revision;
     return 0;
 }
-
+/** 关闭旧租约的连接、保护记录描述符和 pidfd，清空对应的进程和版本 */
 static void release_recovery(struct dppd_monitor_server *server)
 {
     if (server->recovery_fd >= 0)
@@ -331,6 +331,11 @@ int dppd_monitor_server_poll(struct dppd_monitor_server *server, const struct dp
     int rc = dppd_recovery_now_ms(&now);
     if (rc != 0)
         return rc;
+    /**
+     * 先处理旧租约，再接收新申请
+     *   连接失效、收到意外数据，或无法确认清理进程仍存活 → 释放旧租约
+     *   下一次清理用自己的连接重新申请
+     */
     if (server->recovery_fd >= 0) {
         unsigned char byte;
         ssize_t size = recv(server->recovery_fd, &byte, 1, MSG_DONTWAIT);
@@ -551,7 +556,7 @@ void dppd_monitor_client_close(struct dppd_monitor_client *client)
         client->fd = -1;
     }
 }
-
+/** 核对监护会话和保护记录后申请独占清理租约，成功返回 0，失败返回负错误码 */
 int dppd_monitor_recovery_open(struct dppd_monitor_client *client, const char *path, struct dppd_recovery_guard *guard,
     uint64_t revision)
 {

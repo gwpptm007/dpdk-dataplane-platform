@@ -1,0 +1,282 @@
+[
+  {
+    "id": "vxlan-outer",
+    "title": "先读外层基本字段",
+    "summary": "基础解析成功后，再从已有的外层字段找到隧道",
+    "symbol": "dppd_packet_parse_buffer()",
+    "detail": "先把外层 IP 和 UDP 端口等字段写进 packet。函数仍返回基础解析结果，识别到的隧道有自己的状态字段。",
+    "file": "lib/dataplane/packet.c",
+    "start": "int rc = dppd_packet_parse_headers(data, available_len, packet_len, packet);",
+    "end": "return rc;"
+  },
+  {
+    "id": "vxlan-udp",
+    "title": "从 UDP 目的端口识别 VXLAN",
+    "summary": "外层 UDP 从偏移 34 开始，目的端口 4789 指向 VXLAN",
+    "symbol": "dppd_tunnel_parse_buffer()",
+    "detail": "无 VLAN 时以太网头 14 字节，IPv4 IHL=5 表示 20 字节。UDP 长度为 58，结束位置是 34 + 58 = 92。跳过 8 字节 UDP 头后，偏移 42 就是 VXLAN 头起点。",
+    "file": "lib/dataplane/tunnel.c",
+    "start": "uint32_t start = (uint32_t)packet->l2_len + packet->l3_len;",
+    "end": "return info->status = udp_tunnel(data, available, start, end, info);"
+  },
+  {
+    "id": "vxlan-bounds",
+    "title": "分别检查协议长度和可读范围",
+    "summary": "读取 VXLAN 头前，检查偏移 42 起的 8 字节",
+    "symbol": "require()",
+    "detail": "协议声明的 UDP 范围不够，返回 MALFORMED。UDP 范围足够，但当前可读字节不足，返回 UNSUPPORTED。",
+    "file": "lib/dataplane/tunnel.c",
+    "start": "static int require(uint32_t offset, uint32_t size, uint32_t available, uint32_t end)",
+    "end": "return DPPD_PARSE_OK;"
+  },
+  {
+    "id": "vxlan-header",
+    "title": "读取 VNI 并检查 I 位",
+    "summary": "VXLAN 头长 8 字节，内层以太网从偏移 50 开始",
+    "symbol": "udp_tunnel()",
+    "detail": "VXLAN 头内偏移 4～6 是 24 位 VNI。第 4～7 字节若为 00 00 2A 00，读为大端 32 位数后右移 8 位，得到 VNI 42。I 位有效时，解析器把内层识别为以太网。",
+    "file": "lib/dataplane/tunnel.c",
+    "start": "info->header_len = 8;",
+    "end": "info->inner_protocol = 0x6558;"
+  },
+  {
+    "id": "vxlan-offset",
+    "title": "计算内层以太网的起点和长度",
+    "summary": "头部相加找到起点，UDP 结束位置减起点得到内层长度",
+    "symbol": "info->inner_offset / inner_length",
+    "detail": "本例先跳过 14 字节外层以太网头、20 字节 IPv4 头、8 字节 UDP 头和 8 字节 VXLAN 头，得到整包偏移 50。UDP 在偏移 92 结束，所以内层长度为 92 - 50 = 42。",
+    "file": "lib/dataplane/tunnel.c",
+    "start": "/** 内层从隧道头后开始，结束位置沿用 UDP 声明的边界 */",
+    "end": "info->inner_length = end - info->inner_offset;"
+  },
+  {
+    "id": "vxlan-inner",
+    "title": "从偏移 50 再解析一次以太网",
+    "summary": "内层头部解析写入局部变量 inner",
+    "symbol": "parse_inner()",
+    "detail": "把 data + inner_offset 作为新起点，整包偏移 50 成为内层的偏移 0。VXLAN 的负载已有以太网头，直接走基础头部解析。",
+    "file": "lib/dataplane/tunnel.c",
+    "start": "struct dppd_packet inner;",
+    "end": "rc = dppd_packet_parse_headers(data + offset, readable, length, &inner);"
+  },
+  {
+    "id": "vxlan-copy",
+    "title": "复制内层需要的字段",
+    "summary": "内层解析成功后，复制地址、端口和 VLAN 等信息",
+    "symbol": "copy_inner()",
+    "detail": "copy_inner() 将 inner_valid 置为 true，并把局部 inner 的结果写进 packet.tunnel。内层解析的临时结构随后结束使用。",
+    "file": "lib/dataplane/tunnel.c",
+    "start": "static void copy_inner(struct dppd_tunnel_info *info, const struct dppd_packet *inner)",
+    "end": "info->inner_dst_port_be = inner->l4_dst_port_be;"
+  },
+  {
+    "id": "vxlan-fields",
+    "title": "在同一个 packet 中找到两层字段",
+    "summary": "外层 UDP 目的端口保存在 packet，内层端口保存在 packet.tunnel",
+    "symbol": "struct dppd_packet",
+    "detail": "外层目的端口 4789 写在 l4_dst_port_be，内层 UDP 的 1234 和 443 分别写在 tunnel.inner_src_port_be 和 tunnel.inner_dst_port_be，端口字段都以网络字节序保存。",
+    "file": "include/dppd/packet.h",
+    "start": "uint16_t l4_dst_port_be;",
+    "end": "struct dppd_tunnel_info tunnel;"
+  },
+  {
+    "id": "tunnel-worker-status",
+    "title": "在 worker 里对照两个解析结果",
+    "summary": "parsed 记录外层解析结果，packet.tunnel.status 记录隧道解析结果",
+    "symbol": "process_batch()",
+    "detail": "第 10.1 节的 VXLAN 报文若把 I 位清零，外层仍解析成功。同一个包使 tunnel_vxlan_packets 和 tunnel_unsupported 各加 1，rx_malformed 和 rx_unsupported 都不增加。",
+    "file": "lib/dataplane/worker.c",
+    "start": "int parsed = dppd_packet_parse_mbuf(rx[i], &packet);",
+    "end": "delta.rx_unsupported++;"
+  },
+  {
+    "id": "tunnel-worker-decision",
+    "title": "把外层结果交给转发判断",
+    "summary": "两条路径都接收 parsed 和外层 packet",
+    "symbol": "process_batch()",
+    "detail": "连接跟踪按配置决定是否接手。未接手时，worker 用同一个 parsed 和 packet 直接调用 routed_decide()。隧道统计已经在前面累计。",
+    "file": "lib/dataplane/worker.c",
+    "start": "bool tracked = runtime->conntrack != NULL &&",
+    "end": "routed_decide(runtime, ingress->port_id, parsed, &packet, &decision, &rule_counts);"
+  },
+  {
+    "id": "tunnel-policy-outer",
+    "title": "通过外层检查后再匹配软件规则",
+    "summary": "外层 MALFORMED 在入口丢弃，隧道错误单独计数",
+    "symbol": "dppd_pipeline_decide_counted()",
+    "detail": "对于外层 OK、隧道 UNSUPPORTED 的例子，外层判畸形分支跳过。若启用了软件规则，仍按外层字段匹配，例如 UDP 目的端口 4789。报文去向还取决于策略和出口。",
+    "file": "lib/dataplane/pipeline.c",
+    "start": "if (parse_status == DPPD_PARSE_MALFORMED) {",
+    "end": "dppd_software_backend_decide_counted(software_backend, ingress_port, packet, &software_decision, counts);"
+  },
+  {
+    "id": "geneve-udp",
+    "title": "从外层 UDP 目的端口找到 Geneve",
+    "summary": "目的端口 6081，跳过 UDP 头后进入 Geneve",
+    "symbol": "dppd_tunnel_parse_buffer()",
+    "detail": "继续使用无 VLAN 的外层 IPv4，UDP 起点为 34，Geneve 固定头从 42 开始。UDP 声明的长度给出隧道结束位置。",
+    "file": "lib/dataplane/tunnel.c",
+    "start": "uint16_t port = word(data + start + 2);",
+    "end": "return info->status = udp_tunnel(data, available, start, end, info);"
+  },
+  {
+    "id": "geneve-options",
+    "title": "用第一个字节算出选项区长度",
+    "summary": "首字节 0x02 表示版本 0，选项占 2 × 4 = 8 字节",
+    "symbol": "udp_tunnel()",
+    "detail": "高两位是版本，低六位是以 4 字节为单位的选项长度。先验证整个选项区，随后把 8 字节计入头长。协议类型字段用于区分内层以太网或原始 IP。",
+    "file": "lib/dataplane/tunnel.c",
+    "start": "if (data[start] >> 6 != 0)",
+    "end": "info->inner_protocol = word(data + start + 2);"
+  },
+  {
+    "id": "geneve-option-step",
+    "title": "每读完一项，移到下一项",
+    "summary": "本例的单项占 4 字节选项头加 4 字节数据",
+    "symbol": "udp_tunnel()",
+    "detail": "选项头的长度字段也以 4 字节为单位，这里的数据长度是 1 × 4。每项都要完整落在选项区，超过剩余范围返回 MALFORMED。",
+    "file": "lib/dataplane/tunnel.c",
+    "start": "for (uint32_t option = start + 8; option < start + info->header_len;) {",
+    "end": "option += size;"
+  },
+  {
+    "id": "geneve-critical",
+    "title": "基础头和选项都可能声明关键标志",
+    "summary": "基础头 C 位或任一选项类型的最高位都会设置 critical",
+    "symbol": "udp_tunnel()",
+    "detail": "基础头的 C 位记在 info->critical，遍历时再与每项类型的标志合并。任一位置指出关键选项，当前实现都会停止内层解析。",
+    "file": "lib/dataplane/tunnel.c",
+    "start": "info->critical = (data[start + 1] & 0x40U) != 0;",
+    "end": "info->critical |= (data[option + 2] & 0x80U) != 0;"
+  },
+  {
+    "id": "geneve-inner",
+    "title": "跳过选项后，从偏移 58 解析内层",
+    "summary": "本例内层起点是 42 + 8 + 8，关键选项会使内层解析跳过",
+    "symbol": "udp_tunnel()",
+    "detail": "先记录内层起点与长度。若 critical 为真，隧道状态返回 UNSUPPORTED，inner_valid 保持为假。普通选项区通过后，按协议类型进入 parse_inner()。",
+    "file": "lib/dataplane/tunnel.c",
+    "start": "/** 内层从隧道头后开始，结束位置沿用 UDP 声明的边界 */",
+    "end": "return parse_inner(data, available, info);"
+  },
+  {
+    "id": "gre-protocol",
+    "title": "从外层 IP 的协议号找到 GRE",
+    "summary": "协议号 47 进入 GRE，起点沿用外层 IP 头之后的位置",
+    "symbol": "dppd_tunnel_parse_buffer()",
+    "detail": "无 VLAN 的外层 IPv4 若头长为 20 字节，GRE 从 14 + 20 = 34 开始。这个分支直接进入 gre_tunnel()。",
+    "file": "lib/dataplane/tunnel.c",
+    "start": "if (packet->ip_protocol == 47) {",
+    "end": "return info->status = gre_tunnel(data, available, start, end, info);"
+  },
+  {
+    "id": "gre-head-length",
+    "title": "C、K、S 每个置位就加 4 字节",
+    "summary": "0xB000 设置 C/K/S，GRE 头长 4 + 4 + 4 + 4 = 16",
+    "symbol": "gre_tunnel()",
+    "detail": "代码检查支持的版本和标志，再读 C、K、S。基本头占 4 字节，三项都存在时内层从 34 + 16 = 50 开始。只有基本头时从 38 开始。",
+    "file": "lib/dataplane/tunnel.c",
+    "start": "uint16_t flags = word(data + start);",
+    "end": "rc = require(start, info->header_len, available, end);"
+  },
+  {
+    "id": "gre-optional-fields",
+    "title": "按 C、K、S 的顺序走可选字段",
+    "summary": "全开时，校验和及保留字段、Key、序号的整包起点分别是 38、42、46",
+    "symbol": "gre_tunnel()",
+    "detail": "先跳过 C 对应的四字节，再按 K 和 S 读取 Key 与序号。GRE 的 identifier 保存 Key。读取前已按计算出的完整头长检查边界。",
+    "file": "lib/dataplane/tunnel.c",
+    "start": "uint32_t field = start + 4 + 4 * info->has_checksum;",
+    "end": "info->sequence = number(data + field);"
+  },
+  {
+    "id": "gre-inner-offset",
+    "title": "用实际头长找到内层起点",
+    "summary": "用 GRE 起点加头长得到 inner_offset，沿用外层 IP 的结束位置",
+    "symbol": "gre_tunnel()",
+    "detail": "全开示例的内层起点为 50。GRE 头里的协议字段随后告诉 parse_inner()，从内层以太网头还是从原始 IP 开始读取。",
+    "file": "lib/dataplane/tunnel.c",
+    "start": "if (info->has_sequence)",
+    "end": "return parse_inner(data, available, info);"
+  },
+  {
+    "id": "gre-inner-ip",
+    "title": "原始 IP 用临时以太网头复用基础解析",
+    "summary": "0x0800 或 0x86dd 表示直接承载 IPv4 或 IPv6",
+    "symbol": "parse_inner()",
+    "detail": "临时缓冲区前 14 字节用作以太网头，先写协议类型，再接上内层 IP 字节给基础解析器。原帧继续交给外层处理路径。",
+    "file": "lib/dataplane/tunnel.c",
+    "start": "} else if (info->inner_protocol == 0x0800 || info->inner_protocol == 0x86dd) {",
+    "end": "rc = dppd_packet_parse_headers(scratch, readable + 14, length + 14, &inner);"
+  },
+  {
+    "id": "tunnel-stats-post",
+    "title": "一批处理结束后提交入口统计",
+    "summary": "把隧道增量记到入口网口，同时纳入 worker 汇总",
+    "symbol": "process_batch()",
+    "detail": "以初始计数为零为例，网口 0、队列 1 收到两个 VXLAN、一个 Geneve 和一个 GRE，其中一个 VXLAN 不支持解析内层。提交后入口记录这批的类型计数 2、1、1，以及 tunnel_unsupported=1。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_stats_add(&worker->port_stats[ingress - runtime->devices.ports], &delta);",
+    "end": "dppd_stats_add(&worker->stats, &delta);"
+  },
+  {
+    "id": "tunnel-stats-fields",
+    "title": "五个字段随公共清单一起声明",
+    "summary": "三种隧道分别计数，另有两个隧道解析状态计数",
+    "symbol": "DPPD_STATS_FIELDS",
+    "detail": "同一字段清单用于计数定义、累加、查询读取和输出。一个包可以同时被识别为 VXLAN，并计入 tunnel_unsupported。",
+    "file": "include/dppd/stats_values.h",
+    "start": "F(tunnel_vxlan_packets)   \\",
+    "end": "DPPD_STATS_FIELDS(DPPD_STATS_VALUE)"
+  },
+  {
+    "id": "tunnel-stats-query",
+    "title": "按网口和队列读取累计值",
+    "summary": "dppctl stats 0 1 只汇总网口 0、队列 1 的 port_stats",
+    "symbol": "dppd_runtime_stats_query()",
+    "detail": "本例的查询结果依次是 VXLAN 2、Geneve 1、GRE 1、malformed 0、unsupported 1。队列 0 另收的一个正常 VXLAN 不计入此查询。",
+    "file": "lib/runtime/runtime.c",
+    "start": "if (queue_id != DPPD_STATS_ALL && worker->queue_id != queue_id)",
+    "end": "dppd_stats_accumulate(total, &values);"
+  },
+  {
+    "id": "tunnel-stats-cli",
+    "title": "CLI 按字段名打印查询结果",
+    "summary": "公共清单展开成每个字段的一项输出",
+    "symbol": "DPPD_MANAGEMENT_STATS_QUERY",
+    "detail": "统计查询的回包携带累计值。dppctl 用同一份字段清单打印 tunnel_vxlan_packets 等五项，可以直接对照本次选中的网口和队列。",
+    "file": "app/dppctl/main.c",
+    "start": "case DPPD_MANAGEMENT_STATS_QUERY:",
+    "end": "DPPD_STATS_FIELDS(PRINT_STATS_FIELD)"
+  },
+  {
+    "id": "tunnel-stats-managed",
+    "title": "受管遥测复用按网口和队列的查询",
+    "summary": "/dppd/managed/stats,0,1 读取和 CLI 相同的筛选范围",
+    "symbol": "stats_callback()",
+    "detail": "回调先查询选中的累计值，成功后输出 port、queue、sampled_ms 和统计清单。采样时刻不同，累积计数也可能变化。",
+    "file": "lib/observability/production.c",
+    "start": "active == NULL ? -EAGAIN : dppd_runtime_stats_query(active->runtime, (uint16_t)port, (uint16_t)queue, &stats);",
+    "end": "DPPD_STATS_FIELDS(ADD_STAT)"
+  },
+  {
+    "id": "tunnel-stats-total",
+    "title": "普通遥测读取各 worker 的汇总",
+    "summary": "逐个读取 worker->stats 后求和",
+    "symbol": "dppd_runtime_stats_read()",
+    "detail": "新增到队列 0 的一个正常 VXLAN 会进入全局总数。本例全局五项依次是 3、1、1、0、1。",
+    "file": "lib/runtime/runtime.c",
+    "start": "void dppd_runtime_stats_read(const struct dppd_runtime *runtime, struct dppd_stats_values *total)",
+    "end": "dppd_stats_accumulate(total, &values);"
+  },
+  {
+    "id": "tunnel-stats-telemetry",
+    "title": "普通遥测输出全局累计值",
+    "summary": "/dppd/stats 直接使用各 worker 的统计总和",
+    "symbol": "stats_callback()",
+    "detail": "这个入口无需 port 和 queue 参数。回调用同一字段清单输出全局统计，返回的隧道错误计数与各格式计数可以同时增加。",
+    "file": "lib/observability/telemetry.c",
+    "start": "dppd_runtime_stats_read(active.runtime, &stats);",
+    "end": "DPPD_STATS_FIELDS(ADD_STATS)"
+  }
+]

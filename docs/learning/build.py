@@ -1,4 +1,4 @@
-import html, json, pathlib, re, subprocess, hashlib, os, sys
+import ast, html, json, pathlib, re, subprocess, hashlib, os, sys
 from source_audit import ROOT, OUT
 from notes import build_notes, note_href
 H=html.escape
@@ -13,6 +13,18 @@ def fname(file): return file.replace("/","__")+".html"
 def rel(path,base): return os.path.relpath(path,base).replace("\\","/")
 def function(file,fn):
     text=(ROOT/file).read_text(encoding="utf-8")
+    if file.endswith(".py"):
+        nodes = ast.parse(text, filename=file).body
+        owner, _, name = fn.rpartition(".")
+        if owner:
+            nodes = next((node.body for node in nodes if isinstance(node, ast.ClassDef) and node.name == owner), [])
+        for node in nodes:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
+                lines=text.splitlines(keepends=True)
+                start=sum(len(line) for line in lines[:node.lineno - 1])
+                end=sum(len(line) for line in lines[:node.end_lineno])
+                return text,start,end
+        raise ValueError((file,fn,"definition missing"))
     m=re.search(r"(?m)^[A-Za-z_][^\n;{}]*\b"+re.escape(fn)+r"\s*\([^;{}]*\)\s*\{",text)
     if not m: raise ValueError((file,fn,"definition missing"))
     end=text.find("\n}",m.start())+2
@@ -142,28 +154,80 @@ resume_href=note_href(progress["next"].get("href", caller_ref["sourceHref"]))
 evidence.extend([current_ref,next_ref,caller_ref])
 # Source links shared by the notes stay available after the current section changes.
 files.update({
+    "app/dppd-api/main.py",
+    "app/dppctl/json.c",
+    "app/dppctl/config_cli.c",
     "app/dppctl/conntrack_cli.c",
+    "app/dppctl/transfer_cli.c",
+    "app/dppd_monitor/main.c",
+    "app/dppd_recovery/main.c",
+    "app/dppd_scope/main.c",
     "include/dppd/capability.h",
+    "include/dppd/flow_state.h",
+    "include/dppd/management.h",
+    "include/dppd/age.h",
+    "include/dppd/packet.h",
+    "include/dppd/recovery_guard.h",
+    "include/dppd/runtime.h",
     "include/dppd/shared_count.h",
+    "include/dppd/stats.h",
+    "include/dppd/stats_values.h",
+    "include/dppd/transfer.h",
     "lib/control/async_flow.c",
+    "lib/control/age.c",
+    "lib/control/cleanup_journal.c",
+    "lib/control/flow_arp_codec.c",
+    "lib/control/flow_request.c",
+    "lib/control/flow_request_io.h",
     "lib/control/flow_service.c",
+    "lib/control/flow_shared_count.c",
+    "lib/control/flow_state.c",
     "lib/control/flow_store.c",
+    "lib/control/monitor_channel.c",
     "lib/control/planner.c",
+    "lib/control/recovery_cleanup.c",
+    "lib/control/recovery_delete.c",
+    "lib/control/recovery_guard.c",
+    "lib/control/recovery_plan.c",
+    "lib/control/recovery_scope.c",
     "lib/control/reset.c",
+    "lib/control/transfer.c",
+    "lib/dataplane/software_shared.c",
     "lib/dataplane/arp.c",
     "lib/dataplane/conntrack.c",
+    "lib/dataplane/nd6.c",
+    "lib/dataplane/tunnel.c",
     "lib/device/device.c",
     "lib/device/safety.c",
     "lib/device/topology.c",
     "lib/management/flow_management.c",
+    "lib/management/server.c",
+    "lib/observability/production.c",
+    "lib/observability/stats.c",
+    "lib/observability/telemetry.c",
     "lib/offload/async_flow.c",
     "lib/offload/capability.c",
     "lib/offload/compiled_flow.h",
     "lib/offload/rte_flow.c",
     "lib/offload/rte_flow_backend.c",
     "lib/offload/shared_count.c",
+    "lib/runtime/config.c",
+    "scripts/m3_hardware_peer.py",
+    "scripts/m5_deploy.py",
+    "scripts/m5_release.py",
+    "scripts/verify_m3_hardware.py",
     "lib/runtime/device_recovery.c",
+    "lib/runtime/managed.c",
+    "lib/runtime/runtime.c",
+    "tests/integration/managed_nd.py",
+    "tests/integration/m5_northbound.py",
+    "tests/integration/m5_requests.py",
     "tests/unit/test_flow_contract.c",
+    "tests/unit/test_flow_configuration.c",
+    "tests/unit/test_flow_management.c",
+    "tests/unit/test_flow_request.c",
+    "tests/unit/test_flow_shared_count.c",
+    "tests/unit/test_northbound.py",
 })
 # Source copies allow actual line anchors to work in an ordinary local browser
 (OUT/"sources").mkdir(exist_ok=True)
@@ -202,7 +266,72 @@ note_cards=[("4.1","连接跟踪怎样认出 UDP 回包","conntrack.md#41-连接
             ("8.2","收到 ARP 应答后，等待包怎样继续","ipv4-arp.md#82-收到-arp-应答后等待包怎样继续"),
             ("8.3","一直收不到 ARP 应答时，等待包怎样释放","ipv4-arp.md#83-一直收不到-arp-应答时等待包怎样释放"),
             ("8.4","已有的 ARP MAC 过期后怎样刷新","ipv4-arp.md#84-已有的-arp-mac-过期后怎样刷新"),
-            ("8.5","网口的本机 IPv4 地址怎样变为可用","ipv4-arp.md#85-网口的本机-ipv4-地址怎样变为可用")]
+            ("8.5","网口的本机 IPv4 地址怎样变为可用","ipv4-arp.md#85-网口的本机-ipv4-地址怎样变为可用"),
+            ("8.6","地址冲突后怎样重新检测","ipv4-arp.md#86-地址冲突后怎样重新检测"),
+            ("8.7","ARP 策略怎样写盘并随启动恢复","ipv4-arp.md#87-arp-策略怎样写盘并随启动恢复"),
+            ("8.8","怎样分页查看 ARP 邻居","ipv4-arp.md#88-怎样分页查看-arp-邻居"),
+            ("8.9","怎样判断 IPv4 卡在本机地址还是下一跳","ipv4-arp.md#89-怎样判断-ipv4-卡在本机地址还是下一跳"),
+            ("9.1","stats 怎样按网口和队列汇总统计","stats.md#91-stats-怎样按网口和队列汇总统计"),
+            ("9.2","管理命令和遥测各读哪份统计","stats.md#92-管理命令和遥测各读哪份统计"),
+            ("9.3","并发读取统计时怎样理解采样时间","stats.md#93-并发读取统计时怎样理解采样时间"),
+            ("9.4","怎样用周期统计日志算收发速率","stats.md#94-怎样用周期统计日志算收发速率"),
+            ("9.5","怎样从遥测区分空闲和卡住的 worker","stats.md#95-怎样从遥测区分空闲和卡住的-worker"),
+            ("9.6","worker 超时后，受管进程怎样退出","stats.md#96-worker-超时后受管进程怎样退出"),
+            ("9.7","业务进程异常退出后，监护进程怎样决定是否重启","stats.md#97-业务进程异常退出后监护进程怎样决定是否重启"),
+            ("9.8","恢复记录怎样决定业务是否可以重启","stats.md#98-恢复记录怎样决定业务是否可以重启"),
+            ("9.9","清理中断后，进度日志怎样续上","stats.md#99-清理中断后进度日志怎样续上"),
+            ("9.10","盘点结果怎样区分对象不存在和证据不足","stats.md#910-盘点结果怎样区分对象不存在和证据不足"),
+            ("9.11","怎样从恢复日志定位清理停在哪一步","stats.md#911-怎样从恢复日志定位清理停在哪一步"),
+            ("9.12","清理失败后，监护何时重试、何时停止","stats.md#912-清理失败后监护何时重试何时停止"),
+            ("9.13","清理进程退出后，监护怎样释放租约","stats.md#913-清理进程退出后监护怎样释放租约"),
+            ("9.14","拿到租约后，为什么删除前还要复核","stats.md#914-拿到租约后为什么删除前还要复核"),
+            ("9.15","内核确认删除后，为什么还要重新盘点","stats.md#915-内核确认删除后为什么还要重新盘点"),
+            ("9.16","全部清理完后，保护记录怎样放行业务重启","stats.md#916-全部清理完后保护记录怎样放行业务重启"),
+            ("10.1","一个 VXLAN 报文怎样分开解析内外层","tunnel.md#101-一个-vxlan-报文怎样分开解析内外层"),
+            ("10.2","隧道解析失败时，worker 怎样处理这个包","tunnel.md#102-隧道解析失败时worker-怎样处理这个包"),
+            ("10.3","Geneve 怎样跳过可变选项并找到内层","tunnel.md#103-geneve-怎样跳过可变选项并找到内层"),
+            ("10.4","GRE 怎样根据标志位算出内层偏移","tunnel.md#104-gre-怎样根据标志位算出内层偏移"),
+            ("10.5","隧道统计怎样从 worker 走到查询结果","tunnel.md#105-隧道统计怎样从-worker-走到查询结果"),
+            ("11.1","一条双向交换规则怎样展开成两条网卡规则","transfer.md#111-一条双向交换规则怎样展开成两条网卡规则"),
+            ("11.2","三个网口为什么要在同一个交换域","transfer.md#112-三个网口为什么要在同一个交换域"),
+            ("11.3","计划怎样检查冲突和版本","transfer.md#113-计划怎样检查冲突和版本"),
+            ("11.4","双向规则怎样整批安装","transfer.md#114-双向规则怎样整批安装"),
+            ("11.5","怎样用两条规则的 COUNT 验证转发方向","transfer.md#115-怎样用两条规则的-count-验证转发方向"),
+            ("11.6","双向规则共用 COUNT 后，怎样读出合计","transfer.md#116-双向规则共用-count-后怎样读出合计"),
+            ("11.7","两个方向怎样各自老化","transfer.md#117-两个方向怎样各自老化"),
+            ("11.8","双向规则怎样按版本整批删除","transfer.md#118-双向规则怎样按版本整批删除"),
+            ("11.9","程序重启后，共享计数器和规则怎样恢复","transfer.md#119-程序重启后共享计数器和规则怎样恢复"),
+            ("11.10","恢复中途失败，怎样撤销已创建的对象","transfer.md#1110-恢复中途失败怎样撤销已创建的对象"),
+            ("11.11","怎样区分规则命中、报文送达和绕过 worker","transfer.md#1111-怎样区分规则命中报文送达和绕过-worker"),
+            ("12.1","同一个受管规则请求重试时，怎样避免重复安装","durable-request.md#121-同一个受管规则请求重试时怎样避免重复安装"),
+            ("12.2","新请求怎样先写盘再执行","durable-request.md#122-新请求怎样先写盘再执行"),
+            ("12.3","程序重启后怎样处理 PENDING 和 DONE 回执","durable-request.md#123-程序重启后怎样处理-pending-和-done-回执"),
+            ("12.4","两次写盘之间崩溃，磁盘上会留下什么","durable-request.md#124-两次写盘之间崩溃磁盘上会留下什么"),
+            ("12.5","客户端怎样根据回执决定是否重试","durable-request.md#125-客户端怎样根据回执决定是否重试"),
+            ("12.6","HTTP 接口怎样复用持久请求","durable-request.md#126-http-接口怎样复用持久请求"),
+            ("12.7","网关超时后，怎样确认原请求的结果","durable-request.md#127-网关超时后怎样确认原请求的结果"),
+            ("12.8","回执过期后怎样核对现有规则","durable-request.md#128-回执过期后怎样核对现有规则"),
+            ("12.9","写盘修复后怎样确认原请求的结果","durable-request.md#129-写盘修复后怎样确认原请求的结果"),
+            ("12.10","模板和共享计数器怎样一起提交","durable-request.md#1210-模板和共享计数器怎样一起提交"),
+            ("12.11","模板怎样拿到共享计数器的实际版本","durable-request.md#1211-模板怎样拿到共享计数器的实际版本"),
+            ("12.12","批量配置失败后怎样确认哪些改动生效","durable-request.md#1212-批量配置失败后怎样确认哪些改动生效"),
+            ("12.13","配置分页怎样保证读的是同一版本","durable-request.md#1213-配置分页怎样保证读的是同一版本"),
+            ("12.14","删除模板和共享计数器前要检查哪些引用","durable-request.md#1214-删除模板和共享计数器前要检查哪些引用"),
+            ("12.15","规则已经删除，为什么还要等 worker","durable-request.md#1215-规则已经删除为什么还要等-worker"),
+            ("12.16","同一个计数器 ID 重建后，怎样识别旧版本","durable-request.md#1216-同一个计数器-id-重建后怎样识别旧版本"),
+            ("13.1","健康检查怎样判断数据面已就绪","managed-health.md#131-健康检查怎样判断数据面已就绪"),
+            ("13.2","怎样从健康响应看 worker 和网口链路","managed-health.md#132-怎样从健康响应看-worker-和网口链路"),
+            ("13.3","地址还在检测时，为什么 worker 仍在运行","managed-health.md#133-地址还在检测时为什么-worker-仍在运行"),
+            ("13.4","写盘异常时，健康检查怎样反映恢复过程","managed-health.md#134-写盘异常时健康检查怎样反映恢复过程"),
+            ("13.5","审计日志写不出去，为什么健康查询还能响应","managed-health.md#135-审计日志写不出去为什么健康查询还能响应"),
+            ("13.6","审计队列满了，哪些日志会被丢弃","managed-health.md#136-审计队列满了哪些日志会被丢弃"),
+            ("13.7","并发请求多时，网关怎样限制连接和读取","managed-health.md#137-并发请求多时网关怎样限制连接和读取"),
+            ("13.8","网关关停时，怎样收回连接和日志线程","managed-health.md#138-网关关停时怎样收回连接和日志线程"),
+            ("13.9","网关怎样选择 Unix socket 或 TCP 监听","managed-health.md#139-网关怎样选择-unix-socket-或-tcp-监听"),
+            ("13.10","TCP 监听怎样启用 TLS","managed-health.md#1310-tcp-监听怎样启用-tls"),
+            ("13.11","凭据文件怎样加载和轮换","managed-health.md#1311-凭据文件怎样加载和轮换"),
+            ("13.12","daemon 重启后，网关怎样重新查到原回执","managed-health.md#1312-daemon-重启后网关怎样重新查到原回执"),
+            ("14.1","发布目录怎样让 daemon 和网关使用同一套程序","managed-release.md#141-发布目录怎样让-daemon-和网关使用同一套程序")]
 for id,title,href in [(id,title,rel(path,OUT)) for id,title,path in allpages]+note_cards:
     status=progress["sections"][id]
     cards+='<a class="card entry" href="'+H(note_href(href))+'"><h2>'+H(id+" "+title)+'</h2><p class="study-status">'+H(status["status"])+'</p><p>'+H(status["detail"])+'</p></a>'

@@ -278,7 +278,7 @@ int dppd_arp_create_policy(struct dppd_arp **result, const struct dppd_arp_polic
     *result = table;
     return 0;
 }
-
+/** 校验版本并发布整份 ARP 策略，成功后重新检测本机地址，失败返回负错误码 */
 int dppd_arp_replace(struct dppd_arp *table, const struct dppd_arp_policy *policy, bool reset_neighbors,
     uint64_t expected_epoch, uint64_t expected_revision, uint64_t now, int (*publish)(void *), void *context)
 {
@@ -300,7 +300,7 @@ int dppd_arp_replace(struct dppd_arp *table, const struct dppd_arp_policy *polic
     else if (publish != NULL)
         rc = publish(context);
     if (rc == 0) {
-        /** 回调成功前不动旧对象，成功后把旧等待包交给候选析构，地址和 mutex 始终保持不变 */
+        /** 发布成功 → 清旧邻居并装入 TENTATIVE 地址 → 解锁后释放旧等待包 */
         memcpy(candidate->waiting, table->waiting, sizeof(table->waiting));
         memset(table->waiting, 0, sizeof(table->waiting));
         memset(table->entries, 0, sizeof(table->entries));
@@ -645,6 +645,10 @@ void dppd_arp_status(struct dppd_arp *table, struct dppd_arp_status *status)
     }
     pthread_mutex_unlock(&table->lock);
 }
+/**
+ * 按邻居 ID 升序取 after 之后的一页，结果写入 page
+ * 续页 → 校验 epoch 和 revision → 匹配才扫描，失配返回 -ESTALE
+ */
 static int list_neighbors(struct dppd_arp *table, uint64_t after, uint64_t epoch, uint64_t revision,
     bool guarded, struct dppd_arp_page *page)
 {
@@ -665,6 +669,7 @@ static int list_neighbors(struct dppd_arp *table, uint64_t after, uint64_t epoch
         uint32_t position = 0;
         while (position < page->count && page->entries[position].id < entry->id)
             position++;
+        /** 满页时只保留最小的 8 个 ID，较大的记录留给后续页 */
         if (page->count == DPPD_ARP_PAGE_SIZE) {
             page->more = true;
             if (position == page->count)
@@ -690,6 +695,7 @@ int dppd_arp_list_guarded(struct dppd_arp *table, uint64_t after, uint64_t epoch
     return list_neighbors(table, after, epoch, revision, true, page);
 }
 
+/** 校验版本后清动态邻居，管理入口一并释放等待包，保留本机地址状态 */
 static int flush_neighbors(struct dppd_arp *table, uint64_t epoch, uint64_t revision, bool guarded)
 {
     if (table == NULL)

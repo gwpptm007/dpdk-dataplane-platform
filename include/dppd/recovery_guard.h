@@ -100,11 +100,13 @@ struct dppd_recovery_port {
 struct dppd_recovery_record {
     uint32_t format;
     uint64_t revision;
+    /** 已登记的网口数，对应 ports 数组 */
     uint32_t count;
     char state_path[DPPD_STATE_PATH_CAPACITY];
     struct dppd_recovery_port ports[DPPD_MAX_PORTS];
-    /** 只复用已成功删除的槽位，仍可能有残留的记录不可被覆盖 */
+    /** 最近一次分配的尝试编号 */
     uint64_t last_attempt;
+    /** 已记录的尝试槽位数，包含已移除且可复用的记录 */
     uint32_t attempt_count;
     struct dppd_recovery_attempt attempts[DPPD_RECOVERY_ATTEMPT_LIMIT];
     /** v6 在首次安装前保存监护会话，旧格式为零，清理后仍保留必须启用监护的格式约束 */

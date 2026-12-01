@@ -474,7 +474,7 @@ static bool shared_references_valid(const struct dppd_rule *rules, uint32_t coun
     }
     return true;
 }
-
+/** 快照保存对象身份、安装端口和规则域，当前累计值由驱动维护 */
 static void encode_shared_spec(const struct dppd_shared_count_spec *spec, uint8_t *output)
 {
     memset(output, 0, DPPD_SNAPSHOT_V5_SHARED_SIZE);

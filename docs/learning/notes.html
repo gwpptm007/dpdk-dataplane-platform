@@ -44,6 +44,12 @@ th { background:#eaf2fb; }
 <a href="#hardware-rules">硬件规则</a>
 <a href="#project-review">源码复盘</a>
 <a href="#ipv4-arp">IPv4 动态 ARP</a>
+<a href="#stats">报文收发统计</a>
+<a href="#tunnel">隧道报文解析</a>
+<a href="#transfer">网卡交换规则</a>
+<a href="#durable-request">受管规则请求</a>
+<a href="#managed-health">受管数据面的健康与就绪</a>
+<a href="#managed-release">受管实例的发布与切换</a>
 <a href="#mbuf">mbuf 内存池与收发</a>
 <a href="#rules">规则管理原理</a></div></nav>
 <main><article class="note" id="conntrack"><details class="contents"><summary>本篇目录</summary><div class="toc">
@@ -2098,7 +2104,7 @@ worker.state=RUNNING     → 对应 worker 已进入可运行状态
 </code></pre>
 <p>stop_signal 供主线程检查，worker 读取的是 runtime.stop_requested。主线程负责把退出请求传到 worker，不能把设置信号标志理解为 worker 已经退出</p>
 <h3 id="startup--telemetry-在这里提供什么">telemetry 在这里提供什么</h3>
-<p><a href="../../lib/observability/telemetry.c#L596">dppd_telemetry_register</a> 注册项目的只读诊断命令，例如：</p>
+<p><a href="sources/lib__observability__telemetry.c.html#L596">dppd_telemetry_register</a> 注册项目的只读诊断命令，例如：</p>
 <table>
 <thead>
 <tr>
@@ -2253,9 +2259,9 @@ poll 返回非 0 → main 跳出循环 → 停止并清理
 <p>发现恢复状态后暂停继续接收，是为了先停止 worker，再允许后续清理残留对象；这个恢复分支下一段展开</p>
 <h3 id="startup--为什么还要检查一次设备">为什么还要检查一次设备</h3>
 <p><a href="sources/app__dppd__main.c.html#L714">请求之后的设备复查</a> 用来处理请求执行期间出现的移除或复位事件。循环开头已经检查过，不代表后面的操作期间设备状态不会改变</p>
-<p>随后 <a href="../../lib/control/age.c#L68">AGE 轮询</a> 限量查看带 AGE 动作的规则，确认已过期才调用正式删除流程，连同持久化和资源释放一起处理。查询失败会记录错误，并安排后续重试；main 不因这个返回值直接跳出，后续仍检查恢复状态</p>
+<p>随后 <a href="sources/lib__control__age.c.html#L68">AGE 轮询</a> 限量查看带 AGE 动作的规则，确认已过期才调用正式删除流程，连同持久化和资源释放一起处理。查询失败会记录错误，并安排后续重试；main 不因这个返回值直接跳出，后续仍检查恢复状态</p>
 <h3 id="startup--这份查询副本与-worker-匹配表有什么关系">这份查询副本与 worker 匹配表有什么关系</h3>
-<p><a href="../../lib/observability/telemetry.c#L659">dppd_telemetry_publish_rules</a> 生成的是规则、操作指标和恢复状态等诊断资料，供 telemetry 查询线程读取。它不会把规则安装到网卡，也不会替换 worker 用于逐包匹配的表</p>
+<p><a href="sources/lib__observability__telemetry.c.html#L659">dppd_telemetry_publish_rules</a> 生成的是规则、操作指标和恢复状态等诊断资料，供 telemetry 查询线程读取。它不会把规则安装到网卡，也不会替换 worker 用于逐包匹配的表</p>
 <pre><code class="language-text">主线程执行规则操作
   ├─ 软件匹配表或网卡规则 → 决定业务包怎样处理
   └─ 更新 control 中的规则记录和指标
@@ -2363,7 +2369,7 @@ break;
 <p>正常退出时管理 socket 已经关闭，往下走到 cleanup_management 会再次调用 stop。函数看到 <code>server-&gt;started</code> 已清除就返回，所以两条路径能共用这段代码</p>
 <h3 id="startup--为什么先清规则再关网口">为什么先清规则，再关网口</h3>
 <p><a href="sources/lib__control__control.c.html#L451">dppd_control_fini</a> 关闭路由服务，在恢复状态允许且配置待保存时尝试补存，再清理已安装的网卡规则和共享对象。网卡规则的销毁仍需访问驱动，所以安排在网口关闭之前。完成后释放软件匹配表和规则记录。路由或网卡规则清理失败会提前返回，main 会把退出结果记为失败</p>
-<p>软件匹配表的最终销毁要求 worker 已停止。普通模式关闭了 worker 等待超时，因此即使某个工作函数返回错误，主线程也会等其余已提交任务全部返回，再记录失败并进入清理。托管模式若等到配置的期限仍有任务在运行，就以失败状态直接退出。 <a href="sources/lib__runtime__runtime.c.html#L46">普通模式的超时设置</a> · <a href="../../lib/runtime/managed.c#L25">托管模式的超时退出</a></p>
+<p>软件匹配表的最终销毁要求 worker 已停止。普通模式关闭了 worker 等待超时，因此即使某个工作函数返回错误，主线程也会等其余已提交任务全部返回，再记录失败并进入清理。托管模式若等到配置的期限仍有任务在运行，就以失败状态直接退出。 <a href="sources/lib__runtime__runtime.c.html#L46">普通模式的超时设置</a> · <a href="sources/lib__runtime__managed.c.html#L25">托管模式的超时退出</a></p>
 <h3 id="startup--为什么关闭一个网口后池还要等">为什么关闭一个网口后，池还要等</h3>
 <p><a href="sources/lib__runtime__runtime.c.html#L485">dppd_runtime_destroy</a> 先销毁自己持有的邻居表和会话表。以 ND 为例，等待下一跳 MAC 的报文仍由 ND 表持有，销毁表时会把这些 mbuf 归还。随后 runtime 调用 <a href="sources/lib__device__device.c.html#L1026">dppd_devices_stop</a></p>
 <pre><code class="language-text">例：port 0 和 port 1 共用一个 NUMA 节点的 mbuf 池
@@ -2373,7 +2379,7 @@ break;
 </code></pre>
 <p>设备清理先注销仍可能使用设备结构的事件回调，再核对设备身份、停止并关闭网口。最后的 <a href="sources/lib__device__device.c.html#L1118">all_closed 判断</a> 决定能否释放池。至此，普通路径已从启动准备、并行运行读到退出。配置 <code>flow_state_path</code> 时，main 会走另一条入口 <code>dppd_managed_run()</code>，可从分流处对照学习</p>
 <h2 id="startup--从-main-进入统一配置模式">从 main 进入统一配置模式</h2>
-<p>上一段已经把普通路径读到退出。回到参数解析之后，<code>--flow-state</code> 的值写入 <code>config.flow_state_path</code>。只要这个字段非空，main 就校验配置并交给 <code>dppd_managed_run()</code>，它返回后 main 进入 EAL 清理。两条路径在这里分开。 <a href="../../lib/runtime/config.c#L441">参数写入</a> · <a href="sources/app__dppd__main.c.html#L438">main 分流</a></p>
+<p>上一段已经把普通路径读到退出。回到参数解析之后，<code>--flow-state</code> 的值写入 <code>config.flow_state_path</code>。只要这个字段非空，main 就校验配置并交给 <code>dppd_managed_run()</code>，它返回后 main 进入 EAL 清理。两条路径在这里分开。 <a href="sources/lib__runtime__config.c.html#L441">参数写入</a> · <a href="sources/app__dppd__main.c.html#L438">main 分流</a></p>
 <table>
 <thead>
 <tr>
@@ -2395,7 +2401,7 @@ break;
 </tr>
 </tbody>
 </table>
-<p>两条路径都调用 <code>dppd_runtime_init()</code> 准备网口、队列和 mbuf 池，再调用 <code>dppd_runtime_start()</code> 提交 worker。统一配置模式依然使用 Unix socket，换的是请求处理对象。打开 <code>--managed-routing</code> 后，再按统一配置接上路由、连接跟踪、ARP 和 ND。 <a href="../../lib/runtime/managed.c#L124">恢复后准备 runtime</a> · <a href="../../lib/runtime/managed.c#L190">管理入口</a> · <a href="../../lib/runtime/managed.c#L199">提交 worker</a></p>
+<p>两条路径都调用 <code>dppd_runtime_init()</code> 准备网口、队列和 mbuf 池，再调用 <code>dppd_runtime_start()</code> 提交 worker。统一配置模式依然使用 Unix socket，换的是请求处理对象。打开 <code>--managed-routing</code> 后，再按统一配置接上路由、连接跟踪、ARP 和 ND。 <a href="sources/lib__runtime__managed.c.html#L124">恢复后准备 runtime</a> · <a href="sources/lib__runtime__managed.c.html#L190">管理入口</a> · <a href="sources/lib__runtime__managed.c.html#L199">提交 worker</a></p>
 <h3 id="startup--为什么同一个文件读两次">为什么同一个文件读两次</h3>
 <pre><code class="language-text">--flow-state /path/m4.state
   → flow_state_load：先核对是否为软件模式，文件的 port_id 是否列在 --ports 中
@@ -2404,8 +2410,8 @@ break;
   → 从 store 读出正式配置，再核对模式和端口
   → runtime_init：准备网口和队列
 </code></pre>
-<p>第一次读取只是预检。预检后到拿锁前，文件可能已更新，所以正式打开后再核对模式和端口。比如进程以 <code>--ports 0,1</code> 启动，文件指定端口 1 可以通过端口检查，指定端口 2 则返回 <code>-ENOTSUP</code>。当前这个入口只接受软件模式的文件。 <a href="../../lib/runtime/managed.c#L74">dppd_managed_run</a> · <a href="sources/lib__control__flow_store.c.html#L480">加锁并重读</a></p>
-<p><code>--flow-state</code> 与普通路径的规则、路由和恢复文件路径互斥，由参数校验直接拒绝混用。读到这里，可以把 <code>flow_state_path</code>、<code>state</code> 和 <code>store</code> 分开看。前者是文件路径，<code>state</code> 是读出来的配置，<code>store</code> 持有正式加载的配置、恢复后的对象与文件锁。下一段沿 <code>dppd_flow_store_open()</code> 查看磁盘上的规则怎样重建成 worker 能查询的匹配表。 <a href="../../lib/runtime/config.c#L496">启动参数校验</a></p>
+<p>第一次读取只是预检。预检后到拿锁前，文件可能已更新，所以正式打开后再核对模式和端口。比如进程以 <code>--ports 0,1</code> 启动，文件指定端口 1 可以通过端口检查，指定端口 2 则返回 <code>-ENOTSUP</code>。当前这个入口只接受软件模式的文件。 <a href="sources/lib__runtime__managed.c.html#L74">dppd_managed_run</a> · <a href="sources/lib__control__flow_store.c.html#L480">加锁并重读</a></p>
+<p><code>--flow-state</code> 与普通路径的规则、路由和恢复文件路径互斥，由参数校验直接拒绝混用。读到这里，可以把 <code>flow_state_path</code>、<code>state</code> 和 <code>store</code> 分开看。前者是文件路径，<code>state</code> 是读出来的配置，<code>store</code> 持有正式加载的配置、恢复后的对象与文件锁。下一段沿 <code>dppd_flow_store_open()</code> 查看磁盘上的规则怎样重建成 worker 能查询的匹配表。 <a href="sources/lib__runtime__config.c.html#L496">启动参数校验</a></p>
 <h2 id="startup--从配置文件重放软件规则">从配置文件重放软件规则</h2>
 <p><code>dppd_managed_run()</code> 调用 <code>dppd_flow_store_open()</code> 打开配置文件，再由 <code>build()</code> 恢复表和规则。表按文件中的配置建好后，规则按安装队列分批重放。 <a href="sources/lib__control__flow_store.c.html#L535">调用 build</a> · <a href="sources/lib__control__flow_store.c.html#L340">build</a></p>
 <pre><code class="language-text">文件中一条规则
@@ -2422,14 +2428,14 @@ wait_internal → 按任务编号取结果；任务未完成时推进服务后�
 </code></pre>
 <p>以只包含 UDP 9000 的那批为例，<code>wait_internal()</code> 返回 0 说明已经取到结果，调用方仍要检查 <code>result.applied</code>。这个检查决定能否继续恢复。 <a href="sources/lib__control__flow_store.c.html#L466">提交与检查</a> · <a href="sources/lib__control__flow_store.c.html#L149">等待与取回结果</a></p>
 <p>软件模式还有最后一步。每批成功时，服务先恢复规则记录和版本。等所有批次完成，<code>dppd_flow_service_replay_end()</code> 才把完整规则集合交给 <code>dppd_software_backend_restore()</code>，统一构建并发布 CPU 查包用的匹配表。 <a href="sources/lib__control__flow_service.c.html#L588">批次完成时恢复规则记录</a> · <a href="sources/lib__control__flow_service.c.html#L1074">结束重放时构建软件匹配表</a></p>
-<p>接着回到 <code>dppd_managed_run()</code>，从 <code>dppd_flow_store_software(store)</code> 看重放结果怎样交给 worker。 <a href="../../lib/runtime/managed.c#L182">取得匹配表</a></p>
+<p>接着回到 <code>dppd_managed_run()</code>，从 <code>dppd_flow_store_software(store)</code> 看重放结果怎样交给 worker。 <a href="sources/lib__runtime__managed.c.html#L182">取得匹配表</a></p>
 <h2 id="startup--重放出来的匹配表怎样交给-worker">重放出来的匹配表怎样交给 worker</h2>
 <p>规则快照发布后，<code>dppd_managed_run()</code> 从 <code>store</code> 取出维护快照的 <code>software</code> 对象地址，检查有效后写入 <code>runtime.software_backend</code>，随后启动 worker。赋值只复制指针，多个 worker 通过各自的 <code>worker-&gt;runtime</code> 读到同一个地址。 <a href="sources/lib__control__flow_store.c.html#L1065">取地址</a> · <a href="sources/lib__runtime__runtime.c.html#L158">写入 runtime</a> · <a href="sources/lib__runtime__runtime.c.html#L77">worker 持有 runtime 指针</a></p>
 <pre><code class="language-text">启动时   &amp;store-&gt;software → runtime.software_backend
 收包时   worker-&gt;runtime → runtime.software_backend → software.active → 当前规则快照
 退出时   请求并等待 worker 停止 → 清除 runtime 借用的匹配表地址 → 关闭 store
 </code></pre>
-<p><code>software</code> 和 <code>active</code> 是两层。<code>software</code> 对象由 <code>store</code> 持有，里面的 <code>active</code> 指向当前规则快照。之后发布新规则时，可以更新 <code>active</code>，worker 仍通过原来的 <code>software</code> 地址读当前快照。正常退出时主线程先等 worker 退出，清除 <code>runtime</code> 对匹配表和路由器的引用，再关闭 <code>store</code>。 <a href="sources/lib__dataplane__software_backend.c.html#L1303">发布后的快照读取</a> · <a href="../../lib/runtime/managed.c#L242">等待 worker</a> · <a href="../../lib/runtime/managed.c#L257">清除借用的引用</a></p>
+<p><code>software</code> 和 <code>active</code> 是两层。<code>software</code> 对象由 <code>store</code> 持有，里面的 <code>active</code> 指向当前规则快照。之后发布新规则时，可以更新 <code>active</code>，worker 仍通过原来的 <code>software</code> 地址读当前快照。正常退出时主线程先等 worker 退出，清除 <code>runtime</code> 对匹配表和路由器的引用，再关闭 <code>store</code>。 <a href="sources/lib__dataplane__software_backend.c.html#L1303">发布后的快照读取</a> · <a href="sources/lib__runtime__managed.c.html#L242">等待 worker</a> · <a href="sources/lib__runtime__managed.c.html#L257">清除借用的引用</a></p>
 <p>用同一条 UDP 9000 规则对照。假设一个正常 IPv4/UDP 包从该规则适用的入口收到，未启用连接跟踪。<code>process_batch()</code> 解析后，把当前包的 <code>packet</code> 交给 <code>routed_decide()</code>。它再把 <code>runtime-&gt;software_backend</code>、入口号和 <code>packet</code> 传给 <code>dppd_pipeline_decide_counted()</code>。进入软件规则分支后，分类函数读取 <code>active</code>，开始用这次启动恢复的快照匹配当前包。 <a href="sources/lib__dataplane__worker.c.html#L401">进入决策</a> · <a href="sources/lib__dataplane__worker.c.html#L126">传入同一个地址</a> · <a href="sources/lib__dataplane__pipeline.c.html#L40">开始查规则</a></p>
 <p>命中 <code>DROP + COUNT</code> 和释放 <code>rx[i]</code> 可回看 <a href="software-rules/software-rules-learning.html">1.3 软件规则</a> 与 <a href="packet-path/software-packet-learning.html">1.1 收发与归属</a>。后续从同一个 <code>process_batch()</code> 进入 <a href="notes.html#conntrack">4.1 连接跟踪怎样认出 UDP 回包</a>。</p>
 <h2 id="startup--怎么对应到代码">怎么对应到代码</h2>
@@ -3074,6 +3080,28 @@ dppctl apply-filter 20 0 0   udp any any any 9000 drop
 <li><a href="#ipv4-arp--本机地址未就绪时worker-处理哪些包">本机地址未就绪时，worker 处理哪些包</a></li>
 </ul>
 </li>
+<li><a href="#ipv4-arp--86-地址冲突后怎样重新检测">8.6 地址冲突后怎样重新检测</a><ul>
+<li><a href="#ipv4-arp--清缓存后本机地址还在冲突状态">清缓存后，本机地址还在冲突状态</a></li>
+<li><a href="#ipv4-arp--替换策略成功后本机地址重新开始检测">替换策略成功后，本机地址重新开始检测</a></li>
+</ul>
+</li>
+<li><a href="#ipv4-arp--87-arp-策略怎样写盘并随启动恢复">8.7 ARP 策略怎样写盘并随启动恢复</a><ul>
+<li><a href="#ipv4-arp--已应用和已保存是两个结果">已应用和已保存是两个结果</a></li>
+<li><a href="#ipv4-arp--写文件经过哪几步">写文件经过哪几步</a></li>
+<li><a href="#ipv4-arp--重启从配置重建一张空运行表">重启从配置重建一张空运行表</a></li>
+</ul>
+</li>
+<li><a href="#ipv4-arp--88-怎样分页查看-arp-邻居">8.8 怎样分页查看 ARP 邻居</a><ul>
+<li><a href="#ipv4-arp--第一页返回什么第二页带什么">第一页返回什么，第二页带什么</a></li>
+<li><a href="#ipv4-arp--翻页期间表变了怎么办">翻页期间表变了怎么办</a></li>
+</ul>
+</li>
+<li><a href="#ipv4-arp--89-怎样判断-ipv4-卡在本机地址还是下一跳">8.9 怎样判断 IPv4 卡在本机地址还是下一跳</a><ul>
+<li><a href="#ipv4-arp--情况一本机地址未就绪">情况一，本机地址未就绪</a></li>
+<li><a href="#ipv4-arp--情况二本机地址已就绪下一跳还在等-mac">情况二，本机地址已就绪，下一跳还在等 MAC</a></li>
+<li><a href="#ipv4-arp--用统计确认业务包走了哪条分支">用统计确认业务包走了哪条分支</a></li>
+</ul>
+</li>
 </ul>
 </li>
 </ul>
@@ -3191,7 +3219,1827 @@ PROBE      开始广播探测，业务包仍可用旧 MAC
 <li><strong>ARP 控制包先处理。</strong> worker 保留 ARP 接收入口，这样待检测期间也能发现冲突。<code>dppd_arp_input()</code> 只为 <code>PREFERRED</code> 的目标地址学习邻居或生成应答；发下一跳请求时，<code>tick</code> 选用该出口配置中的第一个本机地址，也要求它为 <code>PREFERRED</code>。 <a href="sources/lib__dataplane__worker.c.html#L364">ARP 接收顺序</a> · <a href="sources/lib__dataplane__arp.c.html#L418">学习和应答条件</a> · <a href="sources/lib__dataplane__arp.c.html#L540">请求的源地址</a></li>
 <li><strong>IPv4 业务包用整口判断。</strong> <code>dppd_arp_port_ready()</code> 检查该网口配置的所有本机地址。任一地址待检测或冲突，入口收到的 IPv4 业务包就释放；已经选好这个出口且决定转发的包会被改为 <code>ARP_NOT_READY</code> 丢弃。来自其他入口、仍在等待动态 MAC 的包沿用 8.1～8.3 的等待逻辑。IPv6 有独立的 ND 检查。 <a href="sources/lib__dataplane__arp.c.html#L358">整口就绪判断</a> · <a href="sources/lib__dataplane__worker.c.html#L370">IPv4 入口检查</a> · <a href="sources/lib__dataplane__worker.c.html#L143">IPv4 出口检查</a></li>
 </ul>
-<p>下一节从冲突后的配置更新接着看，比较清空 ARP 邻居缓存和替换本机地址策略分别会改变什么。 <a href="sources/lib__control__flow_store.c.html#L1726">替换策略入口</a></p></div></article>
+<p>下一节从冲突后的配置更新接着看，比较清空 ARP 邻居缓存和替换本机地址策略分别会改变什么。 <a href="sources/lib__control__flow_store.c.html#L1727">替换策略入口</a></p>
+<h2 id="ipv4-arp--86-地址冲突后怎样重新检测">8.6 地址冲突后怎样重新检测</h2>
+<p>沿用网口 1。刚才发生冲突的是本机地址 <code>198.51.100.1</code>，它的 <code>DUPLICATE</code> 状态在 <code>table-&gt;locals</code>。前面学到的下一跳 <code>198.51.100.2</code> 的 MAC 在 <code>table-&gt;entries</code>。先把这两块数据对上，就能看懂清缓存和改地址为什么有不同结果。 <a href="sources/lib__dataplane__arp.c.html#L38">本机地址与邻居表</a></p>
+<h3 id="ipv4-arp--清缓存后本机地址还在冲突状态">清缓存后，本机地址还在冲突状态</h3>
+<p>执行 <code>arp-flush</code> 时，管理入口调用 <code>dppd_arp_flush_guarded()</code>。它检查查询时拿到的 <code>epoch</code> 和邻居版本，成功后清空 <code>entries</code>，摘下 <code>waiting</code> 中仍由队列持有的 <code>mbuf</code>，再在锁外释放。<code>locals</code> 仍保留原状态，所以 <code>.1</code> 依然是 <code>DUPLICATE</code>。 <a href="sources/lib__management__flow_management.c.html#L188">管理入口</a> · <a href="sources/lib__dataplane__arp.c.html#L699">清缓存和释放等待包</a></p>
+<h3 id="ipv4-arp--替换策略成功后本机地址重新开始检测">替换策略成功后，本机地址重新开始检测</h3>
+<p>假设管理员已确认网口 1 要改成 <code>198.51.100.3</code>。<code>arp-replace</code> 交的是整份 ARP 策略，包含各网口的本机地址及 <code>reachable_ms</code>。在线管理入口先停止并等待 worker，避免它手里还拿着从旧等待队列取出的包。然后 <code>arp_replace_locked()</code> 检查全局配置版本，结合当前路由校验新策略，最后调用 <code>dppd_arp_replace()</code>。 <a href="sources/lib__management__flow_management.c.html#L119">等待 worker 停止</a> · <a href="sources/lib__management__flow_management.c.html#L264">ARP 更新入口</a> · <a href="sources/lib__control__flow_store.c.html#L1727">校验并调用替换函数</a></p>
+<pre><code class="language-text">用新策略建 candidate → 本机地址初始为 TENTATIVE
+  → 检查 ARP 表的 epoch 和邻居版本
+  → 检查是否允许清理旧邻居和等待包
+  → arp_publish 成功 → 清旧邻居，把新 locals 装进原来的 ARP 表
+  → 解锁 → 销毁 candidate，释放已移交给它的旧等待包
+</code></pre>
+<p>如果版本对不上，返回 <code>-ESTALE</code>。<code>reset_neighbors=false</code> 且还有动态邻居或等待包，返回 <code>-EBUSY</code>。<code>true</code> 允许清理这些数据，版本仍须匹配。即使旧表已空，只要替换成功，整份策略中的本机地址都会从 <code>TENTATIVE</code> 开始，包括仍用原 IP 的地址。worker 恢复后，队列 0 的 <code>dppd_arp_tick()</code> 接着跑 8.5 的探测和通告。 <a href="sources/lib__dataplane__arp.c.html#L294">版本和清理条件</a> · <a href="sources/lib__control__flow_store.c.html#L1714">发布回调</a> · <a href="sources/lib__dataplane__arp.c.html#L302">装入新地址和释放旧包</a> · <a href="sources/lib__runtime__managed.c.html#L214">恢复 worker</a></p>
+<p>下一节跟到 <code>finish_replacement()</code>，看运行中的策略已经切换时，怎样判断新配置也已写盘，以及下次启动会恢复哪些内容。 <a href="sources/lib__control__flow_store.c.html#L1593">替换回执与保存</a></p>
+<h2 id="ipv4-arp--87-arp-策略怎样写盘并随启动恢复">8.7 ARP 策略怎样写盘并随启动恢复</h2>
+<p>接着用 8.6 的例子，把网口 1 的本机地址换成 <code>198.51.100.3</code>。<code>dppd_arp_replace()</code> 成功时，内存里的策略和 ARP 表已经切换。现在顺着 <code>arp_replace_locked()</code> 的最后一行往下看，确认新配置有没有写进 <code>--flow-state</code> 文件。 <a href="sources/lib__control__flow_store.c.html#L1740">替换结束的位置</a></p>
+<h3 id="ipv4-arp--已应用和已保存是两个结果">已应用和已保存是两个结果</h3>
+<p><code>finish_replacement()</code> 先根据替换返回值填写 <code>applied</code>，再调用 <code>flush()</code> 保存配置和终态回执。<code>request_result()</code> 根据配置和回执还有没有待写内容计算 <code>durable</code>。假设全局配置从 41 更新到 42，持久化成功后 <code>durable_revision</code> 才跟上 42。 <a href="sources/lib__control__flow_store.c.html#L1593">登记应用结果</a> · <a href="sources/lib__control__flow_store.c.html#L215">更新已保存版本</a> · <a href="sources/lib__control__flow_store.c.html#L1550">生成返回给客户端的回执</a></p>
+<pre><code class="language-text">内存切换完成 → applied = true，revision = 42
+  → 写盘成功 → durable = true，durable_revision = 42
+  → 写盘失败 → durable = false，记录 dirty 和错误码
+</code></pre>
+<p>如果切换后写盘失败，回执会保留 <code>applied=true</code>，并带 <code>durable=false</code>，外层请求返回 <code>-EUCLEAN</code>。新策略留在内存里，但是 worker 不会恢复转发。存储恢复后可以执行 <code>persistence-flush</code> 补写当前状态，主循环在管理状态重新就绪后恢复 worker。 <a href="sources/lib__control__flow_store.c.html#L1550">失败时的回执</a> · <a href="sources/lib__management__flow_management.c.html#L339">补写入口</a> · <a href="sources/lib__runtime__managed.c.html#L214">恢复 worker 的条件</a></p>
+<h3 id="ipv4-arp--写文件经过哪几步">写文件经过哪几步</h3>
+<p><code>dppd_flow_state_write()</code> 编码完整配置，先写同目录临时文件并 <code>fsync</code>，再用 <code>rename</code> 替换目标文件，最后 <code>fsync</code> 父目录。目录同步也成功才报告写盘成功。替换之前失败，旧文件还在。替换成功、目录同步失败时，文件名已指向新文件，但掉电后是否还在无法确认。 <a href="sources/lib__control__flow_state.c.html#L841">文件写入顺序</a></p>
+<h3 id="ipv4-arp--重启从配置重建一张空运行表">重启从配置重建一张空运行表</h3>
+<p>文件记录 ARP 的 <code>generation</code>、本机 IPv4 地址、网口、VLAN 和 <code>reachable_ms</code>。启动时，<code>dppd_flow_store_open()</code> 加锁读出配置。网口初始化后，<code>dppd_flow_store_arp_bind()</code> 把配置和当前设备的 MAC 一起传给 <code>dppd_arp_create_policy()</code>。 <a href="sources/lib__control__flow_state.c.html#L398">ARP 策略编码</a> · <a href="sources/lib__control__flow_arp_codec.c.html#L7">本机地址字段</a> · <a href="sources/lib__control__flow_store.c.html#L489">读取文件</a> · <a href="sources/lib__runtime__managed.c.html#L154">绑定当前网口</a></p>
+<pre><code class="language-text">文件中的 .3 和 VLAN + 当前网口 MAC
+  → 新建 ARP 表，生成新的 neighbor_epoch
+  → .3 从 TENTATIVE 开始，等 worker 重新探测和通告
+  → 动态邻居表、等待队列从空开始，由后续流量重新学习
+</code></pre>
+<p>因此，<code>.3</code> 能随配置恢复，上次进程的邻居 MAC、冲突检测进度和业务 <code>mbuf</code> 都属于运行状态。 <a href="sources/lib__control__flow_store.c.html#L883">从策略新建运行表</a> · <a href="sources/lib__dataplane__arp.c.html#L238">初始化空表和运行身份</a></p>
+<p>下一节沿着新生成的 <code>neighbor_epoch</code> 看 <code>arp-list</code>，弄清邻居分页为什么要带上身份和版本。 <a href="sources/lib__dataplane__arp.c.html#L692">分页入口</a></p>
+<h2 id="ipv4-arp--88-怎样分页查看-arp-邻居">8.8 怎样分页查看 ARP 邻居</h2>
+<p>8.7 刚重启时邻居表是空的。假设 worker 随后逐渐学到了十条动态邻居。现在用 <code>dppctl arp-list</code> 查看它们。命令经管理面和 <code>dppd_flow_store_arp_list()</code>，最终进入 <code>list_neighbors()</code>。 <a href="sources/app__dppctl__conntrack_cli.c.html#L290">解析命令参数</a> · <a href="sources/lib__management__flow_management.c.html#L183">管理面分发</a> · <a href="sources/lib__dataplane__arp.c.html#L652">读取邻居表</a></p>
+<h3 id="ipv4-arp--第一页返回什么第二页带什么">第一页返回什么，第二页带什么</h3>
+<p>每页最多 8 条。邻居 ID 在建条目时递增，数组空槽可以复用，因此查询按 <code>id</code> 升序取记录。从 <code>after=0</code> 开始时，空槽的 <code>id=0</code> 会一并跳过。 <a href="sources/lib__dataplane__arp.c.html#L123">分配邻居 ID</a> · <a href="sources/lib__dataplane__arp.c.html#L665">扫描与插入</a></p>
+<pre><code class="language-text">表中有效 ID（按槽位）   44  20  22  25  28  31  33  37  41  46
+
+dppctl arp-list
+  第 1 页              20  22  25  28  31  33  37  41
+  next-id=41  more=yes  revision=73  epoch=9001
+
+dppctl arp-list 41 73 9001
+  第 2 页              44  46
+  next-id=46  more=no   revision=73  epoch=9001
+</code></pre>
+<p><code>next_id</code> 是这一页最后一条的 ID，下次作为 <code>after</code>，只取比它大的记录。<code>more</code> 决定是否还要翻页。例子中先扫到 <code>44</code>，再扫到 <code>20</code> 时，<code>memmove()</code> 把 <code>44</code> 向右挪一格，让 <code>20</code> 插在前面。等候选凑满 8 条后，扫到 <code>41</code> 会把最大的 <code>44</code> 挤出本页。 <a href="sources/lib__dataplane__arp.c.html#L669">保留最小的 8 条</a> · <a href="sources/lib__dataplane__arp.c.html#L682">回传最后一个 ID</a> · <a href="sources/app__dppctl__conntrack_cli.c.html#L422">命令输出</a></p>
+<h3 id="ipv4-arp--翻页期间表变了怎么办">翻页期间表变了怎么办</h3>
+<table>
+<thead>
+<tr>
+<th>参数</th>
+<th>管什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>after</code></td>
+<td>从哪条 ID 之后开始</td>
+</tr>
+<tr>
+<td><code>epoch</code></td>
+<td>是否还是同一张 ARP 运行表，重启重建会生成新值</td>
+</tr>
+<tr>
+<td><code>revision</code></td>
+<td>ARP 运行态版本是否仍与上一页一致，例如新建邻居或状态切换会推进版本</td>
+</tr>
+</tbody>
+</table>
+<p>函数每次在同一把锁内读取版本和复制一页结果，两次命令之间 worker 仍可更新表。若第二页还带 <code>73</code>，此时邻居状态切换使版本变成 <code>74</code>，就返回 <code>-ESTALE</code>，从第一页重新查。只有 <code>after</code>、缺少身份或版本的续页返回 <code>-EINVAL</code>。这个校验按版本判断；记录中的部分计时字段可以在版本相同的情况下更新，例如业务查找会刷新 <code>used_ms</code>。 <a href="sources/lib__dataplane__arp.c.html#L653">参数与版本检查</a> · <a href="sources/lib__dataplane__arp.c.html#L115">状态切换推进版本</a> · <a href="sources/lib__dataplane__arp.c.html#L467">查找时更新 used_ms</a></p>
+<p>下一节把 <code>ready</code>、<code>arp-status</code> 和 <code>arp-list</code> 放在一起看，定位 IPv4 业务包卡在本机地址未就绪，还是卡在下一跳解析。 <a href="sources/lib__management__flow_management.c.html#L82">汇总 ARP 就绪原因</a></p>
+<h2 id="ipv4-arp--89-怎样判断-ipv4-卡在本机地址还是下一跳">8.9 怎样判断 IPv4 卡在本机地址还是下一跳</h2>
+<p>沿用入口网口 0、出口网口 1 的例子。路由选出下一跳 <code>198.51.100.2</code>，网口 1 配置的本机地址是 <code>198.51.100.1</code>。同样看到业务包没转发，先看 <code>.1</code> 能不能用，再查 <code>.2</code> 的 MAC 是否已解析。下面两段是按源码字段整理的示例输出。 <a href="sources/lib__dataplane__worker.c.html#L123">IPv4 决策入口</a></p>
+<h3 id="ipv4-arp--情况一本机地址未就绪">情况一，本机地址未就绪</h3>
+<pre><code class="language-text">dppctl ready
+  ready=no  reasons=arp-not-ready
+
+dppctl arp-status
+  local port=1  address=198.51.100.1  state=tentative
+</code></pre>
+<p><code>ready</code> 汇总所有受管网口的健康状态。启用 ARP 时，任何配置的本机地址处于 <code>tentative</code> 或 <code>duplicate</code>，都会加上 <code>arp-not-ready</code>。它只告诉你存在这个原因，用 <code>arp-status</code> 的 <code>port</code>、<code>address</code>、<code>state</code> 才能找到具体地址。worker 会继续处理 ARP 控制包，地址检测需要它收发报文。 <a href="sources/lib__management__flow_management.c.html#L76">健康原因的来源</a> · <a href="sources/app__dppctl__main.c.html#L1392">输出原因名称</a> · <a href="sources/app__dppctl__conntrack_cli.c.html#L412">输出本机地址状态</a></p>
+<p>业务包按实际经过的网口检查。入口本机地址未就绪时，worker 在查规则和路由前释放包。路由已允许转发的包，如果出口未就绪，也会丢弃。这两条路径都计入 <code>arp_not_ready_drops</code>。 <a href="sources/lib__dataplane__worker.c.html#L370">入口检查</a> · <a href="sources/lib__dataplane__worker.c.html#L143">出口检查</a> · <a href="sources/lib__dataplane__worker.c.html#L437">出口拒绝的计数</a></p>
+<h3 id="ipv4-arp--情况二本机地址已就绪下一跳还在等-mac">情况二，本机地址已就绪，下一跳还在等 MAC</h3>
+<pre><code class="language-text">dppctl arp-status
+  local port=1  address=198.51.100.1  state=preferred
+
+dppctl arp-list
+  neighbor port=1  address=198.51.100.2  state=incomplete
+</code></pre>
+<p>看 <code>arp-list</code> 时，用出口网口和<strong>下一跳 IP</strong>对上条目。<code>incomplete</code> 表示还没取得 MAC，查询返回 <code>-EAGAIN</code>，worker 尝试暂存原包。<code>failed</code> 表示本轮探测失败，冷却期间新的业务包查询该邻居时仍按 <code>NO_NEIGHBOR</code> 丢弃。单条动态邻居失败不会设置 <code>arp-not-ready</code>。另外，<code>stale</code>、<code>delay</code> 和 <code>probe</code> 阶段仍可能拿到旧 MAC。 <a href="sources/app__dppctl__conntrack_cli.c.html#L422">打印邻居状态</a> · <a href="sources/lib__dataplane__arp.c.html#L467">查询返回值</a> · <a href="sources/lib__dataplane__worker.c.html#L132">处理查询结果</a></p>
+<p>两种状态也能同时出现。出口本机地址仍在检测时，缺 MAC 的包可以先进入等待队列，出口检查只在决定为 <code>FORWARD</code> 时执行。队列里的包能否继续推进，还要看发探测所用的本机地址是否就绪。 <a href="sources/lib__dataplane__worker.c.html#L132">出口检查顺序</a> · <a href="sources/lib__dataplane__arp.c.html#L538">探测前的本机地址检查</a></p>
+<h3 id="ipv4-arp--用统计确认业务包走了哪条分支">用统计确认业务包走了哪条分支</h3>
+<table>
+<thead>
+<tr>
+<th>观察值</th>
+<th>什么时候变化</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>arp-status</code> 的 <code>pending</code></td>
+<td>当前仍在 ARP 等待队列里的包数</td>
+</tr>
+<tr>
+<td><code>stats</code> 的 <code>arp_queued</code></td>
+<td>成功暂存一次就增加，重试再次入队也会增加</td>
+</tr>
+<tr>
+<td><code>stats</code> 的 <code>arp_queue_drops</code></td>
+<td>暂存失败，或取回时包已失效、原入口已找不到</td>
+</tr>
+<tr>
+<td><code>stats</code> 的 <code>no_neighbor_drops</code></td>
+<td>业务包最终以 <code>NO_NEIGHBOR</code> 丢弃，需结合 <code>arp-list</code> 判断是否为 ARP 探测失败</td>
+</tr>
+</tbody>
+</table>
+<p>同一包从网口 0 进、准备从网口 1 出时，转发前的这些丢弃记在入口网口 0。可以用 <code>dppctl stats 0</code> 比较发包前后的增量。 <a href="sources/lib__dataplane__worker.c.html#L409">暂存次数</a> · <a href="sources/lib__dataplane__worker.c.html#L448">邻居丢弃次数</a> · <a href="sources/lib__dataplane__worker.c.html#L634">释放失效包</a> · <a href="sources/lib__dataplane__worker.c.html#L568">按入口累计</a></p>
+<p>下一章从这条 <code>dppctl stats 0</code> 接着看，弄清查询指定网口或队列时，管理面是怎样从各 worker 汇总统计的。 <a href="notes.html#stats--91-stats-怎样按网口和队列汇总统计">9.1 报文收发统计</a> · <a href="sources/lib__management__flow_management.c.html#L390">统计查询入口</a></p></div></article>
+<article class="note" id="stats" hidden><details class="contents"><summary>本篇目录</summary><div class="toc">
+<ul>
+<li><a href="#stats--报文收发统计">报文收发统计</a><ul>
+<li><a href="#stats--91-stats-怎样按网口和队列汇总统计">9.1 stats 怎样按网口和队列汇总统计</a><ul>
+<li><a href="#stats--先看-worker-把数记在哪里">先看 worker 把数记在哪里</a></li>
+<li><a href="#stats--再看-stats-到底加了哪些数">再看 stats 到底加了哪些数</a></li>
+</ul>
+</li>
+<li><a href="#stats--92-管理命令和遥测各读哪份统计">9.2 管理命令和遥测各读哪份统计</a><ul>
+<li><a href="#stats--受管模式两个入口读同一组网口队列计数">受管模式，两个入口读同一组网口队列计数</a></li>
+<li><a href="#stats--普通模式dppdstats-读的是-worker-汇总">普通模式，/dppd/stats 读的是 worker 汇总</a></li>
+<li><a href="#stats--遥测读数时锁保护什么">遥测读数时，锁保护什么</a></li>
+</ul>
+</li>
+<li><a href="#stats--93-并发读取统计时怎样理解采样时间">9.3 并发读取统计时怎样理解采样时间</a><ul>
+<li><a href="#stats--先展开一行宏">先展开一行宏</a></li>
+<li><a href="#stats--同一次查询可能跨过一个批次">同一次查询可能跨过一个批次</a></li>
+</ul>
+</li>
+<li><a href="#stats--94-怎样用周期统计日志算收发速率">9.4 怎样用周期统计日志算收发速率</a><ul>
+<li><a href="#stats--周期到后主循环才尝试写一条">周期到后，主循环才尝试写一条</a></li>
+<li><a href="#stats--用实际时间差算包速率">用实际时间差算包速率</a></li>
+</ul>
+</li>
+<li><a href="#stats--95-怎样从遥测区分空闲和卡住的-worker">9.5 怎样从遥测区分空闲和卡住的 worker</a><ul>
+<li><a href="#stats--空轮询也会更新心跳">空轮询也会更新心跳</a></li>
+<li><a href="#stats--stalled-怎样算">stalled 怎样算</a></li>
+</ul>
+</li>
+<li><a href="#stats--96-worker-超时后受管进程怎样退出">9.6 worker 超时后，受管进程怎样退出</a><ul>
+<li><a href="#stats--两条路径都能返回-etimedout">两条路径都能返回 -ETIMEDOUT</a></li>
+<li><a href="#stats--一个统一的超时出口">一个统一的超时出口</a></li>
+<li><a href="#stats--为什么跳过正常清理">为什么跳过正常清理</a></li>
+</ul>
+</li>
+<li><a href="#stats--97-业务进程异常退出后监护进程怎样决定是否重启">9.7 业务进程异常退出后，监护进程怎样决定是否重启</a><ul>
+<li><a href="#stats--谁有退出结果">谁有退出结果</a></li>
+<li><a href="#stats--恢复成功以后才重新启动业务">恢复成功以后才重新启动业务</a></li>
+</ul>
+</li>
+<li><a href="#stats--98-恢复记录怎样决定业务是否可以重启">9.8 恢复记录怎样决定业务是否可以重启</a><ul>
+<li><a href="#stats--两个计数分别数什么">两个计数分别数什么</a></li>
+<li><a href="#stats--清理进程退出后为什么还要重读">清理进程退出后，为什么还要重读</a></li>
+</ul>
+</li>
+<li><a href="#stats--99-清理中断后进度日志怎样续上">9.9 清理中断后，进度日志怎样续上</a><ul>
+<li><a href="#stats--先确认它是这一轮的进度">先确认它是这一轮的进度</a></li>
+<li><a href="#stats--跟一条尝试看删除前后各写什么">跟一条尝试，看删除前后各写什么</a></li>
+<li><a href="#stats--整体确认后才清空保护记录">整体确认后才清空保护记录</a></li>
+</ul>
+</li>
+<li><a href="#stats--910-盘点结果怎样区分对象不存在和证据不足">9.10 盘点结果怎样区分对象不存在和证据不足</a><ul>
+<li><a href="#stats--先把所有应查的网口列出来">先把所有应查的网口列出来</a></li>
+<li><a href="#stats--先看盘点是否完整再看匹配数">先看盘点是否完整，再看匹配数</a></li>
+<li><a href="#stats--一条结论成立后还要看整份计划">一条结论成立后，还要看整份计划</a></li>
+</ul>
+</li>
+<li><a href="#stats--911-怎样从恢复日志定位清理停在哪一步">9.11 怎样从恢复日志定位清理停在哪一步</a><ul>
+<li><a href="#stats--同一条详细日志先看它出在哪个阶段">同一条详细日志，先看它出在哪个阶段</a></li>
+<li><a href="#stats--失败阶段和成功日志分别能说明什么">失败阶段和成功日志分别能说明什么</a></li>
+</ul>
+</li>
+<li><a href="#stats--912-清理失败后监护何时重试何时停止">9.12 清理失败后，监护何时重试、何时停止</a><ul>
+<li><a href="#stats--子进程怎样返回-75">子进程怎样返回 75</a></li>
+<li><a href="#stats--外层先读保护记录再看退出状态">外层先读保护记录，再看退出状态</a></li>
+<li><a href="#stats--同样是超时先分清是谁返回的">同样是超时，先分清是谁返回的</a></li>
+</ul>
+</li>
+<li><a href="#stats--913-清理进程退出后监护怎样释放租约">9.13 清理进程退出后，监护怎样释放租约</a><ul>
+<li><a href="#stats--监护怎样发现旧租约该释放">监护怎样发现旧租约该释放</a></li>
+<li><a href="#stats--下一次清理用自己的连接重新申请">下一次清理用自己的连接重新申请</a></li>
+</ul>
+</li>
+<li><a href="#stats--914-拿到租约后为什么删除前还要复核">9.14 拿到租约后，为什么删除前还要复核</a><ul>
+<li><a href="#stats--preflight-顺序检查四件事">preflight() 顺序检查四件事</a></li>
+<li><a href="#stats--租约复核会重新问-dppd-monitor">租约复核会重新问 dppd-monitor</a></li>
+<li><a href="#stats--一个写完-deleting-就停下的例子">一个写完 DELETING 就停下的例子</a></li>
+</ul>
+</li>
+<li><a href="#stats--915-内核确认删除后为什么还要重新盘点">9.15 内核确认删除后，为什么还要重新盘点</a><ul>
+<li><a href="#stats--先读回执里的-error">先读回执里的 error</a></li>
+<li><a href="#stats--再用当前盘点确认对象已经不存在">再用当前盘点确认对象已经不存在</a></li>
+</ul>
+</li>
+<li><a href="#stats--916-全部清理完后保护记录怎样放行业务重启">9.16 全部清理完后，保护记录怎样放行业务重启</a><ul>
+<li><a href="#stats--先核对旧版本再写入清理后的记录">先核对旧版本，再写入清理后的记录</a></li>
+<li><a href="#stats--外层重读以后业务在哪一步启动">外层重读以后，业务在哪一步启动</a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</div>
+</details><div class="note-body"><h1 id="stats--报文收发统计">报文收发统计</h1>
+<h2 id="stats--91-stats-怎样按网口和队列汇总统计">9.1 stats 怎样按网口和队列汇总统计</h2>
+<p>8.9 用 <code>dppctl stats 0</code> 看网口 0 的 ARP 丢弃计数。这一节沿同一个入口和出口，先看 worker 把数加到哪里，再看这条命令怎样把指定的计数读出来。 <a href="notes.html#ipv4-arp--89-怎样判断-ipv4-卡在本机地址还是下一跳">8.9 的查询示例</a></p>
+<h3 id="stats--先看-worker-把数记在哪里">先看 worker 把数记在哪里</h3>
+<p>假设队列 1 的 worker 从网口 0 第一次收到 3 个包，三个都要从网口 1 发出。<code>rte_eth_tx_burst()</code> 返回 <code>2</code>，说明驱动接收了其中两个，worker 释放剩下一个。 <a href="sources/lib__dataplane__worker.c.html#L37">TX 提交和计数</a></p>
+<pre><code class="language-text">worker（queue_id = 1）
+  delta          → 网口 0  rx_packets +3
+  outputs[出口]  → 网口 1  tx_packets +2、tx_queue_drops +1
+  两边相加        → worker 自己的汇总 worker-&gt;stats
+</code></pre>
+<p><code>process_batch()</code> 先把 <code>delta</code> 加进入口的 <code>port_stats</code>，再把各出口的 <code>outputs</code> 加进各自的 <code>port_stats</code>。它还会把这些增量合在一起，供全局汇总读取。上一节的 <code>arp_not_ready_drops</code> 属于作出转发决定时的丢弃，记在入口；这个例子里的 <code>tx_queue_drops</code> 是 TX 队列只接收了一部分，记在出口。 <a href="sources/lib__dataplane__worker.c.html#L568">写入各网口和 worker 的计数</a> · <a href="sources/lib__dataplane__worker.c.html#L437">转发决定的丢弃计数</a></p>
+<h3 id="stats--再看-stats-到底加了哪些数">再看 stats 到底加了哪些数</h3>
+<p>CLI 把第一个参数填入 <code>port_id</code>，第二个填入 <code>queue_id</code>。省略参数或写 <code>all</code> 时，对应的选项为 <code>DPPD_STATS_ALL</code>。管理面把这两个选项交给 <code>dppd_runtime_stats_query()</code>。 <a href="sources/app__dppctl__main.c.html#L1062">解析命令参数</a> · <a href="sources/lib__management__flow_management.c.html#L390">分发统计查询</a></p>
+<table>
+<thead>
+<tr>
+<th>命令</th>
+<th>选中的计数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dppctl stats</code></td>
+<td>所有网口、所有队列</td>
+</tr>
+<tr>
+<td><code>dppctl stats 0</code></td>
+<td>网口 0 的所有队列</td>
+</tr>
+<tr>
+<td><code>dppctl stats 0 1</code></td>
+<td>网口 0 的队列 1，包括例子中的 <code>rx_packets +3</code></td>
+</tr>
+<tr>
+<td><code>dppctl stats 1 1</code></td>
+<td>网口 1 的队列 1，包括 <code>tx_packets +2</code>、<code>tx_queue_drops +1</code></td>
+</tr>
+<tr>
+<td><code>dppctl stats all 1</code></td>
+<td>队列 1 的所有网口，包含例子里的入口和出口增量</td>
+</tr>
+</tbody>
+</table>
+<p>函数先清零 <code>total</code>，检查网口、队列是否存在。它比较的是网口的 <code>port_id</code> 和 worker 的 <code>queue_id</code>，找到后才用对应的数组下标访问 <code>port_stats[j]</code>。例如配置里的队列编号是 <code>0</code>、<code>2</code>，查队列 <code>2</code> 就找 <code>queue_id == 2</code> 的 worker，查队列 <code>1</code> 返回 <code>-ENOENT</code>。 <a href="sources/lib__runtime__runtime.c.html#L436">检查实际编号</a></p>
+<pre><code class="language-text">遍历 worker → 跳过未选中的队列
+  → 遍历这个 worker 的网口计数 → 跳过未选中的网口
+  → 读取 port_stats[j] 到 values → 逐字段加到 total
+</code></pre>
+<p>即使两个选项都是 <code>all</code>，这条 CLI 路径读的也是各 worker 的 <code>port_stats[j]</code>。每个字段单独原子读取，一次查询里的各字段可能来自不同时刻。表里的 <code>+3</code> 和 <code>+2</code> 是一个批次的增量，CLI 打印的是累计值，查询后继续在原计数上累加。 <a href="sources/lib__runtime__runtime.c.html#L452">筛选和累加</a> · <a href="sources/lib__observability__stats.c.html#L24">原子读取与逐项相加</a> · <a href="sources/app__dppctl__main.c.html#L1818">CLI 打印累计值</a></p>
+<p>下一节换到遥测入口，看看 <code>/dppd/managed/stats</code> 怎样复用这条筛选路径，以及 <code>/dppd/stats</code> 读的是哪份汇总。 <a href="sources/lib__observability__production.c.html#L205">受管遥测统计入口</a></p>
+<h2 id="stats--92-管理命令和遥测各读哪份统计">9.2 管理命令和遥测各读哪份统计</h2>
+<p>9.1 用 <code>dppctl stats 0 1</code> 读取网口 0、队列 1 的计数。现在换到 DPDK 的遥测客户端，输入 <code>/dppd/managed/stats,0,1</code>，会读同一范围的计数。两条入口最后都调用 <code>dppd_runtime_stats_query()</code>；<code>dppctl</code> 走项目的管理请求，遥测通过 DPDK 注册的回调直接进入查询。 <a href="sources/lib__management__flow_management.c.html#L390">管理请求分发</a> · <a href="sources/lib__observability__production.c.html#L205">受管遥测回调</a></p>
+<h3 id="stats--受管模式两个入口读同一组网口队列计数">受管模式，两个入口读同一组网口队列计数</h3>
+<pre><code class="language-text">dppctl stats 0 1         → 管理请求 ─┐
+/dppd/managed/stats,0,1   → 遥测回调 ─┤
+                                    ↓
+dppd_runtime_stats_query(网口 0, 队列 1)
+  → 读取选中的 worker-&gt;port_stats[j]
+</code></pre>
+<p>遥测查询要求参数成对出现，前面是 <code>port</code>，后面是 <code>queue</code>。例如 <code>/dppd/managed/stats,0,65535</code> 读取网口 0 的所有队列。省略整组参数时，两个条件都选全部。命令返回计数，还带上 <code>schema</code>、<code>sampled_ms</code>、<code>port</code> 和 <code>queue</code>；<code>dppctl</code> 普通文本输出直接打印 <code>字段=累计值</code>。 <a href="sources/lib__observability__production.c.html#L205">遥测的入参和输出</a> · <a href="sources/app__dppctl__main.c.html#L1818">CLI 文本输出</a></p>
+<h3 id="stats--普通模式dppdstats-读的是-worker-汇总">普通模式，<code>/dppd/stats</code> 读的是 worker 汇总</h3>
+<p>程序按启动模式注册端点。配置 <code>--flow-state</code> 时走受管启动流程，由 <code>dppd_production_start()</code> 注册 <code>/dppd/managed/stats</code>。普通启动流程由 <code>dppd_telemetry_register()</code> 注册 <code>/dppd/stats</code>。 <a href="sources/app__dppd__main.c.html#L435">主程序选择启动路径</a> · <a href="sources/lib__observability__production.c.html#L452">受管端点注册</a> · <a href="sources/lib__observability__telemetry.c.html#L596">普通端点注册</a></p>
+<p><code>/dppd/stats</code> 不接收筛选参数，它调用 <code>dppd_runtime_stats_read()</code>，把每个 <code>worker-&gt;stats</code> 加起来。回到上一节的 3 个包，假如普通模式也处理了同一批数据，这份汇总同时包含网口 0 的 <code>rx_packets +3</code>、网口 1 的 <code>tx_packets +2</code> 和 <code>tx_queue_drops +1</code>。这批包对受管遥测 <code>,0,1</code> 的结果只贡献 <code>rx_packets +3</code>。 <a href="sources/lib__observability__telemetry.c.html#L187">普通遥测回调</a> · <a href="sources/lib__runtime__runtime.c.html#L421">读取各 worker 汇总</a></p>
+<h3 id="stats--遥测读数时锁保护什么">遥测读数时，锁保护什么</h3>
+<p>两种遥测回调都会在持锁期间借用 <code>runtime</code>，把计数复制到本地 <code>stats</code> 后解锁，再组装返回字段。锁保护回调使用的对象，worker 仍在各自更新计数。受管输出的 <code>sampled_ms</code> 是读完后取的时间。 <a href="sources/lib__observability__production.c.html#L214">受管回调的锁与时间字段</a> · <a href="sources/lib__observability__telemetry.c.html#L194">普通回调的锁</a></p>
+<p>下一节沿 <code>dppd_stats_read()</code> 继续看，对照一次查询中各字段怎样原子读取，以及为什么两次采样之间业务包仍会继续处理。 <a href="sources/lib__observability__stats.c.html#L24">逐字段读取</a></p>
+<h2 id="stats--93-并发读取统计时怎样理解采样时间">9.3 并发读取统计时怎样理解采样时间</h2>
+<p>继续看普通遥测读到的 <code>worker-&gt;stats</code>。9.1 那批包给入口网口加了 3 个 RX、给出口网口加了 2 个 TX。这两个增量最后也会加进同一个 worker 的总计。 <a href="sources/lib__dataplane__worker.c.html#L574">合并入口和出口的增量</a> · <a href="sources/lib__runtime__runtime.c.html#L421">普通遥测读取 worker 总计</a></p>
+<h3 id="stats--先展开一行宏">先展开一行宏</h3>
+<p><code>DPPD_STATS_FIELDS(F)</code> 是字段清单。传入 <code>READ_FIELD</code> 时，清单里的 <code>F(rx_packets)</code> 就变成 <code>READ_FIELD(rx_packets)</code>，再展开成一条读取语句。下面只展示头三个字段。 <a href="sources/include__dppd__stats_values.h.html#L8">字段清单</a> · <a href="sources/lib__observability__stats.c.html#L6">READ_FIELD 定义</a></p>
+<pre><code class="language-c">values-&gt;rx_packets = atomic_load_explicit(&amp;stats-&gt;rx_packets, memory_order_relaxed);
+values-&gt;rx_bytes = atomic_load_explicit(&amp;stats-&gt;rx_bytes, memory_order_relaxed);
+values-&gt;tx_packets = atomic_load_explicit(&amp;stats-&gt;tx_packets, memory_order_relaxed);
+</code></pre>
+<p><code>stats</code> 里的共享计数用 <code>atomic_uint_fast64_t</code>，读出的 <code>values</code> 是本地普通 <code>uint64_t</code> 字段。worker 用 <code>atomic_fetch_add_explicit()</code> 把本批增量加到各计数，一次操作完成对一个字段的读、加和写回。<code>memory_order_relaxed</code> 保留单字段的原子性，各字段之间没有因此建立同步关系。 <a href="sources/include__dppd__stats.h.html#L9">共享计数结构</a> · <a href="sources/include__dppd__stats_values.h.html#L54">读出的值</a> · <a href="sources/lib__observability__stats.c.html#L5">累加和读取宏</a> · <a href="https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf#page=294">C11 委员会草案 §7.17.3</a></p>
+<h3 id="stats--同一次查询可能跨过一个批次">同一次查询可能跨过一个批次</h3>
+<p>假设这个 worker 开始时 <code>RX=100</code>、<code>TX=80</code>。以下是一次可能的先后顺序，省略了字节数等字段。 <a href="sources/lib__observability__stats.c.html#L24">逐字段读取</a></p>
+<pre><code class="language-text">查询线程                      worker
+读 RX = 100
+                              RX 加 3 → 103
+                              TX 加 2 → 82
+读 TX = 82
+
+本次返回 RX=100、TX=82
+</code></pre>
+<p>两个数字各自都是完整的计数，但这次查询拿到的是本批写入前的 RX 和写入后的 TX。受管遥测的锁保护读取期间的 <code>runtime</code>，<code>sampled_ms</code> 在读完计数后赋值。这个时间可以用来比较连续查询的间隔。 <a href="sources/lib__observability__production.c.html#L214">读取、解锁和取时间</a></p>
+<p>下一节看受管模式的周期统计日志。从两条 <code>event=stats</code> 记录的实际时间差和包数差，算出这一段时间的收发速率。 <a href="sources/lib__observability__production.c.html#L437">周期日志写出位置</a></p>
+<h2 id="stats--94-怎样用周期统计日志算收发速率">9.4 怎样用周期统计日志算收发速率</h2>
+<p>9.3 看到遥测查询会读累计计数。受管主循环也会定期读计数，写成一行 <code>event=stats</code> 的 JSON 日志。这一节沿 <code>dppd_managed_run()</code> 找到写日志的位置，再用两条日志估算这一段的包速率。 <a href="sources/lib__runtime__managed.c.html#L227">受管主循环</a> · <a href="sources/lib__observability__production.c.html#L437">统计日志分支</a></p>
+<h3 id="stats--周期到后主循环才尝试写一条">周期到后，主循环才尝试写一条</h3>
+<p><code>--stats-ms</code> 指定周期，单位是毫秒，默认 <code>1000</code>。主循环每次调用 <code>dppd_production_poll()</code> 时传入本轮的单调时间 <code>now_ms</code>。到达 <code>now_ms - logged_ms &gt;= interval</code> 时才读计数并尝试写日志，随后用 <code>now_ms</code> 更新 <code>logged_ms</code>。主循环有延迟时，只写本轮这一条。 <a href="sources/lib__runtime__config.c.html#L276">默认周期</a> · <a href="sources/lib__runtime__config.c.html#L357">解析参数</a> · <a href="sources/lib__runtime__managed.c.html#L233">传入本轮时间</a> · <a href="sources/lib__observability__production.c.html#L437">周期判断与更新时间</a></p>
+<pre><code class="language-text">主循环传入 now_ms
+  → 距上次还未满周期 → 本轮跳过
+  → 距上次已满周期   → 读取所有 worker 的累计计数
+                      → 尝试写一行 JSON 到 stderr
+                      → logged_ms = now_ms
+</code></pre>
+<p>启动时 <code>logged_ms</code> 初始为 0，第一次轮询就可能写出统计。<code>dppd_runtime_stats_read()</code> 汇总所有 <code>worker-&gt;stats</code>，日志里的 <code>rx_packets</code>、<code>tx_packets</code>、<code>rule_drops</code> 都是累计值，<code>monotonic_ms</code> 用的是传入的 <code>now_ms</code>。写入失败或只写入部分会增加 <code>log_dropped</code>，周期仍从本轮重新计时。 <a href="sources/lib__observability__production.c.html#L475">初始化与首次轮询</a> · <a href="sources/lib__runtime__runtime.c.html#L421">读各 worker 的累计值</a> · <a href="sources/lib__observability__production.c.html#L439">日志字段</a> · <a href="sources/lib__observability__production.c.html#L76">写入和失败计数</a></p>
+<h3 id="stats--用实际时间差算包速率">用实际时间差算包速率</h3>
+<p>下面是同一个 <code>dppd</code> 进程的两条示例日志，只列出计算所需的字段。配置周期是 1000 ms，这两条记录实际相隔 1200 ms。</p>
+<table>
+<thead>
+<tr>
+<th><code>monotonic_ms</code></th>
+<th><code>rx_packets</code></th>
+<th><code>tx_packets</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>10000</code></td>
+<td><code>1000</code></td>
+<td><code>900</code></td>
+</tr>
+<tr>
+<td><code>11200</code></td>
+<td><code>1600</code></td>
+<td><code>1380</code></td>
+</tr>
+</tbody>
+</table>
+<pre><code class="language-text">经过时间 = (11200 - 10000) / 1000 = 1.2 秒
+RX 速率  = (1600 - 1000) / 1.2    = 500 包/秒
+TX 速率  = (1380 -  900) / 1.2    = 400 包/秒
+</code></pre>
+<p>日志只提供时间和累计值，表中的速率是对这段区间求平均。选同一进程、时间递增的两条记录；遇到进程重启或累计值回退，从新的记录重新建立基线。 <a href="sources/lib__observability__production.c.html#L439">统计日志字段</a></p>
+<p>下一节看 <code>/dppd/managed/worker</code> 的心跳。统计速率为零时，用它区分 worker 仍在轮询、只是没有包，还是长时间没有推进。 <a href="sources/lib__observability__production.c.html#L286">worker 遥测回调</a></p>
+<h2 id="stats--95-怎样从遥测区分空闲和卡住的-worker">9.5 怎样从遥测区分空闲和卡住的 worker</h2>
+<p>9.4 用两条日志算速率。如果一段时间内 RX 和 TX 都没增加，再看队列 1 的 worker 有没有推进循环。在遥测客户端输入 <code>/dppd/managed/worker,1</code>，回调会检查这个编号，再读取 <code>runtime-&gt;workers[1]</code>。初始化时 <code>queue_id</code> 就按数组下标连续分配，返回的 <code>lcore</code> 和 <code>socket</code> 则是它实际运行的位置。 <a href="sources/lib__observability__production.c.html#L462">注册 worker 查询</a> · <a href="sources/lib__observability__production.c.html#L286">选择队列</a> · <a href="sources/lib__runtime__runtime.c.html#L75">分配队列与 lcore</a></p>
+<h3 id="stats--空轮询也会更新心跳">空轮询也会更新心跳</h3>
+<p>主线程在提交任务前记录一个起始心跳，并将状态设为 <code>STARTING</code>。worker 注册完规则和路由的读者后更新心跳，把状态设为 <code>RUNNING</code>。随后每轮扫描完各网口，若距离上次更新达到大约 10 毫秒，就再写一次 <code>heartbeat_ms</code>。这一轮收到了 0 个包，也照样走到循环尾部。 <a href="sources/lib__runtime__runtime.c.html#L302">启动前写入起始时间</a> · <a href="sources/lib__dataplane__worker.c.html#L682">worker 进入 RUNNING</a> · <a href="sources/lib__dataplane__worker.c.html#L703">循环尾部更新</a></p>
+<pre><code class="language-text">统计计数不变，连续查询看到 heartbeat_ms 从 7000 增到 7100
+  → 至少这段时间里 worker 仍在推进循环
+</code></pre>
+<h3 id="stats--stalled-怎样算">stalled 怎样算</h3>
+<p>回调读出 <code>heartbeat_ms</code>，用 <code>now - heartbeat_ms</code> 得到 <code>heartbeat_age_ms</code>。如果 worker 恰好在回调取 <code>now</code> 之后更新心跳，显示的年龄取 0。<code>state</code> 是启动、运行和停止流程记录的状态，返回值 <code>2</code> 对应 <code>RUNNING</code>。监测开启时，保持 <code>RUNNING</code> 的线程也可能因心跳太旧而显示 <code>stalled=1</code>。 <a href="sources/lib__observability__production.c.html#L298">计算年龄并返回</a> · <a href="sources/include__dppd__runtime.h.html#L29">状态枚举</a></p>
+<p>主循环发布一个内部 <code>monitored</code> 标志。已启动 worker、未请求停止且设备 I/O 仍开放时，标志为真。回调只有在这个标志为真且超时阈值大于 0 时，才检查心跳是否为 0，或者年龄是否<strong>严格大于</strong>阈值。 <a href="sources/lib__observability__production.c.html#L426">发布监测标志</a> · <a href="sources/lib__observability__production.c.html#L305">判断超时</a></p>
+<p>假设队列 1 的心跳固定在 <code>7000 ms</code>，阈值是默认的 <code>5000 ms</code>。下面是判断条件的示例。 <a href="sources/lib__runtime__config.c.html#L277">默认阈值</a></p>
+<table>
+<thead>
+<tr>
+<th>查询时间</th>
+<th style="text-align: right;"><code>heartbeat_age_ms</code></th>
+<th>内部监测状态</th>
+<th style="text-align: right;"><code>stalled</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>12000 ms</td>
+<td style="text-align: right;">5000</td>
+<td>监测中</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>12001 ms</td>
+<td style="text-align: right;">5001</td>
+<td>监测中</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td>12001 ms</td>
+<td style="text-align: right;">5001</td>
+<td>停止监测</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<p>第三行说明，停止监测时旧心跳仍可显示，得结合 <code>state</code> 和停止流程判断。使用 <code>--worker-timeout-ms 0</code> 关闭超时检查时，判断也会跳过。 <a href="sources/lib__runtime__config.c.html#L444">配置超时</a> · <a href="sources/lib__observability__production.c.html#L309">返回状态、心跳和 stalled</a></p>
+<p>这条遥测只返回读到的状态。受管主循环另行调用 <code>dppd_runtime_check_workers()</code>，根据实时运行状态和心跳判断超时。下一节从这里追 <code>-ETIMEDOUT</code>，看看进程为什么会直接失败退出。 <a href="sources/lib__runtime__managed.c.html#L206">主循环检查 worker</a></p>
+<h2 id="stats--96-worker-超时后受管进程怎样退出">9.6 worker 超时后，受管进程怎样退出</h2>
+<p>9.5 的 <code>/dppd/managed/worker</code> 会报告 <code>stalled</code>。真正决定是否退出的是受管主线程。它按实时启停状态和心跳判断 worker 有没有推进，叫停任务后再单独计时，看任务有没有返回。 <a href="sources/lib__runtime__managed.c.html#L206">主循环检查 worker</a> · <a href="sources/include__dppd__runtime.h.html#L109">通知停止并等待</a></p>
+<h3 id="stats--两条路径都能返回-etimedout">两条路径都能返回 -ETIMEDOUT</h3>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>从哪里开始计时</th>
+<th>源码怎样判断</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>worker 正在启动或运行</td>
+<td>上一次心跳 <code>heartbeat_ms</code></td>
+<td>仍在监测时，心跳缺失或年龄严格大于阈值，<code>dppd_runtime_check_workers()</code> 返回 <code>-ETIMEDOUT</code></td>
+</tr>
+<tr>
+<td>已经要求 worker 停止</td>
+<td>本次进入 <code>dppd_runtime_wait()</code> 的时间 <code>started</code></td>
+<td>已提交的任务仍在 EAL 的 <code>RUNNING</code> 状态，等待严格超过阈值时返回 <code>-ETIMEDOUT</code></td>
+</tr>
+</tbody>
+</table>
+<p>继续用 <code>5000 ms</code> 的阈值。运行时最后心跳是 <code>7000</code>，主循环查到 <code>12001</code>，心跳年龄为 <code>5001 ms</code>。停止等待是另一轮计时，例如 <code>started=14000</code>，到 <code>19001</code> 时任务仍未返回，也超过了 <code>5000 ms</code>。同一次等待调用里的所有队列共用一个 <code>started</code>。把阈值设为 <code>0</code> 时，代码跳过这段限时轮询，直接调用 <code>rte_eal_wait_lcore()</code> 等待。 <a href="sources/lib__runtime__runtime.c.html#L334">运行时检查</a> · <a href="sources/lib__runtime__runtime.c.html#L364">心跳阈值</a> · <a href="sources/lib__runtime__runtime.c.html#L395">等待阈值与收回任务</a></p>
+<h3 id="stats--一个统一的超时出口">一个统一的超时出口</h3>
+<pre><code class="language-text">运行中检查心跳超时 ─────┐
+停止后等待任务返回超时 ─┤
+                        ↓
+                  -ETIMEDOUT
+                        ↓
+       timeout_exit → 尝试记录 worker_timeout
+                    → _Exit(EXIT_FAILURE)
+</code></pre>
+<p><code>timeout_exit()</code> 只处理 <code>-ETIMEDOUT</code>。它读取当前配置版本，向 stderr 尝试写出含 <code>event=worker_timeout</code>、<code>monotonic_ms</code>、<code>revision</code> 和 <code>error</code> 的 JSON，然后立即失败退出。日志写入失败会计入 <code>log_dropped</code>，函数接着执行 <code>_Exit()</code>。启动失败后回收已提交任务、在线更新时暂停 worker，这两处遇到等待超时也走这里。 <a href="sources/lib__runtime__managed.c.html#L25">超时出口</a> · <a href="sources/lib__observability__production.c.html#L100">事件字段</a> · <a href="sources/lib__observability__production.c.html#L76">日志写入与失败计数</a> · <a href="sources/lib__runtime__runtime.c.html#L315">启动失败后停止任务</a> · <a href="sources/lib__runtime__managed.c.html#L227">管理轮询后的判断</a></p>
+<h3 id="stats--为什么跳过正常清理">为什么跳过正常清理</h3>
+<p>超时说明主线程还无法确认 worker 已返回。这个 worker 可能还拿着报文 <code>mbuf</code>，或者仍在借用规则与路由表。立即退出会跳过后续清理代码，避免主线程在 worker 可能还在用这些对象时先释放它们。 <a href="sources/lib__runtime__runtime.c.html#L400">等待超时的提前返回</a> · <a href="sources/lib__runtime__managed.c.html#L248">后续清理的对象</a></p>
+<p>正常停机先关闭管理 socket，再发停止请求、等 <code>rte_eal_wait_lcore()</code> 收回任务。每收回一个任务就清除它的 <code>launched</code>，全部收回后清除 <code>workers_started</code>。接下来才汇总统计、停止遥测、释放等待包和销毁运行资源。如果运行检查返回 <code>-EIO</code>，例如 worker 在没有停止请求时意外结束，主循环也会进入这条停机等待路径。等待阶段如果又返回 <code>-ETIMEDOUT</code>，仍会立即退出。 <a href="sources/lib__runtime__runtime.c.html#L348">意外结束返回 EIO</a> · <a href="sources/lib__runtime__runtime.c.html#L409">收回任务</a> · <a href="sources/lib__runtime__managed.c.html#L241">正常停机与清理</a></p>
+<p>下一节沿“业务进程退出后由谁接手”继续，查看本仓库 <code>dppd_scope</code> 启动的子进程怎样走监护、恢复与重启流程。 <a href="sources/app__dppd_scope__main.c.html#L437">监护进程判断退出结果</a></p>
+<h2 id="stats--97-业务进程异常退出后监护进程怎样决定是否重启">9.7 业务进程异常退出后，监护进程怎样决定是否重启</h2>
+<p>上一节在 <code>dppd</code> 进程内部看到失败退出。这一节来到外层启动器 <code>dppd_scope</code>，看它怎样处理自己启动的业务进程。以当前源码为准，<code>dppd_scope</code> 给业务子进程传的是 <code>--state-path</code>，9.6 的受管主循环则由 <code>--flow-state</code> 进入。两节沿着“异常退出后由谁接手”衔接。 <a href="sources/app__dppd_scope__main.c.html#L176">业务启动参数</a> · <a href="sources/app__dppd__main.c.html#L438">受管模式入口</a></p>
+<h3 id="stats--谁有退出结果">谁有退出结果</h3>
+<p><code>dppd_scope</code> 负责启动和重新启动业务 <code>dppd</code>。它先启动子进程 <code>dppd-monitor</code>，确认会话就绪，再启动业务进程。<code>pump()</code> 同时等各子进程的退出通知和消息，调用 <code>waitpid(pid, &amp;status, WNOHANG)</code> 收取退出状态。<code>waitpid</code> 返回子进程 PID 后才设置 <code>done=true</code>。日志 <code>scope-exit</code> 打印的是原始 <code>status</code>，正常退出与退出码由 <code>WIFEXITED</code> 和 <code>WEXITSTATUS</code> 判断。 <a href="sources/app__dppd_scope__main.c.html#L308">监护会话就绪条件</a> · <a href="sources/app__dppd_scope__main.c.html#L228">事件循环和 waitpid</a> · <a href="sources/app__dppd_scope__main.c.html#L437">解读业务退出状态</a></p>
+<pre><code class="language-text">已收到停机请求，或监护流程报错 → 结束循环
+业务正常退出，退出码为 0       → 结束循环
+业务以非零退出，或被信号终止   → 检查还可不可以重启
+</code></pre>
+<p>停机时，外层进程给业务进程发一次 <code>SIGINT</code>，并设置 5 秒的退出等待期限。后续分支先检查停机标记，因此不会进入恢复重启。发生异常退出时，<code>restarts</code> 从 0 开始，<code>restarts++ &gt;= 3</code> 先比较、再自增。首次业务启动之后最多允许三轮恢复重启。如果这三轮都成功重启，第四次业务异常退出会返回 <code>-ELOOP</code>。任何一轮恢复出错也可提前结束。 <a href="sources/app__dppd_scope__main.c.html#L419">停机分支</a> · <a href="sources/app__dppd_scope__main.c.html#L441">重启次数判断</a></p>
+<h3 id="stats--恢复成功以后才重新启动业务">恢复成功以后才重新启动业务</h3>
+<pre><code class="language-text">业务异常退出，仍可重启
+  → recover 核对旧监护会话下的保护记录，有残留时运行清理进程
+  → 确认记录干净后，停止旧 dppd-monitor
+  → 启动新 dppd-monitor，生成新的会话 epoch，记录 scope-replay
+  → 下一轮检查并清理旧管理 socket，再启动新的 dppd
+</code></pre>
+<p><code>recover()</code> 开始时如果保护记录已经干净，就直接返回成功。记录仍需核对时则启动清理进程，并在它退出后重读记录。这里清理进程的重试次数单独计数。<code>scope-replay</code> 表示已通过恢复检查且新监护会话已就绪，业务进程在下一轮才启动。旧 socket 路径存在时，代码先核对它确实是预期用户的 socket，才会删除。 <a href="sources/app__dppd_scope__main.c.html#L340">核对保护记录</a> · <a href="sources/app__dppd_scope__main.c.html#L364">有记录时启动清理</a> · <a href="sources/app__dppd_scope__main.c.html#L449">新会话与 scope-replay</a> · <a href="sources/app__dppd_scope__main.c.html#L398">检查旧管理 socket</a> · <a href="sources/app__dppd_scope__main.c.html#L412">下一轮启动业务</a></p>
+<p>下一节继续读 <code>recovery_state()</code>，弄清保护记录里的 <code>count</code> 和 <code>attempt_count</code> 分别代表什么，以及为什么清理进程退出后还要重读记录。 <a href="sources/app__dppd_scope__main.c.html#L340">读取保护记录</a></p>
+<h2 id="stats--98-恢复记录怎样决定业务是否可以重启">9.8 恢复记录怎样决定业务是否可以重启</h2>
+<p>9.7 读到 <code>dppd_scope</code> 决定尝试恢复后，先调用 <code>recover()</code>。这个函数把版本、是否需要清理的判断都交给 <code>recovery_state()</code>。后者加锁打开现有保护记录，读出版本 <code>revision</code> 和两项计数。遇到锁占用，以 3 秒为重试期限。其他读取错误向上返回，恢复流程就此停止。 <a href="sources/lib__control__recovery_guard.c.html#L497">持锁打开记录</a> · <a href="sources/app__dppd_scope__main.c.html#L340">读取状态</a></p>
+<h3 id="stats--两个计数分别数什么">两个计数分别数什么</h3>
+<table>
+<thead>
+<tr>
+<th>字段</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>count</code></td>
+<td><code>ports[]</code> 里登记过的网口数。首次可能对网口上的对象做操作前，就会登记该网口</td>
+</tr>
+<tr>
+<td><code>attempt_count</code></td>
+<td><code>attempts[]</code> 里记录的尝试槽位数，包含已失败和已确认移除的记录。已移除的槽位可以复用</td>
+</tr>
+</tbody>
+</table>
+<p>尝试先按 <code>INTENT</code> 落盘，驱动返回后再更新同一条记录。删除成功改变的是这一条的状态。直到确认清理完成，保护记录才会在落盘时把两个计数一起归零。 <a href="sources/include__dppd__recovery_guard.h.html#L100">结构体字段</a> · <a href="sources/lib__control__recovery_guard.c.html#L642">登记网口</a> · <a href="sources/lib__control__recovery_guard.c.html#L740">建立尝试记录并保存</a> · <a href="sources/lib__control__recovery_guard.c.html#L855">记录创建结果</a> · <a href="sources/lib__control__recovery_guard.c.html#L910">清空并保存</a></p>
+<p>假设 <code>count=1, attempt_count=0</code>，表示有一个网口已经登记，尝试记录还为空。这个状态依然需要核对，<code>dirty</code> 为真。自动清理入口要求两类记录都存在，所以这种情况会被拒绝，而重启继续受保护记录约束。 <a href="sources/app__dppd_scope__main.c.html#L353">是否需要清理</a> · <a href="sources/lib__control__recovery_cleanup.c.html#L113">自动清理前置条件</a></p>
+<h3 id="stats--清理进程退出后为什么还要重读">清理进程退出后，为什么还要重读</h3>
+<p>需要清理时，监护把刚读到的 <code>revision</code> 交给清理子进程，设置 30 秒等待期限。子进程会核对版本再处理。收回子进程后，<code>recover()</code> 先重读保护记录，再用下面的顺序判断。 <a href="sources/app__dppd_scope__main.c.html#L366">启动并等待清理</a> · <a href="sources/app__dppd_recovery__main.c.html#L334">清理子进程核对版本</a></p>
+<pre><code class="language-text">重读失败             → 返回读取错误
+两项计数均为 0       → 恢复成功，可以进入重启准备
+记录仍需清理         → 检查清理子进程的退出状态
+  退出 75 或 SIGKILL  → 仅在剩余次数允许时再试
+  其他退出结果        → 返回 -EUCLEAN
+</code></pre>
+<p>所以即使子进程退出码为 <code>0</code>，只要重读发现记录仍需清理，监护还是返回 <code>-EUCLEAN</code>。每轮业务恢复最多启动 3 次清理子进程，这是 9.7 业务重启次数之外的一组计数。 <a href="sources/app__dppd_scope__main.c.html#L377">重读后的判断</a></p>
+<p>下一节看独立的清理进度日志，理解清理被中断后，下一次怎样判断一条记录已经处理到哪一步。 <a href="sources/lib__control__cleanup_journal.c.html#L137">打开清理进度日志</a></p>
+<h2 id="stats--99-清理中断后进度日志怎样续上">9.9 清理中断后，进度日志怎样续上</h2>
+<p>9.8 的保护记录保存了要核对的网口和操作尝试。清理子进程还维护一份独立的进度日志，记录每条尝试清理到了哪一步。下一次清理先重新盘点当前对象，再读这份日志。 <a href="sources/lib__control__recovery_cleanup.c.html#L133">先盘点，再打开日志</a></p>
+<h3 id="stats--先确认它是这一轮的进度">先确认它是这一轮的进度</h3>
+<p><code>dppd_cleanup_journal_open()</code> 按当前保护记录的版本选择文件。文件不存在时，新建日志，每条尝试从 <code>PENDING</code> 开始。已有文件时，会核对保护记录、监护会话、文件内容和每个槽位的尝试编号，再采用保存的状态。核对失败就返回错误。 <a href="sources/lib__control__cleanup_journal.c.html#L145">建立初始状态</a> · <a href="sources/lib__control__cleanup_journal.c.html#L188">核对并读回进度</a></p>
+<h3 id="stats--跟一条尝试看删除前后各写什么">跟一条尝试，看删除前后各写什么</h3>
+<p>确定有需要处理的匹配对象时，先把本条状态保存为 <code>DELETING</code>。状态更新会写入并同步临时文件，再替换进度文件并同步目录。保存成功后才继续核对并删除。删除成功后重新盘点，确认对应对象已不存在，再写 <code>REMOVED</code>。删除函数返回错误时，会尝试保存 <code>FAILED</code> 并结束本轮。 <a href="sources/lib__control__cleanup_journal.c.html#L222">持久化状态更新</a> · <a href="sources/lib__control__cleanup_journal.c.html#L95">同步文件并替换</a> · <a href="sources/lib__control__recovery_cleanup.c.html#L162">删除前记 DELETING</a> · <a href="sources/lib__control__recovery_cleanup.c.html#L175">删除后复查并记 REMOVED</a></p>
+<pre><code class="language-text">重读到 DELETING
+  ├─ 这次盘点仍有匹配对象 → 按当前结果继续清理
+  └─ 这次盘点已确认不存在 → 跳过删除，补记 REMOVED
+
+重读到 REMOVED
+  ├─ 这次盘点仍确认不存在 → 跳过这条
+  └─ 这次盘点发现匹配对象 → 返回 -EUCLEAN
+</code></pre>
+<p>例如，上一次已经删掉对象，但来不及把 <code>REMOVED</code> 写盘。这次日志仍是 <code>DELETING</code>，新盘点若确认对象已不存在，就能补记结果。反过来，旧日志即使写了 <code>REMOVED</code>，也要核对当前盘点。 <a href="sources/lib__control__recovery_cleanup.c.html#L157">已完成条目的复查</a> · <a href="sources/lib__control__recovery_cleanup.c.html#L180">盘点后补记</a></p>
+<h3 id="stats--整体确认后才清空保护记录">整体确认后才清空保护记录</h3>
+<p>所有条目处理完，还要做一次最终盘点。盘点通过、待清理候选为 <code>0</code>、日志每条均为 <code>REMOVED</code>，并且最后一次核对也通过，才调用 <code>dppd_recovery_guard_acknowledge()</code> 确认清理，更新原保护记录。这样 9.8 里的监护才有机会重读到两个计数均为 <code>0</code>。 <a href="sources/lib__control__recovery_cleanup.c.html#L190">最终盘点与确认</a> · <a href="sources/lib__control__recovery_guard.c.html#L944">确认对应版本</a></p>
+<p>下一节从 <code>observe()</code> 接着读，看看盘点结果怎样区分“对象已经不存在”和“现有证据不足”。 <a href="sources/lib__control__recovery_cleanup.c.html#L40">盘点实现</a></p>
+<h2 id="stats--910-盘点结果怎样区分对象不存在和证据不足">9.10 盘点结果怎样区分对象不存在和证据不足</h2>
+<p>9.9 看到，旧日志停在 <code>DELETING</code> 时，如果这次确认对象已不存在，就能补记 <code>REMOVED</code>。这里顺着 <code>observe()</code> 看，「确认」依赖哪些检查。 <a href="sources/lib__control__recovery_cleanup.c.html#L40">盘点入口</a></p>
+<h3 id="stats--先把所有应查的网口列出来">先把所有应查的网口列出来</h3>
+<p><code>inventory_record()</code> 从保护记录复制已有网口，再补上 <code>dppd-monitor</code> 登记、但保护记录里还没有的网口。假设要核对的尝试登记在网口 0，监护还登记了网口 1，这一轮就需要检查两个口。这样，「零匹配」才是在整份盘点范围内得到的结果。 <a href="sources/lib__control__recovery_cleanup.c.html#L16">合并网口清单</a> · <a href="sources/lib__control__recovery_plan.c.html#L18">逐口查找匹配</a></p>
+<h3 id="stats--先看盘点是否完整再看匹配数">先看盘点是否完整，再看匹配数</h3>
+<p>自动清理的 <code>observe()</code> 要求每个网口检查成功且状态为 <code>DPPD_INSPECT_PRESENT</code>，随后还要检查盘点期间收到的内核变化通知。任一环节失败，函数就返回错误。通用计划函数可以接受已确认不存在、过滤器记录数为零的网口。这条自动清理路径在生成计划前就要求所有登记网口都在。 <a href="sources/lib__control__recovery_cleanup.c.html#L50">自动清理的网口条件</a> · <a href="sources/lib__control__recovery_plan.c.html#L5">通用计划的盘点条件</a></p>
+<pre><code class="language-text">网口 0 查完没匹配，网口 1 读取失败
+  → 盘点中止，保留保护记录
+
+两个登记网口均在场且盘点通过
+  → 该尝试记有对象标识和预期内容
+  → 匹配数为 0 → DPPD_PLAN_TOKEN_ABSENT
+</code></pre>
+<p>在 <code>classify()</code> 中，对仍需核对的规则，先检查尝试记录是否具备标识和预期内容，再判断 <code>complete</code>。盘点不完整会得到 <code>DPPD_PLAN_INCOMPLETE</code>，只有通过这些条件才根据零匹配返回 <code>DPPD_PLAN_TOKEN_ABSENT</code>。唯一匹配的对象还会核对网口、内容和作用范围。 <a href="sources/lib__control__recovery_plan.c.html#L37">分类条件与顺序</a></p>
+<h3 id="stats--一条结论成立后还要看整份计划">一条结论成立后，还要看整份计划</h3>
+<p><code>observe()</code> 会检查每条计划结果。只有 <code>MATCH</code>、<code>REMOVED</code> 和 <code>TOKEN_ABSENT</code> 可进入后续处理。发现无法与记录关联的过滤器也会返回 <code>-EUCLEAN</code>。所以即便某一条已经确认不存在，其他条目证据不足时，本轮清理仍会停止。 <a href="sources/lib__control__recovery_cleanup.c.html#L68">整份计划的通过条件</a></p>
+<p>下一节把盘点和拒绝结果接到日志，看看 <code>cleanup-observation</code>、<code>cleanup refused</code> 和 <code>cleanup-stage</code> 分别能定位到哪一步。 <a href="sources/lib__control__recovery_cleanup.c.html#L57">盘点错误输出</a> · <a href="sources/lib__control__recovery_cleanup.c.html#L206">结束时记录阶段</a></p>
+<h2 id="stats--911-怎样从恢复日志定位清理停在哪一步">9.11 怎样从恢复日志定位清理停在哪一步</h2>
+<p>9.10 看了清理计划为什么会被拒绝。现在从一次失败的输出往回找。<code>dppd_recovery_cleanup()</code> 每进入一段就更新 <code>stage</code>，流程返回错误时打印 <code>cleanup-stage name=... error=...</code>。<code>name</code> 指向需要检查的代码段，<code>error</code> 是返回的负错误码。 <a href="sources/lib__control__recovery_cleanup.c.html#L120">设置第一个阶段</a> · <a href="sources/lib__control__recovery_cleanup.c.html#L205">打印失败阶段</a></p>
+<h3 id="stats--同一条详细日志先看它出在哪个阶段">同一条详细日志，先看它出在哪个阶段</h3>
+<p>以 Linux x86 上可能出现的两行为例。</p>
+<pre><code class="language-text">cleanup refused attempt=42 reason=wrong-port
+cleanup-stage name=inventory error=-117
+</code></pre>
+<p><code>attempt=42</code> 是保护记录里的尝试编号。<code>wrong-port</code> 表示匹配到了过滤器，但它出现在与记录不符的网口。<code>error=-117</code> 对应 <code>-EUCLEAN</code>。<code>name=inventory</code> 表示这是首次盘点，进度文件还没打开，也还没执行删除。 <a href="sources/lib__control__recovery_plan.c.html#L59">网口不符的分类</a> · <a href="sources/lib__control__recovery_cleanup.c.html#L70">计划拒绝的详细日志</a> · <a href="sources/lib__control__recovery_cleanup.c.html#L137">首次盘点的位置</a></p>
+<pre><code class="language-text">observe()
+  ├─ inventory       首次盘点，打开清理进度文件前
+  ├─ attempt         删除返回成功后，复查对应对象
+  └─ final-inventory 全部条目处理后，再盘点一次
+</code></pre>
+<p>三个位置都可能输出 <code>cleanup-observation</code> 或 <code>cleanup refused</code>。<code>cleanup-observation</code> 出现在逐口检查失败或盘点期间的事件核对失败时。<code>link-changed</code>、<code>tc-changed</code> 分别表示观察到了相关链路或流量控制事件，两个标志都是 <code>0</code> 时仍要看错误码。监听打开失败会提前返回，只在外层打印阶段。<code>cleanup refused</code> 表示已经生成计划，但有记录或过滤器无法通过核对。 <a href="sources/lib__control__recovery_cleanup.c.html#L43">盘点和事件核对</a> · <a href="sources/lib__control__recovery_cleanup.c.html#L170">删除后复查</a> · <a href="sources/lib__control__recovery_cleanup.c.html#L190">最后一次盘点</a></p>
+<h3 id="stats--失败阶段和成功日志分别能说明什么">失败阶段和成功日志分别能说明什么</h3>
+<table>
+<thead>
+<tr>
+<th><code>cleanup-stage</code> 的 <code>name</code></th>
+<th>这一段可能在哪里失败</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>scope</code></td>
+<td>检查受管作用域，或分配盘点所需的内存</td>
+</tr>
+<tr>
+<td><code>lease</code></td>
+<td>取得或核对监护租约，或合并需要盘点的网口</td>
+</tr>
+<tr>
+<td><code>inventory</code></td>
+<td>首次盘点并核对清理计划</td>
+</tr>
+<tr>
+<td><code>journal</code></td>
+<td>再次核对作用域和监护租约，或打开清理进度文件</td>
+</tr>
+<tr>
+<td><code>attempt</code></td>
+<td>一条尝试的校验、进度写入、删除或删除后复查</td>
+</tr>
+<tr>
+<td><code>final-inventory</code></td>
+<td>最后一次盘点、检查候选和进度状态，或最后一次确认前的校验</td>
+</tr>
+<tr>
+<td><code>acknowledge</code></td>
+<td>更新并保存原保护记录</td>
+</tr>
+</tbody>
+</table>
+<p>看到 <code>name=attempt</code> 时，要留意删除可能已经成功，只是后续复查或写 <code>REMOVED</code> 失败。<code>cleanup-attempt ... result=removed</code> 表示这一条已确认不存在且 <code>REMOVED</code> 已写入，其中也包括盘点时就已不存在的对象。直到最终核对通过且保护记录更新成功，才会打印 <code>cleanup-complete</code>。 <a href="sources/lib__control__recovery_cleanup.c.html#L154">单条尝试的处理和输出</a> · <a href="sources/lib__control__recovery_cleanup.c.html#L190">最终核对和成功日志</a></p>
+<p>如果只有外层的 <code>managed cleanup refused</code>，可以先看命令是否在版本检查处就拒绝了。传入版本与保护记录不同会返回 <code>-ESTALE</code>，跳过 <code>dppd_recovery_cleanup()</code>，因此没有 <code>cleanup-stage</code>。清理函数开头的权限、记录前置检查也可提前返回。 <a href="sources/app__dppd_recovery__main.c.html#L334">命令的版本门槛</a> · <a href="sources/lib__control__recovery_cleanup.c.html#L113">清理函数的前置条件</a></p>
+<p>下一节接着看错误码怎样变成退出码 <code>75</code>，以及监护何时按退出状态重试。 <a href="sources/app__dppd_recovery__main.c.html#L439">清理进程的退出码</a> · <a href="sources/app__dppd_scope__main.c.html#L377">监护的重试判断</a></p>
+<h2 id="stats--912-清理失败后监护何时重试何时停止">9.12 清理失败后，监护何时重试、何时停止</h2>
+<p>9.11 用 <code>cleanup-stage</code> 找到失败的阶段。本节再往外读两层。清理子进程 <code>dppd-recovery</code> 把返回值 <code>rc</code> 转成退出码，外层 <code>dppd_scope</code> 收取退出状态，再决定这轮恢复怎么办。 <a href="sources/app__dppd_recovery__main.c.html#L439">子进程转换退出码</a> · <a href="sources/app__dppd_scope__main.c.html#L377">外层读退出状态</a></p>
+<h3 id="stats--子进程怎样返回-75">子进程怎样返回 75</h3>
+<p>举两个走到 <code>clean-managed</code> 返回分支的例子。写清理进度文件时遇到 <code>-ENOSPC</code>，命中 <code>dppd_recovery_cleanup_retryable()</code> 的清单，子进程退出 <code>75</code>。计划因证据不足返回 <code>-EUCLEAN</code> 时，子进程返回 <code>EXIT_FAILURE</code>。清理成功则返回 <code>EXIT_SUCCESS</code>。 <a href="sources/lib__control__cleanup_journal.c.html#L95">写入错误的来源</a> · <a href="sources/lib__control__recovery_cleanup.c.html#L217">可重试错误清单</a> · <a href="sources/app__dppd_recovery__main.c.html#L339">处理清理结果</a></p>
+<h3 id="stats--外层先读保护记录再看退出状态">外层先读保护记录，再看退出状态</h3>
+<p><code>wait_actor()</code> 返回 <code>0</code> 后，<code>recover()</code> 拿到的是 <code>waitpid()</code> 保存的原始状态，需要用 <code>WIFEXITED</code> 和 <code>WEXITSTATUS</code> 解出退出码。对于被信号终止的进程，使用 <code>WIFSIGNALED</code> 和 <code>WTERMSIG</code>。状态取出来后，代码先重读保护记录。 <a href="sources/app__dppd_scope__main.c.html#L247">保存原始状态</a> · <a href="sources/app__dppd_scope__main.c.html#L377">重读和解码</a></p>
+<pre><code class="language-text">重读保护记录
+  ├─ 读取失败 → 返回读取错误
+  ├─ 两项计数都为 0 → 清理成功
+  └─ 仍需清理 → 检查子进程退出状态
+      ├─ 正常退出 75 或被 SIGKILL 终止 → 按剩余次数再试
+      └─ 其他状态，包括正常退出 0 → 返回 -EUCLEAN
+</code></pre>
+<p>例如子进程已写完保护记录，随后被 <code>SIGKILL</code> 终止。外层重读到计数都为 <code>0</code>，仍会结束清理并进入后续重启准备。反过来，退出码是 <code>0</code> 但记录仍需清理时，恢复会停下。 <a href="sources/app__dppd_scope__main.c.html#L385">先用保护记录确认结果</a> · <a href="sources/app__dppd_scope__main.c.html#L449">恢复后的重启准备</a></p>
+<h3 id="stats--同样是超时先分清是谁返回的">同样是超时，先分清是谁返回的</h3>
+<table>
+<thead>
+<tr>
+<th>超时发生的位置</th>
+<th><code>recover()</code> 接下来做什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>清理函数返回 <code>-ETIMEDOUT</code>，子进程退出 <code>75</code></td>
+<td>收到退出状态后重读记录。仍需清理且有剩余次数时再试</td>
+</tr>
+<tr>
+<td>外层 <code>wait_actor()</code> 等满 30 秒，返回 <code>-ETIMEDOUT</code></td>
+<td>直接返回等待错误，这条分支还没走到重读和退出码判断</td>
+</tr>
+</tbody>
+</table>
+<p>每次调用 <code>recover()</code> 最多启动三次清理进程，也就是第一次加最多两次再试。<code>scope-cleanup-retry attempt=3</code> 里的 <code>3</code> 是刚结束的那次。若此时仍需清理，下一次循环会发现次数已用完，返回 <code>-EAGAIN</code>。停机标记会让循环结束并返回 <code>-ECANCELED</code>。 <a href="sources/app__dppd_scope__main.c.html#L366">最多三次的循环</a> · <a href="sources/app__dppd_scope__main.c.html#L296">等待超时分支</a> · <a href="sources/app__dppd_scope__main.c.html#L388">重试日志和结束条件</a></p>
+<p>下一节跟着同一轮重试往下看。旧清理进程退出后，<code>dppd-monitor</code> 怎样知道它的租约应该释放，下一次清理怎样重新获得租约。 <a href="sources/lib__control__monitor_channel.c.html#L325">监护检查旧租约</a></p>
+<h2 id="stats--913-清理进程退出后监护怎样释放租约">9.13 清理进程退出后，监护怎样释放租约</h2>
+<p>9.12 里的 <code>dppd_scope</code> 负责判断要不要再启动一个清理进程。负责管理租约的是另一个进程 <code>dppd-monitor</code>。这里的租约是一次独占清理授权，跟着具体清理进程、会话和保护记录版本走。 <a href="sources/app__dppd_scope__main.c.html#L385">外层的重试判断</a> · <a href="sources/lib__control__monitor_channel.c.html#L376">监护处理申请</a></p>
+<h3 id="stats--监护怎样发现旧租约该释放">监护怎样发现旧租约该释放</h3>
+<p>第一次清理走到函数收尾时，会主动关闭自己的租约连接。进程被终止时，<code>dppd-monitor</code> 也能通过连接关闭或 <code>pidfd</code> 察觉。<code>pidfd</code> 是指向该进程的描述符，内核在进程退出时让它变成可读。监护每轮先检查旧租约，再接收新请求。 <a href="sources/lib__control__monitor_channel.c.html#L548">关闭客户端连接</a> · <a href="sources/app__dppd_monitor__main.c.html#L179">监护等待连接和 pidfd</a> · <a href="sources/lib__control__monitor_channel.c.html#L339">检查旧租约</a> · <a href="sources/lib__control__monitor_channel.c.html#L201">用 pidfd 判断退出</a></p>
+<p><code>release_recovery()</code> 关掉监护手里的三个描述符，再清掉原清理进程的 PID 和记录版本。 <a href="sources/lib__control__monitor_channel.c.html#L312">查看释放函数</a></p>
+<pre><code class="language-text">租约连接          → 跟踪本次授权是否还有效
+保护记录描述符    → 持有同一把保护记录文件锁
+pidfd             → 跟踪这个清理进程是否退出
+</code></pre>
+<p>清理进程申请时把已持锁的文件描述符传给监护。双方引用同一把锁，所以旧进程退出后，监护持有的那一份还可能让外层暂时读不到保护记录。<code>dppd_scope</code> 遇到锁占用会有限等待，等到监护关闭这份描述符后才有机会重新加锁读取。 <a href="sources/lib__control__monitor_channel.c.html#L95">传递持锁描述符</a> · <a href="sources/app__dppd_scope__main.c.html#L340">外层等待读取保护记录</a></p>
+<h3 id="stats--下一次清理用自己的连接重新申请">下一次清理用自己的连接重新申请</h3>
+<p>假设第一次清理写完 <code>DELETING</code> 后被终止。<code>dppd-monitor</code> 释放旧租约，磁盘上的进度仍是 <code>DELETING</code>。如果外层决定重试，第二个清理进程重新打开保护记录并用当前 <code>revision</code> 发送 <code>RECOVERY_ACQUIRE</code>。监护要先确认原业务已退出且没有其他清理租约，再核对保护记录的文件身份、排他锁、版本、会话和已登记的网口。回复成功后，两边各自保留新连接。 <a href="sources/lib__control__monitor_channel.c.html#L593">重新申请租约</a> · <a href="sources/lib__control__monitor_channel.c.html#L270">排他条件和记录核对</a> · <a href="sources/lib__control__monitor_channel.c.html#L379">保存新租约</a></p>
+<p>新租约确认后，第二次清理重新盘点，再读进度日志。看到 <code>DELETING</code> 时，还是按 9.9 的顺序，用当前盘点决定继续删除还是补记 <code>REMOVED</code>。 <a href="sources/lib__control__recovery_cleanup.c.html#L129">重新盘点并打开日志</a></p>
+<p>下一节看已经拿到租约以后，为何真正删除一个对象之前还要再做一次 <code>preflight()</code>。 <a href="sources/lib__control__recovery_cleanup.c.html#L90">删除前的复核入口</a></p>
+<h2 id="stats--914-拿到租约后为什么删除前还要复核">9.14 拿到租约后，为什么删除前还要复核</h2>
+<p>9.13 看到新的清理进程会重新取得租约。从取得租约到实际删除之间，它还要盘点对象、保存进度。写盘期间，监护连接或文件状态都可能变化。所以对一条仍匹配的记录，代码先复核，再写 <code>DELETING</code>，写完后紧挨着删除又复核一次。 <a href="sources/lib__control__recovery_cleanup.c.html#L162">两次复核和删除的位置</a></p>
+<h3 id="stats--preflight-顺序检查四件事"><code>preflight()</code> 顺序检查四件事</h3>
+<table>
+<thead>
+<tr>
+<th>顺序</th>
+<th>检查项</th>
+<th>实际要确认什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>dppd_scope_check()</code></td>
+<td>外层 <code>dppd_scope</code> 仍能确认本进程的受管身份</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>dppd_monitor_client_check()</code></td>
+<td>会话文件还是原来的活动会话，租约连接可用，监护仍认可当前持有人和版本</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>dppd_cleanup_journal_check()</code></td>
+<td>当前路径仍指向打开的进度文件，文件字节与内存里的进度一致</td>
+</tr>
+<tr>
+<td>4</td>
+<td>读取保护记录头部的四字节 CRC</td>
+<td>与打开进度文件时记下的 <code>journal-&gt;recovery_crc</code> 一致，不一致返回 <code>-ESTALE</code></td>
+</tr>
+</tbody>
+</table>
+<p>任一项失败，后面的判断都跳过，因为它们都受 <code>rc == 0</code> 控制。第四项比较头部保存的 CRC 值。持锁重读、解码保护记录并核对会话与版本，属于第二项里监护处理 <code>RECOVERY_CHECK</code> 的工作。 <a href="sources/lib__control__recovery_cleanup.c.html#L90">四项复核的代码</a> · <a href="sources/lib__control__recovery_scope.c.html#L364">外层授权复核</a> · <a href="sources/lib__control__cleanup_journal.c.html#L246">核对进度文件</a> · <a href="sources/lib__control__cleanup_journal.c.html#L153">打开进度文件时记下的 CRC</a></p>
+<h3 id="stats--租约复核会重新问-dppd-monitor">租约复核会重新问 <code>dppd-monitor</code></h3>
+<p>清理进程先检查会话文件和保留的租约连接，再发起 <code>RECOVERY_CHECK</code>。监护检查原业务仍已退出、来询问的是当前租约进程、版本与会话相符。这样每次复核都有一次新的核对结果。 <a href="sources/lib__control__monitor_channel.c.html#L437">客户端检查活动会话和连接</a> · <a href="sources/lib__control__monitor_channel.c.html#L256">监护端处理 RECOVERY_CHECK</a></p>
+<h3 id="stats--一个写完-deleting-就停下的例子">一个写完 <code>DELETING</code> 就停下的例子</h3>
+<p>假设进度已保存，外层授权和会话文件也通过检查，但监护此时关闭了租约 socket。第二次 <code>preflight()</code> 检查到租约连接已关闭时，会得到 <code>-ECONNRESET</code>。本轮在 <code>stage=attempt</code> 返回错误，进度停在 <code>DELETING</code>，这次没有调用删除函数。<code>FAILED</code> 则是在调用删除函数、函数返回失败后尝试写入的状态。 <a href="sources/lib__control__monitor_channel.c.html#L451">租约连接检查</a> · <a href="sources/lib__control__recovery_cleanup.c.html#L164">删除分支和 FAILED 写入</a></p>
+<pre><code class="language-text">写入 DELETING
+  → 删除前复核
+      ├─ 失败 → 停在 DELETING
+      └─ 通过 → 执行删除
+                  → 删除成功后重新盘点
+                  → 确认已不存在，再复核并写 REMOVED
+</code></pre>
+<p>所有条目处理结束后，最终盘点和进度检查通过，代码还会再调用一次 <code>preflight()</code>，通过后才确认原保护记录。 <a href="sources/lib__control__recovery_cleanup.c.html#L175">写入 REMOVED 前复核</a> · <a href="sources/lib__control__recovery_cleanup.c.html#L190">确认原保护记录前复核</a></p>
+<p>下一节走进 <code>dppd_recovery_delete_filter()</code>，看内核回复和删除后盘点各确认了什么。 <a href="sources/lib__control__recovery_delete.c.html#L84">内核回复的处理</a></p>
+<h2 id="stats--915-内核确认删除后为什么还要重新盘点">9.15 内核确认删除后，为什么还要重新盘点</h2>
+<p>9.14 的删除前复核通过后，清理进程把计划里匹配到的网口和过滤器传给 <code>dppd_recovery_delete_filter()</code>。这里跟一条 TAP 上的过滤器，看一次删除如何从内核回复走到进度日志。 <a href="sources/lib__control__recovery_cleanup.c.html#L164">计划选出的两个参数</a> · <a href="sources/lib__control__recovery_delete.c.html#L19">删除函数入口</a></p>
+<h3 id="stats--先读回执里的-error">先读回执里的 <code>error</code></h3>
+<p>删除函数先核对受管作用域和过滤器，再从已盘点的结果里取接口编号、<code>handle</code>、<code>parent</code> 等字段，构造 Netlink 删除请求。<code>NLM_F_ACK</code> 要求内核回复。<code>sendto()</code> 写入完整请求后，函数还要等待并核对回复的来源、格式和请求序号。 <a href="sources/lib__control__recovery_delete.c.html#L32">删除请求和回执标记</a> · <a href="sources/lib__control__recovery_delete.c.html#L58">发送并等待回复</a> · <a href="sources/lib__control__recovery_delete.c.html#L84">核对回执</a></p>
+<p>代码接受的回复类型叫 <code>NLMSG_ERROR</code>，这个名字容易误读。回执里的 <code>error</code> 为 <code>0</code>，表示内核确认本次删除成功。符合格式的负错误码会原样返回。回执截断、来源或请求不符会返回 <code>-EBADMSG</code>。删除函数返回错误时，调用方会尝试保存 <code>FAILED</code>。如果连回执都没能核实，过滤器的实际状态仍要靠后续盘点判断。 <a href="sources/lib__control__recovery_delete.c.html#L96">读取回执里的 error</a> · <a href="sources/lib__control__recovery_cleanup.c.html#L168">删除错误怎样写入 FAILED</a></p>
+<h3 id="stats--再用当前盘点确认对象已经不存在">再用当前盘点确认对象已经不存在</h3>
+<p>假设删除函数返回 <code>0</code>。代码会再走一次 9.10 的 <code>observe()</code>，检查所有登记网口并重新生成清理计划。当前条目的 <code>token_matches</code> 数的是这次扫描里与记录标识一致的过滤器数。 <a href="sources/lib__control__recovery_cleanup.c.html#L175">重新盘点的入口</a> · <a href="sources/lib__control__recovery_plan.c.html#L18">怎样累计标识匹配数</a></p>
+<pre><code class="language-text">内核回执 error=0
+  → 重新盘点所有登记网口
+      ├─ 有网口查不完，或计划无法确认 → 结束本轮，保留 DELETING
+      ├─ 盘点通过，但当前条目还有匹配 → 返回 -EUCLEAN，保留 DELETING
+      └─ 盘点通过且当前条目零匹配 → 再复核一次 → 写 REMOVED
+</code></pre>
+<p>例如，删除是在网口 0 上执行的。网口 0 回查为零，但另一个登记网口 1 没有查完整，这次就停在 <code>DELETING</code>。<code>REMOVED</code> 要等全量盘点有效、当前标识确实零匹配，而且写结果前的复核也通过。 <a href="sources/lib__control__recovery_cleanup.c.html#L45">盘点完整性要求</a> · <a href="sources/lib__control__recovery_cleanup.c.html#L175">零匹配和写结果</a></p>
+<p>下一节从单条 <code>REMOVED</code> 接到整份记录。看 <code>dppd_recovery_guard_acknowledge()</code> 怎样核对版本并更新保护记录，以及 <code>dppd_scope</code> 何时进入重启准备。 <a href="sources/lib__control__recovery_guard.c.html#L944">确认保护记录</a> · <a href="sources/app__dppd_scope__main.c.html#L449">恢复成功后的流程</a></p>
+<h2 id="stats--916-全部清理完后保护记录怎样放行业务重启">9.16 全部清理完后，保护记录怎样放行业务重启</h2>
+<p>9.15 走到单条 <code>REMOVED</code>。所有条目处理完，清理进程还要做最终盘点，确认待清理候选为零、日志每条都是 <code>REMOVED</code>，再做最后一次复核。全部通过后，才拿进度日志里的 <code>journal.revision</code> 调 <code>dppd_recovery_guard_acknowledge()</code>。 <a href="sources/lib__control__recovery_cleanup.c.html#L190">最终盘点和确认入口</a></p>
+<h3 id="stats--先核对旧版本再写入清理后的记录">先核对旧版本，再写入清理后的记录</h3>
+<p>假设原保护记录是版本 <code>42</code>，登记了 1 个网口和 2 条尝试。进度日志对应的版本也是 <code>42</code>。<code>acknowledge()</code> 先比对日志版本与当前保护记录，发现版本变化就返回 <code>-ESTALE</code>。比对通过后，<code>clear_record()</code> 在副本里把版本推进到 <code>43</code>，把 <code>count</code> 和 <code>attempt_count</code> 都置为 <code>0</code>，并清除旧会话、网口和尝试条目。 <a href="sources/lib__control__recovery_guard.c.html#L944">版本检查</a> · <a href="sources/lib__control__recovery_guard.c.html#L910">构造清理后的记录</a></p>
+<pre><code class="language-text">旧记录 revision=42，count=1，attempt_count=2
+  → 在内存中构造清理后的副本
+  → 在同一个持锁的文件上 pwrite，再 fsync
+  → 同步成功后更新内存记录
+  → cleanup-complete revision=43
+</code></pre>
+<p>写入原文件可保持文件身份和锁的关联。写入或同步报错时，当前清理进程标记 <code>faulted</code> 并返回错误，磁盘状态由外层重新持锁读取。<code>cleanup-complete</code> 打印更新后的 <code>43</code>，同一行的进度日志路径仍对应清理开始时的 <code>42</code>。 <a href="sources/lib__control__recovery_guard.c.html#L434">原文件写入和内存更新</a> · <a href="sources/lib__control__cleanup_journal.c.html#L145">按旧版本生成进度文件名</a> · <a href="sources/lib__control__recovery_cleanup.c.html#L205">打印完成日志</a></p>
+<h3 id="stats--外层重读以后业务在哪一步启动">外层重读以后，业务在哪一步启动</h3>
+<p><code>dppd_scope</code> 收取清理进程的退出状态后，重新加锁打开保护记录。读取成功且两个计数均为 <code>0</code> 时，<code>recover()</code> 返回成功。接下来 <code>run()</code> 停掉旧 <code>dppd-monitor</code>，再启动新的监护进程，等新会话进入 <code>ACTIVE</code> 才打印 <code>scope-replay</code>。真正启动业务在下一轮循环，先检查并清理旧管理 socket，再启动新 <code>dppd</code>。 <a href="sources/app__dppd_scope__main.c.html#L340">重读两个计数</a> · <a href="sources/app__dppd_scope__main.c.html#L385">退出后重读</a> · <a href="sources/app__dppd_scope__main.c.html#L308">新会话就绪条件</a> · <a href="sources/app__dppd_scope__main.c.html#L449">换监护的顺序</a> · <a href="sources/app__dppd_scope__main.c.html#L412">启动新业务</a></p>
+<pre><code class="language-text">cleanup-complete → 清理进程已更新保护记录
+scope-replay     → 外层已确认记录干净，新监护会话已就绪
+下一轮 spawn    → 启动新业务进程
+</code></pre>
+<p>启动时，外层把原规则快照、原保护记录路径和新的监护会话一起传给新 <code>dppd</code>。新业务进程再按启动流程读取 <code>--state-path</code>，恢复规则。 <a href="sources/app__dppd_scope__main.c.html#L176">传给新进程的参数</a> · <a href="sources/app__dppd__main.c.html#L544">启动时恢复规则</a></p>
+<p>到这里，9.6 从 worker 超时开始的恢复流程接回了业务进程的启动入口。下一章转回数据面，从 1.2 的报文解析继续看同一个 VXLAN 报文里外两层头部怎样分别读出来。 <a href="sources/lib__dataplane__packet.c.html#L230">基础报文解析接到隧道解析的位置</a></p></div></article>
+<article class="note" id="tunnel" hidden><details class="contents"><summary>本篇目录</summary><div class="toc">
+<ul>
+<li><a href="#tunnel--隧道报文解析">隧道报文解析</a><ul>
+<li><a href="#tunnel--101-一个-vxlan-报文怎样分开解析内外层">10.1 一个 VXLAN 报文怎样分开解析内外层</a><ul>
+<li><a href="#tunnel--按同一条报文算偏移">按同一条报文算偏移</a></li>
+<li><a href="#tunnel--vxlan-头占-8-字节内层从-50-开始">VXLAN 头占 8 字节，内层从 50 开始</a></li>
+<li><a href="#tunnel--两层字段放在不同位置">两层字段放在不同位置</a></li>
+</ul>
+</li>
+<li><a href="#tunnel--102-隧道解析失败时worker-怎样处理这个包">10.2 隧道解析失败时，worker 怎样处理这个包</a></li>
+<li><a href="#tunnel--103-geneve-怎样跳过可变选项并找到内层">10.3 Geneve 怎样跳过可变选项并找到内层</a></li>
+<li><a href="#tunnel--104-gre-怎样根据标志位算出内层偏移">10.4 GRE 怎样根据标志位算出内层偏移</a></li>
+<li><a href="#tunnel--105-隧道统计怎样从-worker-走到查询结果">10.5 隧道统计怎样从 worker 走到查询结果</a><ul>
+<li><a href="#tunnel--确定这些增量算在哪个网口">确定这些增量算在哪个网口</a></li>
+<li><a href="#tunnel--按网口队列查询或看所有-worker">按网口、队列查询，或看所有 worker</a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</div>
+</details><div class="note-body"><h1 id="tunnel--隧道报文解析">隧道报文解析</h1>
+<h2 id="tunnel--101-一个-vxlan-报文怎样分开解析内外层">10.1 一个 VXLAN 报文怎样分开解析内外层</h2>
+<p>从 1.2 的报文解析接着读。<code>dppd_packet_parse_mbuf()</code> 取得一段连续的报文字节，交给 <code>dppd_packet_parse_buffer()</code>。基础解析先填好外层以太网、IP 和 UDP 字段。成功后再调用 <code>dppd_tunnel_parse_buffer()</code>，把隧道和内层的信息填入 <code>packet.tunnel</code>。 <a href="sources/lib__dataplane__packet_mbuf.c.html#L17">mbuf 的解析入口</a> · <a href="sources/lib__dataplane__packet.c.html#L230">先解析外层，再读隧道</a></p>
+<h3 id="tunnel--按同一条报文算偏移">按同一条报文算偏移</h3>
+<p>例子里内外层都没有 VLAN，IPv4 都是 <code>IHL=5</code>，内层 UDP 无负载。外层 UDP 目的端口是 <code>4789</code>，内层 UDP 是 <code>1234 → 443</code>，VXLAN 的 VNI 是 <code>42</code>。</p>
+<pre><code class="language-text">[外以太网 0–13][外 IPv4 14–33][外 UDP 34–41][VXLAN 42–49]
+  → 从整帧偏移 50 开始读 [内以太网 50–63][内 IPv4 64–83][内 UDP 84–91]
+</code></pre>
+<p><code>dppd_tunnel_parse_buffer()</code> 用外层的 <code>l2_len + l3_len</code> 找到 UDP 起点 <code>34</code>。UDP 目的端口在头内偏移 <code>2</code>，所以从整帧的 <code>36–37</code> 读到 <code>4789</code>，选择 VXLAN。UDP 长度字段是 <code>58</code>，包含 UDP 头和负载，因此可用的协议范围到 <code>34 + 58 = 92</code> 为止，<code>92</code> 是结束边界。实际读取还要落在当前可读窗口内。 <a href="sources/lib__dataplane__tunnel.c.html#L169">定位 UDP 并收紧结束边界</a> · <a href="sources/lib__dataplane__tunnel.c.html#L16">检查协议范围与可读范围</a></p>
+<h3 id="tunnel--vxlan-头占-8-字节内层从-50-开始">VXLAN 头占 8 字节，内层从 50 开始</h3>
+<p>跳过 UDP 头后，<code>udp_tunnel()</code> 从 <code>42</code> 读取 8 字节。第一个字节的 <code>0x08</code> 位是 I 位，从头内偏移 <code>4</code> 起的三个字节保存 VNI。代码从偏移 <code>4</code> 读四字节后右移 <code>8</code> 位，示例中 <code>00 00 2A 00 → 0x00002A → 42</code>。VXLAN 分支把 <code>inner_protocol</code> 设为 <code>0x6558</code>，用来告诉后续解析器内层从以太网头开始。 <a href="sources/lib__dataplane__tunnel.c.html#L79">读取 VXLAN 头和 VNI</a></p>
+<pre><code class="language-text">VXLAN 起点   = 34 + 8 = 42
+inner_offset = 42 + 8 = 50
+inner_length = 92 - 50 = 42
+</code></pre>
+<p>即使帧尾还有额外填充，<code>inner_length</code> 也用 UDP 声明的结束位置计算。本例把内层视图限定在整帧的 <code>50–91</code>。 <a href="sources/lib__dataplane__tunnel.c.html#L116">内层起点和长度</a></p>
+<h3 id="tunnel--两层字段放在不同位置">两层字段放在不同位置</h3>
+<p><code>parse_inner()</code> 用 <code>data + 50</code> 作为内层视图的起点，把可读字节数限制在 <code>inner_length</code> 以内，再调用同一个基础解析器。输出写到局部的 <code>struct dppd_packet inner</code>。成功后 <code>copy_inner()</code> 把协议、地址、端口等字段复制到 <code>packet.tunnel</code>，并设置 <code>inner_valid</code>。这一轮只读取一层内层头部，原 <code>mbuf</code> 保持完整。 <a href="sources/lib__dataplane__tunnel.c.html#L47">用局部结构读内层</a> · <a href="sources/lib__dataplane__tunnel.c.html#L25">复制内层字段</a></p>
+<table>
+<thead>
+<tr>
+<th>结果字段</th>
+<th>这个例子里的值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>packet.l4_dst_port_be</code></td>
+<td>外层 UDP 目的端口 <code>4789</code></td>
+</tr>
+<tr>
+<td><code>packet.tunnel.identifier</code></td>
+<td>VNI <code>42</code></td>
+</tr>
+<tr>
+<td><code>packet.tunnel.inner_offset</code></td>
+<td>从整帧起算的偏移 <code>50</code></td>
+</tr>
+<tr>
+<td><code>packet.tunnel.inner_dst_port_be</code></td>
+<td>内层 UDP 目的端口 <code>443</code></td>
+</tr>
+</tbody>
+</table>
+<p>带 <code>_be</code> 的端口字段按网络字节序保存，表里列的是转换后的数值。下一节回到 <code>process_batch()</code>，看内层解析失败会怎样计数，以及 worker 接下来用哪一层作处理判断。 <a href="sources/include__dppd__packet.h.html#L54">结构体里的字段</a> · <a href="sources/lib__dataplane__worker.c.html#L337">worker 接收解析结果</a></p>
+<h2 id="tunnel--102-隧道解析失败时worker-怎样处理这个包">10.2 隧道解析失败时，worker 怎样处理这个包</h2>
+<p>继续用 10.1 的包，只把 VXLAN 头的 I 位清零。外层 IPv4 和 UDP 仍能正常解析，UDP 目的端口 <code>4789</code> 使隧道类型成为 VXLAN。<code>udp_tunnel()</code> 检查 I 位时返回 <code>DPPD_PARSE_UNSUPPORTED</code>，<code>inner_valid</code> 保持为假。 <a href="sources/lib__dataplane__tunnel.c.html#L174">先确定隧道类型</a> · <a href="sources/lib__dataplane__tunnel.c.html#L88">检查 VXLAN I 位</a></p>
+<p><code>dppd_packet_parse_buffer()</code> 返回的是基础外层解析的 <code>rc</code>。在 <code>process_batch()</code> 里，这个值叫 <code>parsed</code>，与 <code>packet.tunnel.status</code> 分开使用。 <a href="sources/lib__dataplane__packet.c.html#L230">返回外层状态</a> · <a href="sources/lib__dataplane__worker.c.html#L341">worker 分开处理两组状态</a></p>
+<pre><code class="language-text">parsed = DPPD_PARSE_OK
+  → 外层畸形计数 rx_malformed 不增加
+  → 后续策略使用外层字段
+
+packet.tunnel.type = VXLAN，status = DPPD_PARSE_UNSUPPORTED
+  → 首次处理时 tunnel_vxlan_packets +1，tunnel_unsupported +1
+</code></pre>
+<p>能不能发出去仍要看正常的入口检查、规则、路由或端口配对。例如配置了丢弃 UDP <code>4789</code> 的软件规则，报文会按该规则丢弃。若是外层 UDP 长度本身错误，<code>parsed</code> 才会变为 <code>DPPD_PARSE_MALFORMED</code>。进入普通策略路径后，<code>dppd_pipeline_decide_counted()</code> 会以 <code>DPPD_DROP_MALFORMED</code> 返回。 <a href="sources/lib__dataplane__worker.c.html#L388">把 parsed 和外层字段交给决定函数</a> · <a href="sources/lib__dataplane__packet.c.html#L169">基础 UDP 长度检查</a> · <a href="sources/lib__dataplane__pipeline.c.html#L24">策略的畸形分支</a></p>
+<p>下一节换用 Geneve，看看同样从 UDP 后开始，为什么内层位置会往后移。 <a href="sources/lib__dataplane__tunnel.c.html#L174">UDP 按目的端口选择隧道类型</a></p>
+<h2 id="tunnel--103-geneve-怎样跳过可变选项并找到内层">10.3 Geneve 怎样跳过可变选项并找到内层</h2>
+<p>还是无 VLAN 的外层 IPv4，UDP 起点仍是 <code>34</code>。把外层目的端口换成 <code>6081</code>，Geneve 头从 <code>42</code> 开始。用一项普通选项举例，选项有 4 字节头和 4 字节数据。 <a href="sources/lib__dataplane__tunnel.c.html#L169">UDP 端口与隧道起点</a></p>
+<pre><code class="language-text">Geneve 首字节 0x02 = 00 000010
+                     │  └───── 选项区长度 2 × 4 = 8 字节
+                     └──────── 版本 0
+
+[基础头 42–49][选项头 50–53][选项数据 54–57] → 内层从 58 开始
+</code></pre>
+<p>整个选项区的大小由基础头给出。程序确认该区域在 UDP 边界和可读窗口内，再逐项走过去。每项头的长度字段 <code>option[3] &amp; 0x1f</code> 数的是该项数据有多少个 4 字节，因此循环步长是 <code>4 + 数据长度</code>。本例步长正好是 <code>4 + 4 = 8</code>。如果某项声明的大小超过选项区剩余长度，返回 <code>MALFORMED</code>。 <a href="sources/lib__dataplane__tunnel.c.html#L94">读版本和选项区长度</a> · <a href="sources/lib__dataplane__tunnel.c.html#L107">逐项检查大小</a></p>
+<p>如果整块选项区长度有效，但基础头的 C 位或某项类型字节的最高位标出关键选项，代码仍会算出内层偏移 <code>58</code>。当前实现返回 <code>UNSUPPORTED</code>，保留已经读到的隧道信息，<code>inner_valid</code> 为假。普通选项通过长度检查时，解析继续从 <code>58</code> 开始。 <a href="sources/lib__dataplane__tunnel.c.html#L104">关键选项位和内层入口</a></p>
+<h2 id="tunnel--104-gre-怎样根据标志位算出内层偏移">10.4 GRE 怎样根据标志位算出内层偏移</h2>
+<p>这次外层 IPv4 的协议号是 <code>47</code>。GRE 直接在 IPv4 头之后开始，无 VLAN、<code>IHL=5</code> 时是整帧偏移 <code>34</code>。GRE 的结束边界来自外层 IP。 <a href="sources/lib__dataplane__tunnel.c.html#L169">按 IP 协议号进入 GRE</a> · <a href="sources/lib__dataplane__tunnel.c.html#L189">GRE 分支</a></p>
+<table>
+<thead>
+<tr>
+<th>标志</th>
+<th>置位后 GRE 头增加的内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>C = 0x8000</code></td>
+<td>4 字节，校验和与保留字段</td>
+</tr>
+<tr>
+<td><code>K = 0x2000</code></td>
+<td>4 字节，Key 写入 <code>identifier</code></td>
+</tr>
+<tr>
+<td><code>S = 0x1000</code></td>
+<td>4 字节，序号写入 <code>sequence</code></td>
+</tr>
+</tbody>
+</table>
+<p>例如 flags 为 <code>0xB000</code>，表示 C、K、S 都置位。头长是 <code>4 + 4 + 4 + 4 = 16</code>，所以内层从 <code>34 + 16 = 50</code> 开始。只保留基础头时，内层从 <code>34 + 4 = 38</code> 开始。 <a href="sources/lib__dataplane__tunnel.c.html#L129">核对标志和头长</a></p>
+<pre><code class="language-text">[GRE 基础头 34–37][校验区 38–41][Key 42–45][序号 46–49] → 内层 50
+</code></pre>
+<p>代码核对全部可选字段都在可读范围内，再跳过校验和及保留字段、读 Key 和序号。C 位这里只用于计算布局。内层类型来自 GRE 头中的协议字段，<code>0x6558</code> 从以太网头读，<code>0x0800</code> 和 <code>0x86dd</code> 以原始 IP 开始，解析器临时补一个以太网头复用基础解析。 <a href="sources/lib__dataplane__tunnel.c.html#L143">跳过校验区并读取 Key 和序号</a> · <a href="sources/lib__dataplane__tunnel.c.html#L47">按内层协议选择解析入口</a></p>
+<h2 id="tunnel--105-隧道统计怎样从-worker-走到查询结果">10.5 隧道统计怎样从 worker 走到查询结果</h2>
+<p>回到 10.2 那个 I 位没置位的 VXLAN 包。worker 在首次处理时会同时增加 <code>tunnel_vxlan_packets</code> 和 <code>tunnel_unsupported</code>，前者记录识别出的类型，后者记录解析结果。报文后来按外层规则丢弃，或者先等邻居再回来重试，这两个计数都只记首次观察。 <a href="sources/lib__dataplane__worker.c.html#L344">按类型和状态计数</a></p>
+<h3 id="tunnel--确定这些增量算在哪个网口">确定这些增量算在哪个网口</h3>
+<p>逐包累加的 <code>delta</code> 在批次末尾写入入口网口的 <code>worker-&gt;port_stats[...]</code>。各出口的 <code>outputs[...]</code> 记录发送增量，再合并进 <code>worker-&gt;stats</code> 的总计。隧道字段和收发字段共用 <code>DPPD_STATS_FIELDS</code>，因此使用相同的累加和读取代码。 <a href="sources/lib__dataplane__worker.c.html#L568">写入口并合并 worker 总计</a> · <a href="sources/include__dppd__stats_values.h.html#L48">隧道字段列表</a> · <a href="sources/lib__observability__stats.c.html#L14">字段级累加和读取</a></p>
+<h3 id="tunnel--按网口队列查询或看所有-worker">按网口、队列查询，或看所有 worker</h3>
+<p>假设计数从零开始。网口 <code>0</code> 的队列 <code>1</code> 收到 1 个正常 VXLAN、1 个 I 位缺失的 VXLAN、1 个 Geneve 和 1 个 GRE。四个包都通过外层策略，且网口 <code>1</code> 的发送队列 <code>1</code> 接收了全部四个，所以出口 <code>tx_packets</code> 加 <code>4</code>。网口 <code>0</code> 的队列 <code>0</code> 另外收到 1 个正常 VXLAN。</p>
+<table>
+<thead>
+<tr>
+<th>查询</th>
+<th style="text-align: right;">VXLAN</th>
+<th style="text-align: right;">Geneve</th>
+<th style="text-align: right;">GRE</th>
+<th style="text-align: right;">malformed</th>
+<th style="text-align: right;">unsupported</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>dppctl stats 0 1</code> 或 <code>/dppd/managed/stats,0,1</code></td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td><code>dppctl stats 1 1</code></td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>普通遥测 <code>/dppd/stats</code></td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">1</td>
+</tr>
+</tbody>
+</table>
+<p>管理查询和受管遥测都调 <code>dppd_runtime_stats_query()</code>，先按 <code>queue_id</code> 找 worker，再按网口编号取 <code>port_stats</code>。普通模式的 <code>/dppd/stats</code> 汇总所有 <code>worker-&gt;stats</code>。这几条路径读取当前运行实例的累计值，<code>dppctl</code> 用字段宏逐项输出。周期日志 <code>event=stats</code> 只输出预先选定的 RX、TX 和规则丢弃计数。 <a href="sources/app__dppctl__main.c.html#L1062">CLI 生成查询</a> · <a href="sources/lib__management__flow_management.c.html#L390">管理请求分发</a> · <a href="sources/lib__runtime__runtime.c.html#L436">按网口和队列筛选</a> · <a href="sources/app__dppctl__main.c.html#L1818">CLI 输出</a> · <a href="sources/lib__observability__production.c.html#L205">受管遥测</a> · <a href="sources/lib__observability__telemetry.c.html#L187">普通遥测</a> · <a href="sources/lib__observability__production.c.html#L436">周期日志字段</a></p>
+<p>到这里，同一条隧道报文从解析结果走到了统计查询。下一章转看 <code>transfer-plan</code>，从双向交换规则的参数读到两条网卡规则怎样生成。 <a href="notes.html#transfer--111-一条双向交换规则怎样展开成两条网卡规则">11.1 的命令示例</a> · <a href="sources/app__dppctl__transfer_cli.c.html#L28">交换规则的命令入口</a></p></div></article>
+<article class="note" id="transfer" hidden><details class="contents"><summary>本篇目录</summary><div class="toc">
+<ul>
+<li><a href="#transfer--网卡交换规则">网卡交换规则</a><ul>
+<li><a href="#transfer--111-一条双向交换规则怎样展开成两条网卡规则">11.1 一条双向交换规则怎样展开成两条网卡规则</a></li>
+<li><a href="#transfer--112-三个网口为什么要在同一个交换域">11.2 三个网口为什么要在同一个交换域</a><ul>
+<li><a href="#transfer--先验证端点能否组成这个模板">先验证端点能否组成这个模板</a></li>
+<li><a href="#transfer--再以安装口的交换域为基准">再以安装口的交换域为基准</a></li>
+</ul>
+</li>
+<li><a href="#transfer--113-计划怎样检查冲突和版本">11.3 计划怎样检查冲突和版本</a></li>
+<li><a href="#transfer--114-双向规则怎样整批安装">11.4 双向规则怎样整批安装</a></li>
+<li><a href="#transfer--115-怎样用两条规则的-count-验证转发方向">11.5 怎样用两条规则的 COUNT 验证转发方向</a><ul>
+<li><a href="#transfer--先用-id-和版本找到驱动规则">先用 ID 和版本找到驱动规则</a></li>
+<li><a href="#transfer--再确认读到的是有效的累计值">再确认读到的是有效的累计值</a></li>
+<li><a href="#transfer--用前后差值看是哪个方向命中">用前后差值看是哪个方向命中</a></li>
+</ul>
+</li>
+<li><a href="#transfer--116-双向规则共用-count-后怎样读出合计">11.6 双向规则共用 COUNT 后，怎样读出合计</a><ul>
+<li><a href="#transfer--用对象-id-查两个方向的总数">用对象 ID 查两个方向的总数</a></li>
+</ul>
+</li>
+<li><a href="#transfer--117-两个方向怎样各自老化">11.7 两个方向怎样各自老化</a><ul>
+<li><a href="#transfer--查询和自动删除各走哪条路">查询和自动删除各走哪条路</a></li>
+</ul>
+</li>
+<li><a href="#transfer--118-双向规则怎样按版本整批删除">11.8 双向规则怎样按版本整批删除</a><ul>
+<li><a href="#transfer--删除做到一半失败时怎样处理">删除做到一半失败时怎样处理</a></li>
+</ul>
+</li>
+<li><a href="#transfer--119-程序重启后共享计数器和规则怎样恢复">11.9 程序重启后，共享计数器和规则怎样恢复</a><ul>
+<li><a href="#transfer--快照里保存什么">快照里保存什么</a></li>
+<li><a href="#transfer--按依赖顺序重新装进驱动">按依赖顺序重新装进驱动</a></li>
+</ul>
+</li>
+<li><a href="#transfer--1110-恢复中途失败怎样撤销已创建的对象">11.10 恢复中途失败，怎样撤销已创建的对象</a></li>
+<li><a href="#transfer--1111-怎样区分规则命中报文送达和绕过-worker">11.11 怎样区分规则命中、报文送达和绕过 worker</a><ul>
+<li><a href="#transfer--同一个窗口核对三件事">同一个窗口核对三件事</a></li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</div>
+</details><div class="note-body"><h1 id="transfer--网卡交换规则">网卡交换规则</h1>
+<h2 id="transfer--111-一条双向交换规则怎样展开成两条网卡规则">11.1 一条双向交换规则怎样展开成两条网卡规则</h2>
+<p>第 10 章看的是 worker 收到报文后怎样解析。现在换到网卡交换规则，先从命令读到它要让哪两个端点互通。四节都用下面这个拓扑示例，假定端口 <code>10</code> 已识别为上联口，端口 <code>12</code> 已识别为 VF 的代表端口。</p>
+<pre><code class="language-text">dppctl transfer-plan 40000 10 10 12 uplink-vf bidir count priority:10
+                      │     │  │  │     │       │     │      └─ 优先级 10
+                      │     │  │  │     │       │     └─ 每条规则带 COUNT
+                      │     │  │  │     │       └─ 生成双向规则
+                      │     │  │  │     └─ 按上联口到 VF 的模板检查端点
+                      │     │  │  └─ 正向目的端口
+                      │     │  └─ 正向源端口
+                      │     └─ 安装端口，两条规则共用
+                      └─ 第一条规则 ID
+</code></pre>
+<p><code>dppctl_transfer_build()</code> 把参数填进 <code>request.payload.transfer</code>。服务端按 <code>TRANSFER_PLAN</code> 或 <code>TRANSFER_APPLY</code> 分发到 <code>dppd_control_transfer()</code>，<code>apply</code> 决定后面是否进入安装。两条入口先共用构图逻辑。 <a href="sources/app__dppctl__transfer_cli.c.html#L28">命令解析</a> · <a href="sources/include__dppd__transfer.h.html#L29">请求字段</a> · <a href="sources/lib__management__server.c.html#L455">服务端分发</a> · <a href="sources/lib__control__transfer.c.html#L67">构图入口</a></p>
+<p><code>spec-&gt;bidirectional</code> 为真时，循环执行两次。两条规则的安装端口都是 <code>10</code>，第二条把匹配源和动作目标互换，规则 ID 加 <code>1</code>。 <a href="sources/lib__control__transfer.c.html#L99">条目数量与 ID</a> · <a href="sources/lib__control__transfer.c.html#L113">匹配源端口</a> · <a href="sources/lib__control__transfer.c.html#L133">动作目标端口</a></p>
+<table>
+<thead>
+<tr>
+<th>规则 ID</th>
+<th style="text-align: right;">安装口</th>
+<th>匹配</th>
+<th>动作</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>40000</code></td>
+<td style="text-align: right;"><code>10</code></td>
+<td>源 <code>10</code> 的以太网报文</td>
+<td><code>COUNT</code>，转到 <code>12</code></td>
+</tr>
+<tr>
+<td><code>40001</code></td>
+<td style="text-align: right;"><code>10</code></td>
+<td>源 <code>12</code> 的以太网报文</td>
+<td><code>COUNT</code>，转到 <code>10</code></td>
+</tr>
+</tbody>
+</table>
+<p>其中 <code>REPRESENTED_PORT</code> 匹配把源端点写进驱动规则，<code>REPRESENTED_PORT</code> 动作把目标端点写进去。<code>count</code> 使每条规则各自带一个计数动作。下一节看为什么计划必须把安装口、匹配源和动作目的放在同一个交换域。 <a href="sources/lib__offload__rte_flow.c.html#L75">匹配字段转换</a> · <a href="sources/lib__offload__rte_flow.c.html#L126">动作字段转换</a></p>
+<h2 id="transfer--112-三个网口为什么要在同一个交换域">11.2 三个网口为什么要在同一个交换域</h2>
+<p>这里的交换域用来描述哪些端点属于同一套网卡交换资源。发现端口时，项目从驱动的 <code>switch_info</code> 读取 <code>domain_id</code> 和域内 <code>port_id</code>。本例假设 <code>10</code> 和 <code>12</code> 都属于域 <code>77</code>。虽然端口 <code>10</code> 同时填在安装口和正向源口，规划器仍沿三个参数分别核对端点所属交换域。 <a href="sources/lib__device__topology.c.html#L536">发现交换域和交换端口编号</a></p>
+<h3 id="transfer--先验证端点能否组成这个模板">先验证端点能否组成这个模板</h3>
+<p><code>uplink-vf</code> 先核对原请求的正向端点角色。源 <code>10</code> 要是上联口，目的 <code>12</code> 要是 VF 代表口。代码要求角色来源可信，且角色与端点类型相符，随后才生成正反两条。<code>pair</code> 模板允许未知角色，仍要通过同域检查。若两个 DPDK 端口编号都指向同域内的同一个交换端口，构图也会拒绝。 <a href="sources/lib__control__transfer.c.html#L15">模板与角色核对</a> · <a href="sources/lib__control__transfer.c.html#L38">角色证据</a> · <a href="sources/lib__control__transfer.c.html#L83">构图对端点的限制</a></p>
+<h3 id="transfer--再以安装口的交换域为基准">再以安装口的交换域为基准</h3>
+<pre><code class="language-text">安装口 10 → 读取它的交换域 77
+  → 匹配源 10 → 同属域 77
+  → 动作目标 12 → 同属域 77
+反向规则仍以安装口 10 为基准，再分别核对源 12 和目标 10
+</code></pre>
+<p><code>validate_transfer_domain()</code> 缺少端口时返回 <code>-ENOENT</code>，端口有记录但缺少有效交换域时返回 <code>-ENOTSUP</code>，发现确定的跨域时返回 <code>-EXDEV</code>。例如把 <code>12</code> 的域改成 <code>88</code>，即使它仍是 VF 代表口，计划也会失败。通过后，<code>dppd_plan_rule()</code> 选中硬件路径并把 <code>requires_validation</code> 设为真，给后面的驱动校验留下明确步骤。 <a href="sources/lib__control__planner.c.html#L16">以安装口检查源和目标</a> · <a href="sources/lib__control__planner.c.html#L117">选择待校验的硬件路径</a></p>
+<h2 id="transfer--113-计划怎样检查冲突和版本">11.3 计划怎样检查冲突和版本</h2>
+<p>假设拓扑和角色都通过，当前整个规则集合的版本为 <code>42</code>。<code>dppd_control_transfer()</code> 会检查版本空间是否够两条规则，核对候选规则 ID，并用同一个规则集合版本分页检查已有规则。 <a href="sources/lib__control__transfer.c.html#L199">读取当前版本</a> · <a href="sources/lib__control__transfer.c.html#L222">规则 ID 和分页检查</a></p>
+<table>
+<thead>
+<tr>
+<th>检查</th>
+<th>这个例子中怎样失败</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>规则 ID</td>
+<td><code>40000</code> 或 <code>40001</code> 已存在，返回 <code>-EEXIST</code></td>
+</tr>
+<tr>
+<td>同优先级入口范围</td>
+<td>同交换域、同组 <code>0</code>、同优先级 <code>10</code> 的已有 transfer 规则覆盖了 <code>10</code> 或 <code>12</code>，返回 <code>-EEXIST</code></td>
+</tr>
+<tr>
+<td>规则集合版本</td>
+<td>计划按 <code>42</code> 生成，另一次规则修改推进到 <code>43</code>，再用 <code>42</code> apply 返回 <code>-ESTALE</code></td>
+</tr>
+</tbody>
+</table>
+<p>重叠检查对比的是源端点。已有规则若写了 <code>REPRESENTED_PORT</code>，会和新图的两个匹配源比对，也比较同一实际交换端口的别名。已有规则若没有限定这种源端点，代码会按覆盖新规则入口处理。 <a href="sources/lib__control__transfer.c.html#L148">怎样识别端点别名和入口重叠</a></p>
+<p>所有检查通过后，<code>transfer-plan</code> 返回 <code>repository-generation=42</code> 和两条规则，流程在 <code>if (!apply)</code> 结束。若配置了共享计数器，计划只查它的内存身份和所属端口。驱动校验和创建留到 apply。 <a href="sources/lib__control__transfer.c.html#L213">共享计数身份检查</a> · <a href="sources/lib__control__transfer.c.html#L246">计划在安装之前返回</a> · <a href="sources/app__dppctl__transfer_cli.c.html#L129">CLI 输出计划</a></p>
+<h2 id="transfer--114-双向规则怎样整批安装">11.4 双向规则怎样整批安装</h2>
+<p>用刚才的版本接着走 apply。<code>42</code> 是计划时的规则集合版本。apply 重新检查完整图，再把两个方向一起送入 <code>dppd_control_create_batch()</code>。批量请求里每条的 <code>expected_generation</code> 都是 <code>0</code>，表示这两条要新建。若集合仍是 <code>42</code>，将为这两条分别分配 <code>43</code> 和 <code>44</code>。 <a href="sources/app__dppctl__transfer_cli.c.html#L62">CLI 读取计划版本</a> · <a href="sources/lib__control__transfer.c.html#L250">进入批量创建</a> · <a href="sources/lib__control__control.c.html#L1064">给规则分配连续版本</a></p>
+<pre><code class="language-text">dppctl transfer-apply 40000 10 10 12 uplink-vf bidir 42 count priority:10
+  → 驱动 validate 40000、40001
+  → prepare 为两条预留资源
+  → commit 依序创建 40000、40001
+  → 两条都成功后登记到规则集合
+  → 完成事务，并保存规则快照（已配置保存路径时）
+</code></pre>
+<p><code>DPPD_FALLBACK_REQUIRE_HARDWARE</code> 使两个方向都进入驱动路径。事务先完成全批校验，再准备所有条目，然后逐条调用 <code>commit</code>。所以第二条在 validate 阶段失败时，第一条也还未创建。若第二条在 commit 阶段失败，事务从后往前尝试清理，第二条留有资源时也纳入清理。 <a href="sources/lib__control__transaction.c.html#L140">全批校验、准备与提交</a> · <a href="sources/lib__offload__rte_flow_backend.c.html#L359">硬件校验</a> · <a href="sources/lib__offload__rte_flow_backend.c.html#L430">驱动创建</a> · <a href="sources/lib__control__transaction.c.html#L40">逆序清理</a></p>
+<table>
+<thead>
+<tr>
+<th>失败发生的位置</th>
+<th>这时怎样理解现场</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>没通过校验</td>
+<td>两条规则尚未进入创建</td>
+</tr>
+<tr>
+<td>创建失败，撤销成功</td>
+<td>释放本批资源，返回原创建错误</td>
+</tr>
+<tr>
+<td>创建失败，撤销也失败</td>
+<td>可能还有驱动对象，控制层进入恢复隔离并返回 <code>-EUCLEAN</code></td>
+</tr>
+<tr>
+<td>两条都生效，之后保存快照失败</td>
+<td>已生效对象和内存规则保留，<code>persistence_dirty</code> 置位，返回 <code>-EUCLEAN</code></td>
+</tr>
+</tbody>
+</table>
+<p>安装成功表示驱动接受了两次创建，并且规则已登记。由于是依序创建，两个方向的生效时刻可以不同。CLI 仍会标出 <code>hardware-acceptance=not-run</code>，实际流量方向要看出口和计数。下一节从两个独立的 COUNT 查询继续。 <a href="sources/lib__control__control.c.html#L1110">回滚出错时的隔离</a> · <a href="sources/lib__control__control.c.html#L1127">登记两条规则</a> · <a href="sources/lib__control__control.c.html#L102">保存失败后的状态</a> · <a href="sources/app__dppctl__transfer_cli.c.html#L129">CLI 的安装结果</a> · <a href="sources/lib__control__control.c.html#L1680">单条规则 COUNT 查询</a></p>
+<h2 id="transfer--115-怎样用两条规则的-count-验证转发方向">11.5 怎样用两条规则的 COUNT 验证转发方向</h2>
+<p>沿用 11.4 的两条规则，假设实际安装结果是 <code>40000</code> 版本 <code>43</code>、<code>40001</code> 版本 <code>44</code>。用下面两条命令分别读两个方向。这两个版本来自各自规则的安装回执，<code>transfer-plan</code> 返回的 <code>42</code> 是安装前的规则集合版本。 <a href="sources/app__dppctl__main.c.html#L1179">读取 COUNT 命令参数</a> · <a href="sources/lib__control__control.c.html#L1680">按规则 ID 和版本查询</a></p>
+<pre><code class="language-text">dppctl count 40000 43   # 10 → 12
+dppctl count 40001 44   # 12 → 10
+</code></pre>
+<h3 id="transfer--先用-id-和版本找到驱动规则">先用 ID 和版本找到驱动规则</h3>
+<p>服务端把 <code>rule_id</code> 和 <code>expected_generation</code> 交给 <code>dppd_control_query_count()</code>。它先读当前规则，版本不符返回 <code>-ESTALE</code>。如果命令传 <code>any</code>，就使用这次读到的当前规则版本。随后用 <code>rule.id + rule.generation</code> 找到已安装的硬件句柄。规则记录和已安装对象对不上时返回 <code>-EUCLEAN</code>。 <a href="sources/lib__management__server.c.html#L635">服务端分发</a> · <a href="sources/lib__control__control.c.html#L1694">读当前版本和句柄</a> · <a href="sources/lib__offload__rte_flow_backend.c.html#L690">查已安装对象</a></p>
+<p>两条规则都在安装口 <code>10</code>，但各自有一个独立的 <code>flow</code> 句柄。驱动查询使用 <code>handle-&gt;port_id</code> 和 <code>handle-&gt;flow</code>，所以第二条的匹配源是 <code>12</code>，它的 COUNT 查询仍发给安装口 <code>10</code> 的驱动。 <a href="sources/lib__offload__rte_flow_backend.c.html#L819">转交驱动查询</a> · <a href="sources/lib__offload__rte_flow.c.html#L403">传给 rte_flow_query 的参数</a></p>
+<h3 id="transfer--再确认读到的是有效的累计值">再确认读到的是有效的累计值</h3>
+<p><code>dppd_flow_query_count()</code> 将查询结构清零，<code>reset</code> 因此为 <code>0</code>，读完后保留累计值。驱动成功返回并同时置位 <code>hits_set</code> 和 <code>bytes_set</code> 后，项目才把两项写回，CLI 打印 <code>rule</code>、<code>generation</code>、<code>hits</code> 和 <code>bytes</code>。有效位齐全时，<code>hits=0 bytes=0</code> 是正常结果。缺任一有效位则返回 <code>-ENODATA</code>。 <a href="sources/lib__offload__rte_flow.c.html#L409">查询时保留计数</a> · <a href="sources/lib__offload__rte_flow.c.html#L414">检查两个有效位</a> · <a href="sources/app__dppctl__main.c.html#L1940">CLI 输出</a></p>
+<h3 id="transfer--用前后差值看是哪个方向命中">用前后差值看是哪个方向命中</h3>
+<p>假设观察窗口内只从端口 <code>10</code> 发送 3 个匹配报文，从两个规则分别读取前后的 <code>hits</code>。</p>
+<table>
+<thead>
+<tr>
+<th>规则</th>
+<th style="text-align: right;">前一次</th>
+<th style="text-align: right;">后一次</th>
+<th style="text-align: right;">命中增量</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>40000</code>（<code>10 → 12</code>）</td>
+<td style="text-align: right;">100</td>
+<td style="text-align: right;">103</td>
+<td style="text-align: right;"><code>+3</code></td>
+</tr>
+<tr>
+<td><code>40001</code>（<code>12 → 10</code>）</td>
+<td style="text-align: right;">80</td>
+<td style="text-align: right;">80</td>
+<td style="text-align: right;"><code>+0</code></td>
+</tr>
+</tbody>
+</table>
+<p>同一次安装的两组读数说明，这 3 个命中记在正向规则上。要核实报文送达，再到接收端 <code>12</code> 逐个对照这 3 个包。设备复位后可能在同一规则版本下换成新的驱动句柄和计数器，这时从新的基线开始比较。 <a href="notes.html#device-recovery--54-网口恢复后怎样重建硬件规则">回顾复位后重建规则与句柄</a></p>
+<p>下一节把这两个方向改用同一个共享 COUNT，看查询入口和得到的数字会怎样变化。 <a href="sources/lib__control__transfer.c.html#L213">共享计数的引用检查</a></p>
+<h2 id="transfer--116-双向规则共用-count-后怎样读出合计">11.6 双向规则共用 COUNT 后，怎样读出合计</h2>
+<p>沿用 <code>10 ↔ 12</code> 的拓扑和 <code>40000</code>、<code>40001</code>，另取一轮两条规则 ID 都可用的示例。安装端口仍是 <code>10</code>，运行条件支持共享 COUNT 和 AGE。先创建共享对象 <code>900</code>，假设返回的对象版本是 <code>7</code>。规则集合的版本独立计数，假设 <code>transfer-plan</code> 仍返回 <code>42</code>。 <a href="sources/app__dppctl__main.c.html#L160">CLI 创建对象参数</a> · <a href="sources/lib__control__control.c.html#L166">为对象分配单独版本</a></p>
+<pre><code class="language-text">dppctl shared-count-create 900 10 transfer
+dppctl transfer-plan 40000 10 10 12 uplink-vf bidir shared-count:900:7 age:30 priority:10
+dppctl transfer-apply 40000 10 10 12 uplink-vf bidir 42 shared-count:900:7 age:30 priority:10
+dppctl shared-count-query 900 7
+</code></pre>
+<p><code>shared-count:900:7</code> 填的是对象 ID 和对象版本。构图时，两个方向都把这一对值写入各自的 <code>DPPD_ACTION_SHARED_COUNT</code>，并要求对象同在安装口 <code>10</code> 的 <code>TRANSFER</code> 域。安装时分别取得一个引用，驱动看到的两条规则都指向同一个 <code>opaque</code> 句柄。对象原本无引用且只有这两条规则时，安装完成后 <code>references=2</code>。 <a href="sources/app__dppctl__transfer_cli.c.html#L69">解析共享对象和 AGE 参数</a> · <a href="sources/lib__control__transfer.c.html#L122">给两个方向写同一个对象</a> · <a href="sources/lib__control__transfer.c.html#L213">核对对象版本、端口和域</a> · <a href="sources/lib__offload__rte_flow_backend.c.html#L209">把对象句柄写入动作</a> · <a href="sources/lib__offload__rte_flow_backend.c.html#L402">增加规则引用</a></p>
+<h3 id="transfer--用对象-id-查两个方向的总数">用对象 ID 查两个方向的总数</h3>
+<p>沿上节比较前后读数的办法。若正向命中 3 次、反向命中 2 次，共享累计值可从 <code>100</code> 增到 <code>105</code>。这个查询给出总增量 <code>5</code>，两个方向的分量需要各自独立计数。<code>shared-count-query</code> 按对象查驱动累计值。<code>count 40000 43</code> 查询私有 COUNT，本例只有共享动作，因此返回 <code>-ENODATA</code>。 <a href="sources/lib__control__control.c.html#L197">控制层按对象查询</a> · <a href="sources/lib__offload__shared_count.c.html#L46">驱动读取共享累计值</a> · <a href="sources/app__dppctl__main.c.html#L1671">共享查询输出</a> · <a href="sources/lib__control__control.c.html#L1707">单条查询检查私有 COUNT</a></p>
+<p>同一对象的引用数和命中数各有用途。<code>references=2</code> 表示两条规则引用它，<code>hits=105</code> 是累计命中。任一规则删除成功时只减少该条引用，计数对象和累计值继续保留。有引用时显式删除共享对象会返回 <code>-EBUSY</code>。 <a href="sources/lib__offload__rte_flow_backend.c.html#L297">归还一条规则的引用</a> · <a href="sources/lib__offload__rte_flow_backend.c.html#L162">销毁前检查引用</a></p>
+<h2 id="transfer--117-两个方向怎样各自老化">11.7 两个方向怎样各自老化</h2>
+<p>命令上的一个 <code>age:30</code> 会给 <code>40000</code>、<code>40001</code> 各加一个 AGE 动作，超时都是 30 秒。共享的是前面的 COUNT 对象。两条规则的空闲状态各由自己的硬件规则句柄报告。 <a href="sources/lib__control__transfer.c.html#L128">把 AGE 加到每条规则</a> · <a href="sources/lib__offload__rte_flow.c.html#L426">从驱动句柄查 AGE</a></p>
+<h3 id="transfer--查询和自动删除各走哪条路">查询和自动删除各走哪条路</h3>
+<p><code>dppctl rule-age 40000 43</code> 查询 <code>aged</code> 和空闲秒数。驱动可能只给 <code>aged</code>，这时 CLI 显示 <code>idle-seconds=unknown</code>，自动回收仍以 <code>aged</code> 为准。回收由 <code>dppd</code> 主循环触发，<code>dppd_control_age_poll()</code> 分批查询带 AGE 的规则。查询成功且驱动报告 <code>aged=true</code> 时才调用删除，查询失败只记错误并留下当前规则。 <a href="sources/lib__control__age.c.html#L21">查询精确规则版本</a> · <a href="sources/app__dppctl__main.c.html#L1702">CLI 的 aged 和 idle-seconds</a> · <a href="sources/app__dppd__main.c.html#L718">主循环触发扫描</a> · <a href="sources/lib__control__age.c.html#L86">只有 aged 才删除</a></p>
+<pre><code class="language-text">40000（10 → 12）近期持续命中 → aged=false → 继续保留
+40001（12 → 10）驱动报告已超时 → aged=true → 按 ID 40001 和版本 44 删除
+  → 删除成功 → 共享对象 900 的 references 从 2 变为 1
+  → 规则集合版本从 44 变为 45，40000 的规则版本仍为 43
+</code></pre>
+<p>程序发现超时的时点取决于扫描和驱动反馈。正常扫描间隔是 100 毫秒，每次至多读取 64 条规则记录。记录了扫描错误时，下一次按 1 秒间隔安排。 <code>age-status</code> 可以看跟踪数量、已回收数量和查询或删除错误。 <a href="sources/include__dppd__age.h.html#L7">扫描预算与间隔</a> · <a href="sources/lib__control__age.c.html#L117">安排下一次扫描</a> · <a href="sources/app__dppctl__main.c.html#L1694">老化统计输出</a></p>
+<h2 id="transfer--118-双向规则怎样按版本整批删除">11.8 双向规则怎样按版本整批删除</h2>
+<p>现在回到两条规则都还存在的时点。如果要主动结束这对交换规则，可以在一个请求中提供两组 ID 和精确版本。示例回执为 <code>40000/43</code>、<code>40001/44</code>。 <a href="sources/app__dppctl__main.c.html#L1161">CLI 按两组 ID 和版本构造请求</a> · <a href="sources/lib__management__server.c.html#L573">服务端的批量删除入口</a></p>
+<pre><code class="language-text">dppctl delete-batch 40000 43 40001 44
+  → 核对两条规则都存在、版本都匹配，并保存它们原来的安装信息
+  → 按请求顺序删除实际规则
+  → 两条都删成功后再移除内存规则记录并保存快照
+</code></pre>
+<p>如果 11.7 的扫描已经删了反向规则 <code>40001</code>，这条旧批量请求在预检就会返回 <code>-ENOENT</code>，<code>40000</code> 仍保留。若是传错了仍存在规则的版本，则返回 <code>-ESTALE</code>。用 <code>any</code> 或 <code>0</code> 也不能作为批量删除的预期版本。 <a href="sources/lib__control__control.c.html#L1215">先检查全批再删除</a> · <a href="sources/lib__control__rule_repository.c.html#L64">查找已不存在的规则</a></p>
+<h3 id="transfer--删除做到一半失败时怎样处理">删除做到一半失败时怎样处理</h3>
+<p>假设第一条已删，第二条的驱动删除失败。内存记录还没移除，控制层用保存的信息重建第一条。成功时返回第二条的原删除错误，两条旧规则版本保留。重建后的规则可能使用新句柄，单条私有计数器要重新取基线。若重建也失败，控制层返回 <code>-EUCLEAN</code> 并进入恢复隔离。 <a href="sources/lib__control__control.c.html#L1251">保留已成功删除的条数并尝试重建</a> · <a href="sources/lib__control__control.c.html#L321">用原信息重建已删除前缀</a></p>
+<p>如果两个驱动删除都成功，内存记录才依次移除。假设原集合版本是 <code>44</code>，两个删除结果依次伴随集合版本 <code>45</code>、<code>46</code>。这两个数字是删除时推进的集合版本。共享对象引用数从 <code>2</code> 降到 <code>0</code>，对象本身仍可单独查询或销毁。若最后保存快照失败，删除已经生效，控制层用 <code>persistence_dirty</code> 记录待补写状态。 <a href="sources/lib__control__control.c.html#L1275">发布删除结果</a> · <a href="sources/lib__control__rule_repository.c.html#L390">移除时推进集合版本</a> · <a href="sources/lib__control__control.c.html#L102">快照保存失败</a></p>
+<p>下一节回到两条规则都还在时保存的快照，看重新启动后，程序为什么先重建共享计数器，再重建引用它的两条规则。 <a href="sources/lib__control__control.c.html#L571">启动恢复中的共享对象重建</a></p>
+<h2 id="transfer--119-程序重启后共享计数器和规则怎样恢复">11.9 程序重启后，共享计数器和规则怎样恢复</h2>
+<p>回到 11.6 安装成功、两条规则都还在的时点。假设规则集合版本是 <code>44</code>，共享对象是 <code>900/7</code>，两条规则是 <code>40000/43</code>、<code>40001/44</code>。启动时，<code>dppd</code> 在 worker 开始收包前读取 <code>--state-path</code> 指向的快照。 <a href="sources/app__dppd__main.c.html#L543">启动时调用快照恢复</a> · <a href="sources/lib__control__control.c.html#L523">检查空服务并读文件</a></p>
+<h3 id="transfer--快照里保存什么">快照里保存什么</h3>
+<p>共享定义保存对象 ID、版本、安装口和域。两条规则也各自保存 ID、规则版本，以及对 <code>900/7</code> 的引用。读取时会检查引用能否找到同 ID、同版本、同安装口和同域的对象定义。程序还原的是配置关系，驱动对象、引用数和运行中的 COUNT、AGE 状态都由本次安装重新建立。 <a href="../../lib/control/persistence.c#L478">共享定义的编码</a> · <a href="../../lib/control/persistence.c#L453">核对规则引用</a> · <a href="../../lib/control/persistence.c#L924">读取时核对定义与引用</a></p>
+<h3 id="transfer--按依赖顺序重新装进驱动">按依赖顺序重新装进驱动</h3>
+<pre><code class="language-text">读取快照
+  → 在安装口 10 的 transfer 域重建共享对象 900/7，取得新的驱动句柄
+  → 复制 40000/43、40001/44 的定义，按当前拓扑重新规划
+  → 整批校验、准备、创建，两个方向都绑定新建的共享句柄
+  → 全部成功后发布规则集合，恢复集合版本 44
+</code></pre>
+<p>规则里保留的 <code>7</code>、<code>43</code>、<code>44</code> 分别标识已有配置，驱动句柄则由这一次创建返回。如果上次关闭前共享 COUNT 读到 <code>105</code>，本次启动后应从新对象的读数取基线。程序完成恢复后记下快照的规则集合版本和共享对象集合修订号。 <a href="sources/lib__control__control.c.html#L571">先创建共享对象</a> · <a href="sources/lib__control__control.c.html#L590">复用规则定义并重新规划</a> · <a href="sources/lib__control__control.c.html#L627">整批安装</a> · <a href="sources/lib__control__control.c.html#L652">发布规则和集合版本</a> · <a href="sources/lib__offload__rte_flow_backend.c.html#L209">核对后绑定新句柄</a></p>
+<h2 id="transfer--1110-恢复中途失败怎样撤销已创建的对象">11.10 恢复中途失败，怎样撤销已创建的对象</h2>
+<p>还是同一份快照。假设共享对象 <code>900/7</code> 已创建，正向 <code>40000/43</code> 也装好了，反向 <code>40001/44</code> 在 <code>commit</code> 时遇到 <code>-ENOSPC</code>。这时流程还没到发布规则集合的那一行。 <a href="sources/lib__control__control.c.html#L635">恢复事务失败分支</a> · <a href="sources/lib__control__control.c.html#L652">规则集合发布位置</a></p>
+<pre><code class="language-text">40001 创建失败
+  → 事务逆序撤销有待清理资源的规则
+      ├─ 撤销成功 → 清理未发布的共享对象 900 → 返回原错误
+      └─ 撤销失败 → 保留可定位的句柄 → 进入恢复隔离
+</code></pre>
+<p>撤销先处理引用共享对象的规则。规则清理成功后，恢复函数才有条件清理共享对象。如果撤销规则失败，代码记录 <code>rollback_code</code> 并设置 <code>RECONCILIATION_REQUIRED</code>，清理阶段会保留现场。如果规则撤销成功但共享对象清理仍失败或还有残留，也会进入隔离。 <a href="sources/lib__control__transaction.c.html#L40">事务逆序撤销</a> · <a href="sources/lib__control__control.c.html#L637">记录撤销失败</a> · <a href="sources/lib__control__control.c.html#L686">清理未发布的对象</a> · <a href="sources/lib__offload__rte_flow_backend.c.html#L776">驱动对象和共享对象的清理顺序</a></p>
+<p>启动入口会结合返回码与恢复状态判断后续行为。例如全部撤销成功并返回 <code>-ENOSPC</code>，就走普通启动失败的清理退出。返回 <code>-EUCLEAN</code> 且恢复状态为 <code>RECONCILIATION_REQUIRED</code> 时，进程留在恢复隔离里处理查询和受限恢复请求，worker 收包循环还没启动。 <a href="sources/app__dppd__main.c.html#L544">启动入口的两个失败去向</a> · <a href="sources/app__dppd__main.c.html#L593">隔离循环</a></p>
+<h2 id="transfer--1111-怎样区分规则命中报文送达和绕过-worker">11.11 怎样区分规则命中、报文送达和绕过 worker</h2>
+<p>11.5 用 COUNT 的前后差值区分两条规则分别命中了几次。现在看项目实机验收脚本怎样把这个数字与两端实际收发和 worker 状态对起来。脚本的基础阶段创建单向规则并查独立 COUNT。共享 COUNT 阶段才创建双向规则，把正向和反向放在两个独立窗口，各自对同一个共享对象取前后读数。 <a href="sources/scripts__verify_m3_hardware.py.html#L1242">基础阶段选择单向规则</a> · <a href="sources/scripts__verify_m3_hardware.py.html#L1109">共享计数分两个窗口</a></p>
+<h3 id="transfer--同一个窗口核对三件事">同一个窗口核对三件事</h3>
+<p>例如脚本准备两种不同的以太网帧，分别长 <code>96</code> 和 <code>128</code> 字节，每种发 <code>8</code> 次。预期是 <code>16</code> 个包、<code>1792</code> 字节。每种帧带本轮标识，<code>verify_packet_evidence()</code> 按完整帧字节和出现次数比较两份 PCAP，允许到达顺序不同。 <a href="sources/scripts__verify_m3_hardware.py.html#L1271">构造本轮报文</a> · <a href="sources/scripts__verify_m3_hardware.py.html#L459">核对三组证据</a></p>
+<table>
+<thead>
+<tr>
+<th>想确认什么</th>
+<th>脚本检查什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>规则命中</td>
+<td>同一对象版本的硬件 COUNT 增量恰好是 <code>16</code> 包、<code>1792</code> 字节</td>
+</tr>
+<tr>
+<td>报文送达</td>
+<td>外部发送端成功提交的报文和目标接口收到的报文，各自与这一轮的预期帧逐字节、逐数量一致</td>
+</tr>
+<tr>
+<td>绕过 worker</td>
+<td>外部收发窗口前后都核对同一 daemon 的全部线程处于停止状态，软件 <code>rx_packets</code>、<code>rx_bytes</code>、<code>tx_packets</code>、<code>tx_bytes</code> 四项在窗口前后数值相同</td>
+</tr>
+</tbody>
+</table>
+<p>外部 TX PCAP 记录的是发送接口成功提交的完整帧，RX PCAP 则记录另一接口实际收到、带有本轮标识的帧。脚本同时要求外部对端来自另一套系统，并核对本轮对端身份和采集来源。这样可以把单方向的命中、送达和绕过 worker 连成同一窗口的证据。结论的范围是本轮使用的设备、规则模板和流量。 <a href="sources/scripts__m3_hardware_peer.py.html#L187">外部实际收发记录</a> · <a href="sources/scripts__verify_m3_hardware.py.html#L1229">对端与本机身份核对</a> · <a href="sources/scripts__verify_m3_hardware.py.html#L1331">收发窗口前后检查线程状态</a> · <a href="sources/scripts__verify_m3_hardware.py.html#L1314">记录本轮通过范围</a></p>
+<p>第 11 章到这里，从规则展开走到了验证。第 12 章从 <code>request-submit</code> 接回控制面，看看同一个请求带着相同编号重试时，怎样找回已有回执。 <a href="notes.html#durable-request--121-同一个受管规则请求重试时怎样避免重复安装">12.1 同一个受管规则请求重试时，怎样避免重复安装</a></p></div></article>
+<article class="note" id="durable-request" hidden><details class="contents"><summary>本篇目录</summary><div class="toc">
+<ul>
+<li><a href="#durable-request--受管规则请求">受管规则请求</a><ul>
+<li><a href="#durable-request--121-同一个受管规则请求重试时怎样避免重复安装">12.1 同一个受管规则请求重试时，怎样避免重复安装</a><ul>
+<li><a href="#durable-request--从命令到重试判断">从命令到重试判断</a></li>
+</ul>
+</li>
+<li><a href="#durable-request--122-新请求怎样先写盘再执行">12.2 新请求怎样先写盘再执行</a><ul>
+<li><a href="#durable-request--两次写盘之间经过哪些函数">两次写盘之间经过哪些函数</a></li>
+<li><a href="#durable-request--怎样读查询回执">怎样读查询回执</a></li>
+</ul>
+</li>
+<li><a href="#durable-request--123-程序重启后怎样处理-pending-和-done-回执">12.3 程序重启后怎样处理 PENDING 和 DONE 回执</a></li>
+<li><a href="#durable-request--124-两次写盘之间崩溃磁盘上会留下什么">12.4 两次写盘之间崩溃，磁盘上会留下什么</a></li>
+<li><a href="#durable-request--125-客户端怎样根据回执决定是否重试">12.5 客户端怎样根据回执决定是否重试</a></li>
+<li><a href="#durable-request--126-http-接口怎样复用持久请求">12.6 HTTP 接口怎样复用持久请求</a><ul>
+<li><a href="#durable-request--用-http-提交规则-11">用 HTTP 提交规则 11</a></li>
+<li><a href="#durable-request--http-200-能说明什么">HTTP 200 能说明什么</a></li>
+</ul>
+</li>
+<li><a href="#durable-request--127-网关超时后怎样确认原请求的结果">12.7 网关超时后，怎样确认原请求的结果</a></li>
+<li><a href="#durable-request--128-回执过期后怎样核对现有规则">12.8 回执过期后怎样核对现有规则</a></li>
+<li><a href="#durable-request--129-写盘修复后怎样确认原请求的结果">12.9 写盘修复后怎样确认原请求的结果</a></li>
+<li><a href="#durable-request--1210-模板和共享计数器怎样一起提交">12.10 模板和共享计数器怎样一起提交</a></li>
+<li><a href="#durable-request--1211-模板怎样拿到共享计数器的实际版本">12.11 模板怎样拿到共享计数器的实际版本</a></li>
+<li><a href="#durable-request--1212-批量配置失败后怎样确认哪些改动生效">12.12 批量配置失败后怎样确认哪些改动生效</a></li>
+<li><a href="#durable-request--1213-配置分页怎样保证读的是同一版本">12.13 配置分页怎样保证读的是同一版本</a></li>
+<li><a href="#durable-request--1214-删除模板和共享计数器前要检查哪些引用">12.14 删除模板和共享计数器前要检查哪些引用</a></li>
+<li><a href="#durable-request--1215-规则已经删除为什么还要等-worker">12.15 规则已经删除，为什么还要等 worker</a></li>
+<li><a href="#durable-request--1216-同一个计数器-id-重建后怎样识别旧版本">12.16 同一个计数器 ID 重建后，怎样识别旧版本</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</details><div class="note-body"><h1 id="durable-request--受管规则请求">受管规则请求</h1>
+<h2 id="durable-request--121-同一个受管规则请求重试时怎样避免重复安装">12.1 同一个受管规则请求重试时，怎样避免重复安装</h2>
+<p>第 11 章最后看的是规则装好之后，怎样用流量确认它生效。现在把时间拉回提交命令的那一刻。<code>dppctl</code> 发出了创建规则的请求，服务端可能已经收到，但客户端连接先断了。客户端可以带着同一个请求编号原样重试，服务端用这个编号找回已有的处理进度。下面沿用集成测试里的例子，假设受管软件模式已配置模板 <code>1</code>。 <a href="sources/tests__integration__m5_requests.py.html#L168">并发重试的测试用例</a></p>
+<pre><code class="language-text">dppctl request-submit 77 1 flow-create 1 0 apply-drop 11 0 0
+                      │  │             │ │            │  │ └─ 预期旧版本 0，表示创建
+                      │  │             │ │            │  └─── 入端口 0
+                      │  │             │ │            └────── 规则 ID 11
+                      │  │             │ └─────────────────── 控制队列 0
+                      │  │             └───────────────────── 模板 1
+                      │  └─────────────────────────────────── 请求序号 1
+                      └────────────────────────────────────── 客户端编号 77
+</code></pre>
+<h3 id="durable-request--从命令到重试判断">从命令到重试判断</h3>
+<ol>
+<li><code>build_request()</code> 取出 <code>(77, 1)</code>，把 <code>flow-create</code> 开始的参数交给原来的命令解析逻辑。它把编号存入 <code>r-&gt;key</code>，把创建操作、队列和规则内容一起交给服务端。 <a href="sources/app__dppctl__main.c.html#L838">解析客户端编号与序号</a> · <a href="sources/app__dppctl__main.c.html#L893">构造提交请求</a></li>
+<li><code>dppd_flow_management_handle()</code> 收到 <code>REQUEST_SUBMIT</code> 后，把请求交给 <code>dppd_flow_store_request()</code>。后者将有意义的字段编码成字节，例如操作、模板、队列、规则 ID 和预期版本。之后在同一把锁内查回执并决定是否受理，因此并发重试也走同一个判断。 <a href="sources/lib__management__flow_management.c.html#L280">服务端交给规则管理模块</a> · <a href="sources/lib__control__flow_request.c.html#L44">编码请求</a> · <a href="sources/lib__control__flow_store.c.html#L1759">锁内查找和比较</a></li>
+</ol>
+<pre><code class="language-text">按 (client=77, sequence=1) 查回执
+  ├─ 有，编码内容相同 → 返回已有回执，可能仍在处理，也可能已结束
+  ├─ 有，编码内容不同 → 返回 -EEXIST，例如把规则 ID 11 改成 12
+  └─ 无 → 检查是否还能接收新请求
+           ├─ 序号不大于该客户端已记录的最高序号 → -ESTALE
+           └─ 满足受理条件 → 保存 PENDING 记录，再提交创建任务
+</code></pre>
+<p>命中旧回执的两个分支都会跳到 <code>done</code> 解锁返回，因此同键重试走不到后面的 <code>dppd_flow_service_submit()</code>。如果只想知道进度，<code>dppctl request-get 77 1</code> 按编号查询即可。管理响应成功时仍可能拿到 <code>PENDING</code>，等回执变为 <code>DONE</code> 再看里面的执行状态。 <a href="sources/lib__control__flow_store.c.html#L1765">命中旧回执后提前返回</a> · <a href="sources/lib__management__flow_management.c.html#L290">查询入口</a> · <a href="sources/lib__control__flow_store.c.html#L1910">首次提交创建任务</a></p>
+<p>回执位置循环使用，已结束的记录可以被覆盖，每个客户端的最高序号仍保留。比如客户端 <code>77</code> 已登记到 <code>130</code>，序号 <code>1</code> 的回执已经被覆盖，重新提交 <code>77 1</code> 会在序号检查处返回 <code>-ESTALE</code>。 <a href="sources/lib__control__flow_store.c.html#L1818">校验客户端最高序号</a> · <a href="sources/lib__control__flow_store.c.html#L1828">选择可用回执位置</a></p>
+<p>下一节接着追第一次提交的路径，从新回执标为 <code>PENDING</code> 开始，看它什么时候写盘、什么时候入队，以及什么时候记录最终结果。 <a href="#durable-request--122-新请求怎样先写盘再执行">12.2 新请求怎样先写盘再执行</a></p>
+<h2 id="durable-request--122-新请求怎样先写盘再执行">12.2 新请求怎样先写盘再执行</h2>
+<p>沿用 <code>(77, 1)</code> 创建规则 <code>11</code>。假设提交前配置版本为 <code>41</code>，期间只有这一条变更。同一份 <code>--flow-state</code> 文件先保存受理记录，任务完成后再把规则和最终回执一起保存。 <a href="sources/lib__control__flow_store.c.html#L1856">登记请求</a> · <a href="sources/lib__control__flow_store.c.html#L202">保存当前配置</a></p>
+<pre><code class="language-text">第一次写盘  版本 41 + PENDING 回执，文件里还没有规则 11
+    ↓ 保存成功才提交创建任务，任务 ID 记到 request_jobs[slot]
+主循环推进  发布规则 11 → 取回任务结果 → 回执改为 DONE，版本 42
+    ↓
+第二次写盘  版本 42 + 规则 11 + DONE 回执，一份文件整体替换
+</code></pre>
+<h3 id="durable-request--两次写盘之间经过哪些函数">两次写盘之间经过哪些函数</h3>
+<ol>
+<li><strong>保存受理记录</strong>。<code>dppd_flow_store_request()</code> 将请求内容、<code>PENDING</code> 和当前版本写入回执，并更新客户端的最高序号，然后调用 <code>flush()</code>。写盘函数把完整配置编码后写入同目录临时文件，先 <code>fsync</code> 文件，再 <code>rename</code> 替换，最后 <code>fsync</code> 父目录。文件同步针对内容，目录同步针对文件名指向的新文件。受理保存失败时，内存回执改为 <code>DONE</code> 并记录写盘错误，创建任务不会入队。 <a href="sources/lib__control__flow_store.c.html#L1867">先写盘再入队的分支</a> · <a href="sources/lib__control__flow_state.c.html#L843">临时文件与替换顺序</a></li>
+<li><strong>提交任务并等待主循环推进</strong>。<code>dppd_flow_service_submit()</code> 把任务 ID 写入 <code>request_jobs[slot]</code>，它和回执用同一个下标对应起来。后续由 <code>dppd_managed_run()</code> 的主循环调用 <code>dppd_flow_store_process()</code> 推进任务。在这个受管软件模式例子中，<code>publish()</code> 发布软件匹配表，更新规则和版本后完成任务。 <a href="sources/lib__control__flow_store.c.html#L1910">提交并保存任务 ID</a> · <a href="sources/lib__runtime__managed.c.html#L214">主循环推进点</a> · <a href="sources/lib__control__flow_service.c.html#L571">发布规则</a></li>
+<li><strong>保存最终结果</strong>。<code>collect_requests()</code> 用任务 ID 取回完成结果，把 <code>status</code>、<code>applied</code>、配置版本和规则版本填入 <code>DONE</code> 回执。配置版本变了，或者只有回执变了，<code>dppd_flow_store_process()</code> 都会调用 <code>flush()</code>。这一次保存的是新规则和 <code>DONE</code> 回执组成的同一份配置。 <a href="sources/lib__control__flow_store.c.html#L54">收取任务结果</a> · <a href="sources/lib__control__flow_store.c.html#L1205">触发第二次写盘的条件</a> · <a href="sources/lib__control__flow_store.c.html#L217">更新已保存版本</a></li>
+</ol>
+<h3 id="durable-request--怎样读查询回执">怎样读查询回执</h3>
+<table>
+<thead>
+<tr>
+<th>看到的结果</th>
+<th>规则 11 到了哪一步</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>phase=pending durable=yes</code></td>
+<td>受理记录已保存，等待最终执行结果</td>
+</tr>
+<tr>
+<td><code>phase=done status=0 applied=yes durable=yes</code>，管理请求也成功</td>
+<td>规则已发布，规则和完成回执已保存</td>
+</tr>
+<tr>
+<td><code>phase=done applied=yes durable=no</code>，管理请求返回 <code>-EUCLEAN</code></td>
+<td>规则已发布到内存，保存结果目前无法确认</td>
+</tr>
+</tbody>
+</table>
+<p>第二次写盘失败时，管理流程会停止 worker。查询仍能带回内存里的结果，同时返回 <code>-EUCLEAN</code>。<code>DONE</code> 只说明处理结束，执行失败也会留下 <code>DONE</code>，应结合回执的 <code>status</code>、<code>applied</code> 和 <code>durable</code> 判断。 <a href="sources/lib__control__flow_store.c.html#L1550">返回回执时检查保存状态</a> · <a href="sources/lib__runtime__managed.c.html#L215">未就绪时停止 worker</a> · <a href="sources/tests__unit__test_flow_request.c.html#L327">完成写盘失败的测试</a></p>
+<p>两次写盘之间遇到进程退出时，重启要从实际读回的快照确定能恢复到哪一步。 <a href="#durable-request--123-程序重启后怎样处理-pending-和-done-回执">12.3 程序重启后怎样处理 PENDING 和 DONE 回执</a></p>
+<h2 id="durable-request--123-程序重启后怎样处理-pending-和-done-回执">12.3 程序重启后怎样处理 PENDING 和 DONE 回执</h2>
+<p>继续用请求 <code>(77, 1)</code> 创建规则 <code>11</code>。<code>dppd_flow_store_open()</code> 先加锁并加载 <code>--flow-state</code>，再调用 <code>build()</code> 按文件中的规则恢复软件匹配表。有路由配置时还会重建路由和连接跟踪对象。前面的重建成功后，才开始遍历文件里的回执。 <a href="sources/lib__control__flow_store.c.html#L489">加载磁盘配置</a> · <a href="sources/lib__control__flow_store.c.html#L450">按文件中的规则重建</a> · <a href="sources/lib__control__flow_store.c.html#L535">重建后检查回执</a></p>
+<pre><code class="language-text">读取版本 41 + PENDING
+  → 恢复版本 41 的规则，里面没有规则 11
+  → 将 (77, 1) 写成 DONE / -ECANCELED，回执仍记录版本 41
+
+读取版本 42 + 规则 11 + DONE
+  → 按规则表恢复规则 11
+  → 保留 (77, 1) 原来的回执及规则版本
+</code></pre>
+<p>两条路径都按规则表重建。遇到 <code>PENDING</code> 时只改回执，原请求编号和内容仍保留，原样重发会查到取消结果。改过的回执要保存成功，实例才会进入 <code>ready</code>。仓库的单测分别在受理后、完成后直接结束子进程，重新打开文件核对规则有无和回执结果。 <a href="sources/lib__control__flow_store.c.html#L552">取消未完成回执</a> · <a href="sources/lib__control__flow_store.c.html#L559">保存回执后进入 ready</a> · <a href="sources/tests__unit__test_flow_request.c.html#L344">对照两次进程退出</a></p>
+<p>启动分支只看打开的文件。要判断它会看到 <code>41</code> 还是 <code>42</code>，接着看第二次写盘的替换位置。 <a href="#durable-request--124-两次写盘之间崩溃磁盘上会留下什么">12.4 两次写盘之间崩溃，磁盘上会留下什么</a></p>
+<h2 id="durable-request--124-两次写盘之间崩溃磁盘上会留下什么">12.4 两次写盘之间崩溃，磁盘上会留下什么</h2>
+<p>规则 <code>11</code> 已发布到内存后，第二次写盘要把版本 <code>42</code> 和 <code>DONE</code> 写到新文件。下面只比较进程退出后、操作系统还在运行时，重启服务会重新打开哪份文件。 <a href="sources/lib__control__flow_store.c.html#L215">保存规则与回执</a> · <a href="sources/lib__control__flow_state.c.html#L849">文件写入及替换</a></p>
+<pre><code class="language-text">写临时文件 → fsync(临时文件) → rename(临时文件, 正式路径) → fsync(父目录)
+                     │                     │                       │
+                 同步文件内容          路径指向新文件          同步这次替换
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>第二次写盘发生的错误</th>
+<th>当时同一系统重新打开正式路径</th>
+<th>12.3 的启动结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>临时文件 <code>fsync</code> 失败，尚未执行 <code>rename</code></td>
+<td>版本 <code>41</code>，<code>PENDING</code></td>
+<td>原请求改为 <code>DONE/-ECANCELED</code>，规则 <code>11</code> 不在恢复结果里</td>
+</tr>
+<tr>
+<td><code>rename</code> 成功，随后父目录 <code>fsync</code> 失败</td>
+<td>新文件已可见，版本 <code>42</code>，含 <code>DONE</code> 和规则 <code>11</code></td>
+<td>恢复规则 <code>11</code>，保留成功回执</td>
+</tr>
+</tbody>
+</table>
+<p>这两种故障在原进程里都可能表现为 <code>applied=yes durable=no</code>。区别在于正式路径有没有完成替换。<code>test_crash_saves()</code> 注入两种 <code>fsync</code> 错误，让子进程在未修复时直接退出，再由父进程重新打开配置。测试实际用规则 <code>40</code> 和版本 <code>91/92</code>。父目录同步失败的用例只验证了当时新文件可见，掉电后的持久性仍未确认。 <a href="sources/tests__unit__test_flow_request.c.html#L99">两种错误如何注入</a> · <a href="sources/tests__unit__test_flow_request.c.html#L127">父进程核对回执和规则</a></p>
+<p>从客户端能看到的，可能只有一个中断的连接或错误码。接下来把这些结果接回原请求编号。 <a href="#durable-request--125-客户端怎样根据回执决定是否重试">12.5 客户端怎样根据回执决定是否重试</a></p>
+<h2 id="durable-request--125-客户端怎样根据回执决定是否重试">12.5 客户端怎样根据回执决定是否重试</h2>
+<p><code>dppctl</code> 发出去以后没拿到回复，原来的请求 <code>(77, 1)</code> 可能已经生效。用 <code>dppctl request-get 77 1</code> 查原编号，可以先知道服务端处理到了哪一步。真实集成用例用 <code>(77, 2)</code> 删除规则 <code>11</code>。代理确认收到了 daemon 的回复后直接关闭客户端连接，随后测试只查询原编号就确认删除完成。 <a href="sources/app__dppctl__main.c.html#L2092">CLI 传输失败的处理</a> · <a href="sources/lib__management__flow_management.c.html#L290">管理服务按原编号查询</a> · <a href="sources/tests__integration__m5_requests.py.html#L182">丢回复的测试</a></p>
+<table>
+<thead>
+<tr>
+<th>查到什么</th>
+<th>客户端下一步</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>管理响应成功，回执仍是 <code>PENDING</code></td>
+<td>继续查 <code>(77, 1)</code></td>
+</tr>
+<tr>
+<td>管理响应成功，回执为 <code>DONE</code>、<code>status=0 applied=yes durable=yes</code></td>
+<td>结束这次操作，记录回执中的规则版本</td>
+</tr>
+<tr>
+<td>管理响应成功，回执为 <code>DONE/-ECANCELED</code> 且 <code>applied=no durable=yes</code></td>
+<td>已确认创建中止。若仍要创建，先核对当前规则状态，再用更大的序号提交</td>
+</tr>
+<tr>
+<td><code>-EUCLEAN</code>，可能带有已应用的回执</td>
+<td>保留原编号，查保存和隔离状态，修复后再确认这次操作的结果</td>
+</tr>
+<tr>
+<td><code>-ENOENT</code>，当前没有该编号的记录</td>
+<td>若还要完成原操作，用原编号和原内容重发</td>
+</tr>
+<tr>
+<td><code>-ESTALE</code>，序号已落在服务端记录的最高序号以内</td>
+<td>旧编号不能重放，先查询当前规则状态再决定下一次操作</td>
+</tr>
+</tbody>
+</table>
+<p>如果收到 <code>-EEXIST</code>，说明该编号仍有回执，但这次提交的内容与原请求不同。检查编号和参数是否对应同一次操作。管理响应状态和回执里的任务 <code>status</code> 是两层结果。普通 CLI 拿到失败回执也可能非零退出，要看回执的实际内容。<code>--json</code> 分别输出顶层 <code>status</code> 与 <code>data.status</code>，并把 <code>DONE</code> 显示为 <code>data.state=complete</code>。 <a href="sources/lib__control__flow_store.c.html#L1559">查询区分 ENOENT 和 ESTALE</a> · <a href="sources/lib__control__flow_store.c.html#L1765">同编号内容冲突</a> · <a href="sources/app__dppctl__main.c.html#L1635">CLI 返回任务状态</a> · <a href="sources/app__dppctl__json.c.html#L493">JSON 响应字段</a></p>
+<p>同样的提交和查询也能从 HTTP 发起。接着看 <code>dppd-api</code> 怎样把请求交给 <code>dppctl --json</code>，以及客户端编号在这一层从哪里来。 <a href="#durable-request--126-http-接口怎样复用持久请求">12.6 HTTP 接口怎样复用持久请求</a></p>
+<h2 id="durable-request--126-http-接口怎样复用持久请求">12.6 HTTP 接口怎样复用持久请求</h2>
+<p>前几节用 <code>dppctl request-submit 77 1 …</code>，两个数字都写在命令里。换成 HTTP 后，调用方提交序号 <code>1</code>，客户端编号 <code>77</code> 由令牌对应的凭据提供。网关启动时，<code>main()</code> 把 <code>Credentials</code> 和 <code>Application(Backend(...))</code> 装到 HTTP 服务里。收到请求后，<code>Handler.request()</code> 先认证，再把身份和请求体交给 <code>Application.dispatch()</code>。 <a href="sources/app__dppd-api__main.py.html#L880">网关启动组装</a> · <a href="sources/app__dppd-api__main.py.html#L119">凭据里的角色和编号</a> · <a href="sources/app__dppd-api__main.py.html#L778">处理请求前认证</a></p>
+<h3 id="durable-request--用-http-提交规则-11">用 HTTP 提交规则 11</h3>
+<p>假设请求携带的 Bearer 令牌对应 <code>role=operator</code>、<code>client=77</code>，模板 <code>1</code> 已配置。向 <code>POST /v1/rules/create</code> 提交下面的 JSON。</p>
+<pre><code class="language-json">{&quot;sequence&quot;:&quot;1&quot;,&quot;table&quot;:&quot;1&quot;,&quot;queue&quot;:0,&quot;rule&quot;:{&quot;id&quot;:&quot;11&quot;,&quot;port&quot;:0,&quot;kind&quot;:&quot;drop&quot;}}
+</code></pre>
+<p>创建入口要求 <code>operator</code> 或 <code>admin</code>。<code>dispatch()</code> 按固定字段生成参数，<code>rule_arguments()</code> 把 <code>kind=drop</code> 转成 <code>apply-drop</code>，补上默认优先级 <code>0</code> 和 <code>software</code>。<code>Backend.execute()</code> 启动一个 <code>dppctl</code> 子进程，用配置好的本机 Unix socket 联系 <code>dppd</code>。接下来的查重、任务入队和写盘，仍然走前几节的源码。 <a href="sources/app__dppd-api__main.py.html#L573">检查创建权限并构造参数</a> · <a href="sources/app__dppd-api__main.py.html#L144">丢弃规则的参数构造</a> · <a href="sources/app__dppd-api__main.py.html#L387">启动 CLI 子进程</a> · <a href="sources/lib__management__flow_management.c.html#L280">daemon 提交入口</a></p>
+<pre><code class="language-text">POST /v1/rules/create，令牌对应 77，请求体给出 1
+  → dppctl --json --socket &lt;控制 socket&gt; request-submit 77 1 flow-create 1 0 apply-drop 11 0 0 0 software
+  → dppd 按 (77, 1) 受理或查回执
+
+GET /v1/requests/1，使用同一客户端的令牌
+  → dppctl --json --socket &lt;控制 socket&gt; request-get 77 1
+  → dppd 返回 (77, 1) 的回执
+</code></pre>
+<p>如果换成绑定 <code>client=78</code> 的令牌，同一个 <code>GET /v1/requests/1</code> 会查 <code>(78, 1)</code>。查询入口只接受 URL 中的序号，<code>?client=77</code> 会被判为无效参数。仓库的集成用例也对照了不同角色查询同一序号，以及同编号换规则内容时的 <code>409</code>。 <a href="sources/app__dppd-api__main.py.html#L515">查询参数怎样生成</a> · <a href="sources/tests__integration__m5_northbound.py.html#L134">现有身份与冲突用例</a></p>
+<h3 id="durable-request--http-200-能说明什么">HTTP 200 能说明什么</h3>
+<p><code>dppctl --json</code> 给出两层状态。顶层 <code>status</code> 表示这次管理命令的结果，<code>data.status</code> 是原任务的执行结果。网关主要用顶层状态决定 HTTP 状态，再用 <code>data.state</code> 判断任务是否仍在处理。 <a href="sources/app__dppctl__json.c.html#L499">CLI 输出两层状态</a> · <a href="sources/app__dppd-api__main.py.html#L606">HTTP 状态映射</a></p>
+<table>
+<thead>
+<tr>
+<th>CLI 返回的情况</th>
+<th>HTTP 响应与含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>顶层 <code>status=0</code>，<code>data.state=pending</code></td>
+<td><code>202</code>，继续查原编号</td>
+</tr>
+<tr>
+<td>顶层 <code>status=0</code>，<code>data.state=complete</code></td>
+<td><code>200</code>，已拿到最终回执。还要看 <code>data.status</code>、<code>applied</code>、<code>durable</code> 和 <code>blocked</code></td>
+</tr>
+<tr>
+<td>顶层 <code>-EEXIST</code> 或 <code>-ESTALE</code></td>
+<td><code>409</code>，请求内容冲突或旧序号已过期</td>
+</tr>
+<tr>
+<td>顶层 <code>-EUCLEAN</code></td>
+<td><code>503</code>，仍可能带上 <code>blocked=true</code> 的回执</td>
+</tr>
+</tbody>
+</table>
+<p>网关等不到 CLI 的回复时，会返回 <code>504</code>。接着看原编号该怎么查。 <a href="#durable-request--127-网关超时后怎样确认原请求的结果">12.7 网关超时后，怎样确认原请求的结果</a></p>
+<h2 id="durable-request--127-网关超时后怎样确认原请求的结果">12.7 网关超时后，怎样确认原请求的结果</h2>
+<p>还是用 <code>(77, 1)</code> 创建规则 <code>11</code>。<code>Backend.execute()</code> 启动 <code>dppctl</code> 后，用同一个 <code>deadline</code> 限制读取标准输出、错误输出以及等待子进程退出的总时间。超时走 <code>finally</code>，如果 CLI 还活着就结束并回收它。<code>Handler.request()</code> 返回 HTTP <code>504</code>，响应里的 <code>error.code</code> 是 <code>backend_timeout_state_unknown</code>。 <a href="sources/app__dppd-api__main.py.html#L397">计算统一的截止时间</a> · <a href="sources/app__dppd-api__main.py.html#L414">超时后回收 CLI</a> · <a href="sources/app__dppd-api__main.py.html#L788">HTTP 错误响应</a></p>
+<pre><code class="language-text">HTTP 网关 → 启动 dppctl → send 请求 → 等待 recv
+                                      │
+                                若 daemon 已受理
+                                      ↓
+                                按原编号继续处理
+
+网关等到超时 → 回收本机 dppctl → 返回 HTTP 504
+客户端       → GET /v1/requests/1 → 查 (77, 1)
+</code></pre>
+<p><code>dppctl</code> 只通过 socket 发送请求和等待回复。回收它会结束本次等待，daemon 已受理的任务仍可继续。因此 <code>504</code> 后用绑定 <code>client=77</code> 的凭据查原序号。查到 <code>202</code> 就继续等待，查到完成回执就读执行结果。查到 <code>404/-ENOENT</code> 时，如果仍要继续原操作，可以用原序号和原内容重发。仓库还有一条用例模拟 daemon 已回复、客户端没收到，再用原序号查到完成结果。 <a href="sources/app__dppctl__main.c.html#L517">CLI 先发送再接收</a> · <a href="sources/app__dppd-api__main.py.html#L515">查询复用原编号</a> · <a href="sources/tests__integration__m5_requests.py.html#L182">丢失回复的现有用例</a></p>
+<p>如果查询返回 <code>409/-ESTALE</code>，就要换到规则查询，看当前对象是什么版本。 <a href="#durable-request--128-回执过期后怎样核对现有规则">12.8 回执过期后怎样核对现有规则</a></p>
+<h2 id="durable-request--128-回执过期后怎样核对现有规则">12.8 回执过期后怎样核对现有规则</h2>
+<p>回执数组共有 <code>128</code> 个位置。新请求可以复用空位置和 <code>DONE</code> 位置，每个客户端已受理的最高序号单独保留。假设客户端 <code>77</code> 的最高序号已经到 <code>140</code>，序号 <code>1</code> 的回执位置已被复用。<code>request-get 77 1</code> 查不到回执，再比较最高序号，就会返回 <code>-ESTALE</code>，HTTP 映射为 <code>409</code>。从未使用但小于最高序号的旧编号也会被挡住。这一判断依据序号和回执是否还在，和时间长短无关。 <a href="sources/lib__control__flow_request_io.h.html#L6">容量和序号记录</a> · <a href="sources/lib__control__flow_store.c.html#L1828">选择可复用的回执位置</a> · <a href="sources/lib__control__flow_store.c.html#L1566">查询旧序号</a></p>
+<p>这时查 <code>GET /v1/rules/11</code>。它会转换成 <code>dppctl get 11</code>，从当前规则表取出规则的 <code>generation</code>、匹配条件和动作。例如查到 <code>generation=57</code>，只说明现在能看到规则 <code>11</code> 的第 <code>57</code> 版。它可能后来被更新或重新创建。若查到 <code>404</code>，只能确认查询这一刻没有这条规则，也可能是以前装过、后来删了。需要确认写盘状态时，再查 <code>/v1/persistence</code>。 <a href="sources/app__dppd-api__main.py.html#L506">HTTP 规则详情入口</a> · <a href="sources/lib__control__flow_store.c.html#L1122">按 ID 读取当前规则</a> · <a href="sources/app__dppctl__json.c.html#L22">规则字段和版本输出</a></p>
+<p>如果现在确实要修改或删除规则 <code>11</code>，把查到的 <code>57</code> 作为新操作的预期规则版本，并给这次新操作分配新的请求序号。规则版本防止改错当前对象，请求序号用来认出同一次操作。现有集成用例验证了回执轮转后，查询、提交及重启都会继续拒绝旧序号。 <a href="sources/app__dppd-api__main.py.html#L573">更新和删除怎样携带规则版本</a> · <a href="sources/tests__integration__m5_requests.py.html#L236">回执轮转后重启的用例</a></p>
+<p>另一种情况是旧回执还在，查询却返回了 <code>503</code>。下一节沿保存异常的路径接着查。 <a href="#durable-request--129-写盘修复后怎样确认原请求的结果">12.9 写盘修复后怎样确认原请求的结果</a></p>
+<h2 id="durable-request--129-写盘修复后怎样确认原请求的结果">12.9 写盘修复后怎样确认原请求的结果</h2>
+<p>用 12.2 的例子。规则 <code>11</code> 已在内存中发布，当前配置版本是 <code>42</code>，第二次写盘失败，已确认保存的版本仍是 <code>41</code>。请求 <code>(77, 1)</code> 的回执是 <code>complete</code>、<code>applied=true</code>、<code>durable=false</code>，管理状态 <code>-EUCLEAN</code> 对应 HTTP <code>503</code>。<code>GET /v1/persistence</code> 可以看到 <code>dirty</code>、当前版本、已确认保存的版本和最近错误。仅有回执待保存时，两个版本也可能相同，要一起看 <code>dirty</code>。 <a href="sources/lib__control__flow_store.c.html#L1550">返回已有回执与保存状态</a> · <a href="sources/lib__management__flow_management.c.html#L332">持久化状态来源</a> · <a href="sources/app__dppctl__json.c.html#L644">持久化状态的 JSON 字段</a></p>
+<pre><code class="language-text">规则和回执在内存，写盘失败 → dirty，主循环停止 worker
+  → 存储故障排除后，admin 提交 POST /v1/recovery/flush，JSON 为 {}
+  → persistence-flush → 保存当前规则和已有回执 → 重新检查 ready
+  → 用 client=77 的凭据查 GET /v1/requests/1
+</code></pre>
+<p>恢复命令到达时，如果系统未就绪且 worker 还在运行，管理面会先返回 <code>-EBUSY</code>。允许执行后，<code>dppd_flow_store_flush()</code> 调用 <code>flush()</code> 写当前配置和回执。保存成功会清掉待保存标记并更新已确认保存的版本。下一轮主循环检查后再启动 worker，可以用 <code>/v1/ready</code> 确认。如果查到的是残留对象或服务隔离，得先看 <code>GET /v1/status</code> 的 <code>residual</code>、<code>isolated</code>，已知清理路径由 <code>flow-retry</code> 处理。 <a href="sources/app__dppd-api__main.py.html#L524">管理员恢复路由</a> · <a href="sources/lib__management__flow_management.c.html#L339">恢复前的 worker 检查</a> · <a href="sources/lib__control__flow_store.c.html#L1255">显式保存入口</a> · <a href="sources/lib__runtime__managed.c.html#L214">主循环恢复 worker</a></p>
+<p>回到原回执，看写盘失败发生在哪一步。</p>
+<table>
+<thead>
+<tr>
+<th>原先失败的位置</th>
+<th>修复后查询 <code>(77, 1)</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>首次受理写盘失败，创建任务未入队</td>
+<td>原回执仍是执行失败，例如 <code>data.status=-EIO</code>、<code>applied=false</code>，现在可以是 <code>durable=true</code></td>
+</tr>
+<tr>
+<td>规则已发布，最终写盘失败</td>
+<td>原回执仍是 <code>data.status=0</code>、<code>applied=true</code>，保存成功后变为 <code>durable=true</code>。规则的 <code>generation</code> 保持原值</td>
+</tr>
+</tbody>
+</table>
+<p><code>flush</code> 保存的是已有结果。确认本例成功时，原编号应返回 HTTP <code>200</code>、<code>data.status=0</code>、<code>applied=true</code>、<code>durable=true</code>、<code>blocked=false</code>。 <a href="sources/lib__control__flow_store.c.html#L202">收集并写入现有结果</a> · <a href="sources/tests__unit__test_flow_request.c.html#L318">对照两种写盘失败后的查询</a></p>
+<p>下一节换成一批配置变更，沿 <code>POST /v1/configuration</code> 看模板和共享计数器怎样放进同一个请求。 <a href="#durable-request--1210-模板和共享计数器怎样一起提交">12.10 模板和共享计数器怎样一起提交</a></p>
+<h2 id="durable-request--1210-模板和共享计数器怎样一起提交">12.10 模板和共享计数器怎样一起提交</h2>
+<p>前面提交的是一条规则。现在用管理员凭据提交配置，假设凭据绑定 <code>client=88</code>，当前配置版本是 <code>42</code>。这一批要创建共享计数器 <code>800</code>，再创建引用它的模板 <code>2</code>。<code>example</code> 描述模板接受的规则样式。<code>id=1</code> 用于构造样例，CLI 在保存模板定义时会把样例规则的 ID 和版本清零。 <a href="sources/app__dppd-api__main.py.html#L535">批量配置的 HTTP 入口</a> · <a href="sources/app__dppctl__config_cli.c.html#L37">CLI 组装模板样例</a> · <a href="sources/tests__integration__m5_requests.py.html#L214">仓库的两项配置用例</a></p>
+<pre><code class="language-json">{
+  &quot;sequence&quot;: &quot;1&quot;,
+  &quot;revision&quot;: &quot;42&quot;,
+  &quot;changes&quot;: [
+    {&quot;operation&quot;:&quot;count_add&quot;,&quot;id&quot;:&quot;800&quot;,&quot;port&quot;:0,&quot;domain&quot;:&quot;ingress&quot;},
+    {&quot;operation&quot;:&quot;template_add&quot;,&quot;key&quot;:&quot;2&quot;,&quot;capacity&quot;:8,&quot;dynamic_actions&quot;:0,
+     &quot;example&quot;:{&quot;id&quot;:&quot;1&quot;,&quot;port&quot;:0,&quot;kind&quot;:&quot;drop&quot;,&quot;shared_count&quot;:{&quot;id&quot;:&quot;800&quot;,&quot;generation&quot;:&quot;0&quot;}}}
+  ]
+}
+</code></pre>
+<p><code>configuration_lines()</code> 校验并把 <code>changes</code> 转成配置文本。网关将内容写到临时文件，调用 CLI 后清理。<code>dppctl_config_build()</code> 解析完整文件，把两行填进同一个 <code>changes[]</code>，外层 <code>build_request()</code> 再加上 <code>(88, 1)</code>、操作类型和预期配置版本。 <a href="sources/app__dppd-api__main.py.html#L208">生成配置文本</a> · <a href="sources/app__dppd-api__main.py.html#L597">临时文件交给 CLI</a> · <a href="sources/app__dppctl__config_cli.c.html#L69">读取整批配置</a> · <a href="sources/app__dppctl__main.c.html#L900">放入同一个持久请求</a></p>
+<pre><code class="language-text">POST /v1/configuration
+  → 临时文件含两行：count-add 800 … / template-add 2 … shared:800:0
+  → dppctl --json … request-submit 88 1 flow-config-apply 42 &lt;临时文件&gt;
+  → dppd 保存 PENDING → configure_locked() 在本次请求中处理整批配置
+</code></pre>
+<p><code>configure_locked()</code> 先检查是否可写，再检查是否还有规则任务或服务处于隔离，以及预期版本是否等于当前版本。如果其他提交已把版本从 <code>42</code> 改到 <code>43</code>，这一批会留下 <code>-ESTALE</code> 的任务结果。遇到确认为已保存的失败回执，先重新读配置，再为新的批次分配新序号。 <a href="sources/lib__control__flow_store.c.html#L1889">持久配置请求调到 configure_locked</a> · <a href="sources/lib__control__flow_store.c.html#L1421">检查任务和预期版本</a></p>
+<p>版本 <code>42</code> 通过检查后，模板还引用着 <code>shared:800:0</code>。接着看 <code>0</code> 在哪一步变成真正可用的版本。 <a href="#durable-request--1211-模板怎样拿到共享计数器的实际版本">12.11 模板怎样拿到共享计数器的实际版本</a></p>
+<h2 id="durable-request--1211-模板怎样拿到共享计数器的实际版本">12.11 模板怎样拿到共享计数器的实际版本</h2>
+<p><code>configure_locked()</code> 复制当前配置，给候选配置设上 <code>revision=43</code>。<code>prepare_configuration()</code> 先遍历全部变更，把计数器和模板的定义放入候选配置。假设 <code>shared_next_generation=50</code>，创建计数器 <code>800</code> 的这一项会分到版本 <code>50</code>，下一个可用版本变成 <code>51</code>。 <a href="sources/lib__control__flow_store.c.html#L1440">复制配置并推进配置版本</a> · <a href="sources/lib__control__flow_store.c.html#L1363">分配共享计数器版本</a></p>
+<pre><code class="language-text">请求里的模板 2          shared:800:0
+候选配置新增计数器      id=800，generation=50
+再次扫描候选模板        找到本批 count_add 800 → shared:800:50
+整批校验               引用的 ID、版本、网口、方向与计数器一致
+</code></pre>
+<p>补版本发生在整批变更都读过之后，模板和计数器在输入中谁排前面都能建立这项依赖。只有本批新增的计数器才能填 <code>0</code>；引用已有计数器要给精确版本。<code>dppd_flow_state_validate()</code> 会核对完整引用。全局配置版本 <code>43</code> 用来识别这份配置，计数器版本 <code>50</code> 用来识别 ID <code>800</code> 的这次创建。 <a href="sources/lib__control__flow_store.c.html#L1391">给模板补实际版本</a> · <a href="sources/lib__control__flow_state.c.html#L31">核对 ID、版本、网口和方向</a> · <a href="sources/lib__control__flow_state.c.html#L84">校验模板定义</a></p>
+<p>模板中的 <code>50</code> 只写进候选配置，原请求仍记着 <code>0</code>。因此重试 <code>(88, 1)</code> 要保持原内容和原顺序。把请求里的 <code>0</code> 改成 <code>50</code>，或者调换 <code>changes[]</code> 的顺序，都会改变同一编号下的请求内容。现有单测用 ID <code>99</code> 验证了这样的行为：重启后按原内容重发能查回回执，改填实际版本则返回 <code>-EEXIST</code>。 <a href="sources/lib__control__flow_request.c.html#L21">编码保留零版本标记</a> · <a href="sources/lib__control__flow_request.c.html#L106">按原顺序编码配置项</a> · <a href="sources/tests__unit__test_flow_request.c.html#L164">现有重试测试</a></p>
+<p>到这里拿到的是候选配置。真正创建对象、切换和写盘从这里继续。 <a href="#durable-request--1212-批量配置失败后怎样确认哪些改动生效">12.12 批量配置失败后怎样确认哪些改动生效</a></p>
+<h2 id="durable-request--1212-批量配置失败后怎样确认哪些改动生效">12.12 批量配置失败后怎样确认哪些改动生效</h2>
+<p>这批变更还要保存计数器的版本分配进度。<code>configure_locked()</code> 先把 <code>shared_next_generation=51</code> 写到当前文件。此时保存的还是版本 <code>42</code> 的配置定义，新对象随后创建。这个顺序保证即使进程在创建过程中退出，重启也会从 <code>51</code> 开始分配。 <a href="sources/lib__control__flow_store.c.html#L1445">先保存下一个可用版本</a></p>
+<pre><code class="language-text">PENDING 已保存
+  → 在旧配置中保存下一个可用计数器版本 51
+  → 创建计数器 800，再创建依赖它的模板 2
+  → 采用候选配置 43，把原回执标为 DONE / applied=true
+  → 一起保存新配置和回执，再清理移出配置的旧对象
+</code></pre>
+<p>如果切换前创建失败，代码撤销本批已经取得的新对象，继续使用旧配置。创建过的对象若清理失败，会留下对应句柄供恢复。切换后出错时，要分别看配置有没有应用、有没有写盘、清理是否被阻塞。 <a href="sources/lib__control__flow_store.c.html#L1456">计数器先于模板创建</a> · <a href="sources/lib__control__flow_store.c.html#L1474">撤销准备出的新对象</a> · <a href="sources/lib__control__flow_store.c.html#L1498">采用配置并记录回执</a> · <a href="sources/lib__control__flow_store.c.html#L79">回收旧对象的顺序</a></p>
+<table>
+<thead>
+<tr>
+<th>出错时机</th>
+<th>看回执和状态</th>
+<th>本批配置</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>校验或创建失败，尚未采用候选配置</td>
+<td><code>applied=false</code>，查任务状态和 <code>dirty</code>、<code>residual</code></td>
+<td>配置定义仍为 <code>42</code>。如果版本预约已保存，计数器版本可能已经跳过 <code>50</code></td>
+</tr>
+<tr>
+<td>采用配置后，最终写盘失败</td>
+<td><code>applied=true durable=false blocked=true</code></td>
+<td>运行态已经采用 <code>43</code>。存储恢复后用 <code>persistence-flush</code> 补写已有配置和回执</td>
+</tr>
+<tr>
+<td>保存成功后，回收旧对象失败</td>
+<td><code>applied=true durable=true blocked=true</code></td>
+<td><code>43</code> 已保存，<code>residual</code> 仍在。处理已知残留后用 <code>flow-retry</code> 继续清理</td>
+</tr>
+</tbody>
+</table>
+<p>恢复后，用原客户端凭据查 <code>(88, 1)</code>，并用 <code>GET /v1/configuration</code> 核对当前是否有模板 <code>2</code>、计数器 <code>800</code> 及其实际版本。配置回执沿用 <code>data.rules</code> 字段存放各变更项的结果，本例两项对应 <code>800/50</code> 和 <code>2/0</code>，分别是共享计数器的 ID 和版本、模板键和默认的零值。上表的第三行针对带有删除的配置批次，仓库单测专门用模板删除验证了保存成功但清理失败。 <a href="sources/lib__control__flow_store.c.html#L1889">配置回执填入变更键</a> · <a href="sources/lib__control__flow_store.c.html#L215">写盘成功后才清理</a> · <a href="sources/tests__unit__test_flow_configuration.c.html#L143">配置失败用例</a> · <a href="sources/lib__control__flow_store.c.html#L1265">读取当前模板和计数器</a></p>
+<p>保存后用 <code>GET /v1/configuration</code> 查定义。模板和计数器各有游标，接着看怎样核对多页结果。 <a href="#durable-request--1213-配置分页怎样保证读的是同一版本">12.13 配置分页怎样保证读的是同一版本</a></p>
+<h2 id="durable-request--1213-配置分页怎样保证读的是同一版本">12.13 配置分页怎样保证读的是同一版本</h2>
+<p>假设版本 <code>43</code> 有模板 <code>[1, 2, 4]</code> 和计数器 <code>[300, 500, 800, 900, 950]</code>。第一次发 <code>GET /v1/configuration</code>，网关调用 <code>flow-config-get</code>。CLI 把未指定的版本表示为 <code>UINT64_MAX</code>，服务端在锁内读取当前版本。模板按键、计数器按 ID 查找大于各自游标的项。 <a href="sources/app__dppd-api__main.py.html#L498">HTTP 解析版本和游标</a> · <a href="sources/app__dppctl__config_cli.c.html#L58">CLI 填入默认版本</a> · <a href="sources/lib__control__flow_store.c.html#L1265">服务端检查并复制一页</a></p>
+<table>
+<thead>
+<tr>
+<th>请求</th>
+<th>模板与模板游标</th>
+<th>计数器与计数器游标</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>第一页，无参数</td>
+<td><code>1, 2</code>，<code>next_table=2</code>，还有下一页</td>
+<td><code>300, 500, 800, 900</code>，<code>next_count=900</code>，还有下一页</td>
+</tr>
+<tr>
+<td><code>?revision=43&amp;after_table=2&amp;after_count=900</code></td>
+<td><code>4</code>，<code>next_table=4</code>，已结束</td>
+<td><code>950</code>，<code>next_count=950</code>，已结束</td>
+</tr>
+</tbody>
+</table>
+<p>一页最多返回 <code>2</code> 个模板、<code>4</code> 个计数器。只要任一 <code>more_*</code> 为真，就把这一页的两个 <code>next_*</code> 随原 <code>revision</code> 一起带上。省掉某组游标会从 <code>0</code> 开始重新扫描那组。如果翻页前配置已变为 <code>44</code>，本次请求返回 <code>-ESTALE</code> 和 HTTP <code>409</code>，重新从第一页获取新版本。 <a href="sources/include__dppd__flow_state.h.html#L188">两组结果的容量和字段</a> · <a href="sources/lib__control__flow_store.c.html#L1281">两个游标各自推进</a> · <a href="sources/app__dppctl__json.c.html#L687">回传游标和版本</a></p>
+<p><code>revision</code> 用来对齐各页的配置定义。<code>durable_revision</code>、<code>dirty</code> 和 <code>residual</code> 给出本次查询时的保存和清理状态，这些状态可以在同一配置版本内改变。 <a href="sources/lib__control__flow_store.c.html#L1272">返回当前和已保存的版本</a></p>
+<p>查清模板 <code>2</code> 和计数器 <code>800:50</code> 后，可以继续看删除时的依赖检查。 <a href="#durable-request--1214-删除模板和共享计数器前要检查哪些引用">12.14 删除模板和共享计数器前要检查哪些引用</a></p>
+<h2 id="durable-request--1214-删除模板和共享计数器前要检查哪些引用">12.14 删除模板和共享计数器前要检查哪些引用</h2>
+<p>假设规则 <code>22</code> 使用模板 <code>2</code>，模板和规则都引用共享计数器 <code>800:50</code>。<code>prepare_configuration()</code> 在候选配置中处理定义删除。模板删除会查看当前规则是否仍在用这个模板。计数器删除先核对精确版本，再检查整批变更之后还保留的模板和规则。 <a href="sources/lib__control__flow_store.c.html#L1369">删除前核对模板引用和计数器版本</a> · <a href="sources/lib__control__flow_store.c.html#L1401">检查剩余的引用</a></p>
+<pre><code class="language-text">规则 22 还在     → 删除模板 2，检查规则的 table_key → -EBUSY
+模板 2 还在      → 单删计数器 800:50，找到模板中的引用 → -EBUSY
+规则 22 已删完   → 同批删除模板 2 和计数器 800:50
+                    候选配置查不到其他引用时，进入提交
+</code></pre>
+<p>先用规则自己的版本删除规则 <code>22</code>，等原任务完成。再读取最新配置版本，提交 <code>template_delete</code> 和带 <code>generation=50</code> 的 <code>count_delete</code>。删除依赖按整批处理后的定义检查，数组里这两个删除项的先后顺序不影响能否通过。计数器版本填错时，返回 <code>-ESTALE</code>。这类校验错误会记进该批持久回执的 <code>data.status</code>。 <a href="sources/lib__control__flow_store.c.html#L1184">规则删除入口</a> · <a href="sources/app__dppd-api__main.py.html#L217">配置命令的两个删除项</a> · <a href="sources/tests__unit__test_flow_configuration.c.html#L101">现有依赖拦截用例</a></p>
+<p>依赖检查通过后，还要确认旧快照何时归还它持有的计数器引用。 <a href="#durable-request--1215-规则已经删除为什么还要等-worker">12.15 规则已经删除，为什么还要等 worker</a></p>
+<h2 id="durable-request--1215-规则已经删除为什么还要等-worker">12.15 规则已经删除，为什么还要等 worker</h2>
+<p>删除规则 <code>22</code> 时，软件匹配表从快照 <code>A</code> 换到 <code>B</code>。<code>B</code> 已经去掉规则 <code>22</code>，刚才读到 <code>A</code> 的 worker 仍可能用它处理手头的报文。<code>A</code> 的规则指标对象还持有计数器 <code>800:50</code> 的引用。 <a href="sources/lib__control__flow_service.c.html#L557">规则删除发布新表</a> · <a href="sources/lib__dataplane__software_backend.c.html#L323">换表并给旧表记录 QSBR 标记</a></p>
+<pre><code class="language-text">worker 用完旧表 → 报告 QSBR 安全点
+  → 控制面检查旧表可以回收 → 销毁旧快照
+  → 指标对象最后一份引用归还 → 解绑共享计数器
+  → 退役模板清完，且计数器引用归零 → 可以销毁计数器
+</code></pre>
+<p><code>reclaim_locked()</code> 检查未通过时，先把旧表留在回收链表。<code>cleanup_configuration()</code> 先尝试回收旧快照，再清退役模板，最后尝试删除计数器。共享计数器的实际删除还会检查引用数，为非零时返回 <code>-EBUSY</code>。配置已应用、已写盘而对象仍待清理时，外层可能返回 <code>-EUCLEAN</code>。等 worker 经过安全点或退出注销后，<code>flow-retry</code> 可以继续清理保留的对象。 <a href="sources/lib__dataplane__worker.c.html#L712">worker 报告安全点</a> · <a href="sources/lib__dataplane__software_backend.c.html#L229">检查并销毁旧表</a> · <a href="sources/lib__dataplane__software_backend.c.html#L120">最后一份引用归还</a> · <a href="sources/lib__control__flow_store.c.html#L79">依序清理对象</a> · <a href="sources/lib__control__flow_shared_count.c.html#L254">引用未归零时拒绝销毁</a> · <a href="sources/lib__control__flow_store.c.html#L1243">继续清理</a></p>
+<p>现有单测专门留一个未报告安全点的读者。在配置已应用、已保存时观察到 <code>-EUCLEAN</code>，随后报告安全点、注销，再重试清理。 <a href="sources/tests__unit__test_flow_configuration.c.html#L120">保持读者并重试清理的用例</a></p>
+<p>清完之后可以再次申请 ID <code>800</code>。下一节看为什么查旧版本仍会失败。 <a href="#durable-request--1216-同一个计数器-id-重建后怎样识别旧版本">12.16 同一个计数器 ID 重建后，怎样识别旧版本</a></p>
+<h2 id="durable-request--1216-同一个计数器-id-重建后怎样识别旧版本">12.16 同一个计数器 ID 重建后，怎样识别旧版本</h2>
+<p>旧的 <code>800:50</code> 回收后，再创建计数器 <code>800</code>。如果期间没有分配其他计数器版本，本次取得 <code>51</code>。候选配置从 <code>shared_next_generation</code> 分配版本，保存文件也会记录下一个可用版本，重启时用文件中的值接着分配。 <a href="sources/lib__control__flow_store.c.html#L1363">分配新版本</a> · <a href="sources/lib__control__flow_state.c.html#L462">写入版本分配进度</a> · <a href="sources/lib__control__flow_store.c.html#L387">启动恢复分配进度</a></p>
+<table>
+<thead>
+<tr>
+<th>查询</th>
+<th>结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /v1/counts/800?generation=50</code>，且实例可查询</td>
+<td>原对象已经删除或当前版本已变为 <code>51</code>，返回 <code>-ESTALE</code> 和 HTTP <code>409</code></td>
+</tr>
+<tr>
+<td><code>GET /v1/counts/800?generation=51</code>，且新对象可查询</td>
+<td>读到新计数器的 <code>hits</code> 和 <code>bytes</code>，软件计数器创建时两项从 <code>0</code> 开始</td>
+</tr>
+</tbody>
+</table>
+<p>网关把它转成 <code>shared-count-query 800 &lt;版本&gt;</code>。共享计数器模块先按 ID 找对象，再核对版本，匹配才会读取计数。这样，旧客户端即使用着相同 ID，也会得到明确的版本错误。查询所需的当前版本可以从 12.13 的配置分页中取得。 <a href="sources/app__dppd-api__main.py.html#L512">HTTP 计数查询</a> · <a href="sources/lib__control__flow_shared_count.c.html#L49">按 ID 和版本检查</a> · <a href="sources/lib__control__flow_shared_count.c.html#L231">匹配后读取计数</a> · <a href="sources/lib__dataplane__software_shared.c.html#L5">初始化新软件计数器</a></p>
+<p>现有配置单测用另一个 ID <code>99</code> 验证了删除 <code>50</code> 后查询返回 <code>-ESTALE</code>，重建后分配 <code>51</code>。共享计数器模块单测还用 ID <code>42</code> 核对了同 ID 重建后，旧版本的绑定和删除都会被拒绝。 <a href="sources/tests__unit__test_flow_configuration.c.html#L132">配置单测的版本复用</a> · <a href="sources/tests__unit__test_flow_shared_count.c.html#L144">共享计数器版本测试</a></p>
+<p>第 12 章到这里，从提交请求走到了配置查询和安全回收。下一章接着看程序怎样判断 worker 和网口已经可用。 <a href="notes.html#managed-health--131-健康检查怎样判断数据面已就绪">13.1 健康检查怎样判断数据面已就绪</a></p></div></article>
+<article class="note" id="managed-health" hidden><details class="contents"><summary>本篇目录</summary><div class="toc">
+<ul>
+<li><a href="#managed-health--受管数据面的健康与就绪">受管数据面的健康与就绪</a><ul>
+<li><a href="#managed-health--131-健康检查怎样判断数据面已就绪">13.1 健康检查怎样判断数据面已就绪</a></li>
+<li><a href="#managed-health--132-怎样从健康响应看-worker-和网口链路">13.2 怎样从健康响应看 worker 和网口链路</a></li>
+<li><a href="#managed-health--133-地址还在检测时为什么-worker-仍在运行">13.3 地址还在检测时，为什么 worker 仍在运行</a></li>
+<li><a href="#managed-health--134-写盘异常时健康检查怎样反映恢复过程">13.4 写盘异常时，健康检查怎样反映恢复过程</a></li>
+<li><a href="#managed-health--135-审计日志写不出去为什么健康查询还能响应">13.5 审计日志写不出去，为什么健康查询还能响应</a></li>
+<li><a href="#managed-health--136-审计队列满了哪些日志会被丢弃">13.6 审计队列满了，哪些日志会被丢弃</a></li>
+<li><a href="#managed-health--137-并发请求多时网关怎样限制连接和读取">13.7 并发请求多时，网关怎样限制连接和读取</a></li>
+<li><a href="#managed-health--138-网关关停时怎样收回连接和日志线程">13.8 网关关停时，怎样收回连接和日志线程</a></li>
+<li><a href="#managed-health--139-网关怎样选择-unix-socket-或-tcp-监听">13.9 网关怎样选择 Unix socket 或 TCP 监听</a></li>
+<li><a href="#managed-health--1310-tcp-监听怎样启用-tls">13.10 TCP 监听怎样启用 TLS</a></li>
+<li><a href="#managed-health--1311-凭据文件怎样加载和轮换">13.11 凭据文件怎样加载和轮换</a></li>
+<li><a href="#managed-health--1312-daemon-重启后网关怎样重新查到原回执">13.12 daemon 重启后，网关怎样重新查到原回执</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</details><div class="note-body"><h1 id="managed-health--受管数据面的健康与就绪">受管数据面的健康与就绪</h1>
+<h2 id="managed-health--131-健康检查怎样判断数据面已就绪">13.1 健康检查怎样判断数据面已就绪</h2>
+<p>上一章看到，写盘修复成功后，还要等 worker 恢复才能继续转发。这一章从管理客户端看到的结果开始。假设 <code>dppd</code> 能正常回答查询，但两个网口里还有一个链路状态是 <code>unknown</code>。 <a href="sources/app__dppd-api__main.py.html#L471">网关的健康路径映射</a> · <a href="sources/lib__management__flow_management.c.html#L142">受管 daemon 的查询入口</a></p>
+<pre><code class="language-text">GET /v1/health ─┐
+                 ├→ dppctl --json health → HEALTH_GET → dppd 计算 blockers
+GET /v1/ready ──┘                                  ↓
+                                         ready = (blockers == 0)
+</code></pre>
+<p>两个路径都调用 <code>health</code> 并拿同一种 JSON。daemon 汇总配置存储、worker、网口、本机地址和路由的阻塞原因。查询成功时，CLI 输出 <code>live=true</code> 和本次判断的 <code>ready</code>。网关对 <code>/v1/ready</code> 额外查看 <code>data.ready</code>。 <a href="sources/app__dppctl__main.c.html#L1080">C 请求构造</a> · <a href="sources/lib__management__flow_management.c.html#L89">汇总与计算 ready</a> · <a href="sources/app__dppctl__json.c.html#L609">输出 JSON 字段</a> · <a href="sources/app__dppd-api__main.py.html#L607">网关按 ready 调整响应</a></p>
+<table>
+<thead>
+<tr>
+<th>同一次状态下的查询</th>
+<th>管理命令成功，数据面未就绪</th>
+<th>管理命令成功，数据面就绪</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /v1/health</code></td>
+<td>HTTP <code>200</code>，<code>live=true ready=false</code></td>
+<td>HTTP <code>200</code>，<code>live=true ready=true</code></td>
+</tr>
+<tr>
+<td><code>GET /v1/ready</code></td>
+<td>HTTP <code>503</code>，响应仍带 <code>live=true ready=false</code></td>
+<td>HTTP <code>200</code>，<code>live=true ready=true</code></td>
+</tr>
+</tbody>
+</table>
+<p>直接运行 <code>dppctl health</code> 可以看具体原因。<code>dppctl ready</code> 也用 <code>HEALTH_GET</code>，但管理查询成功且 <code>ready=false</code> 时会返回非零退出码。就绪判断基于本次采到的状态。验证实际业务送达仍要看收发或外部报文证据。 <a href="sources/app__dppctl__main.c.html#L2091">CLI 判断退出码</a> · <a href="notes.html#transfer--1111-怎样区分规则命中报文送达和绕过-worker">11.11 三组流量验收证据</a></p>
+<p>下一节把 <code>blockers</code> 里的 worker 与网口原因拆开。 <a href="#managed-health--132-怎样从健康响应看-worker-和网口链路">13.2 怎样从健康响应看 worker 和网口链路</a></p>
+<h2 id="managed-health--132-怎样从健康响应看-worker-和网口链路">13.2 怎样从健康响应看 worker 和网口链路</h2>
+<p>继续用两个 worker、两个网口。<code>runtime_health()</code> 统计状态为 <code>RUNNING</code> 的 worker，再另外统计状态为 <code>FAILED</code> 或心跳超时的 worker。同一个线程可以仍标着 <code>RUNNING</code>，心跳却已超时，所以同一次查询里可能出现 <code>workers_running=2</code>、<code>workers_failed=1</code>。反过来，如果第二个线程仍是 <code>STARTING</code>、心跳正常，就可能看到 <code>workers_running=1</code>、<code>workers_failed=0</code>，此时触发的是 <code>workers-not-running</code>。 <a href="sources/lib__management__flow_management.c.html#L45">两个计数分别计算</a> · <a href="sources/lib__runtime__runtime.c.html#L364">心跳超时的条件</a></p>
+<p>网口是否完成配置和启动，链路能否确认，是两组信息。主循环轮询网口，将结果写进 <code>link_state</code>，健康查询读取这个状态。 <a href="sources/lib__runtime__managed.c.html#L201">轮询和 worker 检查</a> · <a href="sources/lib__device__device.c.html#L942">读取实际链路结果</a> · <a href="sources/lib__management__flow_management.c.html#L58">统计网口和链路</a></p>
+<table>
+<thead>
+<tr>
+<th>网口 5 已 <code>UP</code>，网口 9 当前为</th>
+<th>健康查询里的变化</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>UNKNOWN</code></td>
+<td><code>links_unknown=1</code>，有 <code>link-unknown</code> 阻塞</td>
+</tr>
+<tr>
+<td><code>DOWN</code></td>
+<td><code>links_down=1</code>，有 <code>link-down</code> 阻塞</td>
+</tr>
+<tr>
+<td><code>UNSUPPORTED</code></td>
+<td><code>links_unsupported=1</code>，这个状态本身只计数，链路 <code>UP</code> 仍只有 <code>1</code> 个</td>
+</tr>
+</tbody>
+</table>
+<p>首次查询链路且旧状态为 <code>UNKNOWN</code> 时，驱动返回 <code>-ENOTSUP</code> 会记为 <code>UNSUPPORTED</code>。后续仍会先检查设备是否被移除。其他链路查询错误会标为 <code>DOWN</code> 并返回错误，主循环可能据此退出。诊断时可用 CLI 文本直接看 <code>reasons</code>。如果唯一问题是 <code>link-unknown</code>，HTTP JSON 中的 <code>blockers</code> 就是 <code>1 &lt;&lt; 6</code>，即 <code>64</code>。 <a href="sources/lib__device__device.c.html#L925">先检查设备有效性</a> · <a href="sources/lib__device__device.c.html#L950">链路错误分支</a> · <a href="sources/include__dppd__management.h.html#L384">阻塞位定义</a> · <a href="sources/app__dppctl__main.c.html#L1374">CLI 展开原因</a></p>
+<p>即便两个 worker 都在跑、两个网口都启动，本机地址也可能仍需检测。 <a href="#managed-health--133-地址还在检测时为什么-worker-仍在运行">13.3 地址还在检测时，为什么 worker 仍在运行</a></p>
+<h2 id="managed-health--133-地址还在检测时为什么-worker-仍在运行">13.3 地址还在检测时，为什么 worker 仍在运行</h2>
+<p>假设两个网口的链路都可用，两个 worker 都在跑，但一个 IPv4 本机地址和一个 IPv6 本机地址还是 <code>TENTATIVE</code>。受管健康检查分别扫描启用的 ARP 和 ND 中的<strong>本机地址</strong>。任何一个地址未到 <code>PREFERRED</code>，就加入对应的 <code>arp-not-ready</code> 或 <code>nd6-not-ready</code>，<code>/v1/ready</code> 返回 <code>503</code>。某个动态邻居在等待 MAC 时，走的是前面学过的邻居解析。 <a href="sources/lib__management__flow_management.c.html#L76">本机地址如何影响 health</a> · <a href="notes.html#ipv4-arp--89-怎样判断-ipv4-卡在本机地址还是下一跳">回顾 8.9 本机地址和下一跳</a></p>
+<pre><code class="language-text">主循环检查配置存储状态 → 存储可用，worker 可以继续运行
+队列 0 的 worker       → 推进 ARP 探测和 IPv6 DAD，收发控制包
+健康查询               → 地址还在检测，暂时返回未就绪
+检测通过到 PREFERRED   → 对应阻塞位清掉，再看其余原因
+</code></pre>
+<p>处理一批报文时，worker 会先尝试将当前包交给 ARP 或 ND 控制报文处理函数，普通 IPv4 或 IPv6 包才接着检查相应的入口地址。未就绪网口上的相应业务包会被丢弃并计数。这样，一个 IPv6 本机地址冲突可以让整体就绪为 <code>false</code>，同时 IPv4 仍按自己的检查继续处理。仓库的 ND 用例专门对照了这两件事。 <a href="sources/lib__dataplane__worker.c.html#L689">队列 0 推进检测</a> · <a href="sources/lib__dataplane__worker.c.html#L364">先处理控制报文，再检查业务包</a> · <a href="sources/lib__dataplane__nd6.c.html#L674">检测通过后的 IPv6 状态更新</a> · <a href="sources/tests__integration__managed_nd.py.html#L360">IPv6 冲突时仍测试 IPv4</a></p>
+<p>停止或启动 worker 由主循环根据配置存储的 <code>status.ready</code> 决定。健康接口的 <code>ready</code> 还会综合本机地址、网口等条件。现有管理单测显示，ND 检测未完成时，健康查询有 <code>ND6_NOT_READY</code>，配置存储仍然可用。 <a href="sources/lib__runtime__managed.c.html#L214">停止与启动条件</a> · <a href="sources/tests__unit__test_flow_management.c.html#L277">管理单测的两种 ready</a></p>
+<p>下一节对照配置存储真正失去就绪时，健康字段和 worker 会怎样变。 <a href="#managed-health--134-写盘异常时健康检查怎样反映恢复过程">13.4 写盘异常时，健康检查怎样反映恢复过程</a></p>
+<h2 id="managed-health--134-写盘异常时健康检查怎样反映恢复过程">13.4 写盘异常时，健康检查怎样反映恢复过程</h2>
+<p>沿用第 12 章的例子，配置已从版本 <code>41</code> 应用到 <code>42</code>，最终写盘失败。<code>dppd_flow_store_status()</code> 汇总配置和回执的写盘状态，发现 <code>dirty</code> 后报告配置未就绪。健康查询进一步带出 <code>revision=42</code>、<code>durable_revision=41</code> 和 <code>dirty=true</code>，并加上 <code>recovery-required</code>、<code>persistence-dirty</code>。配置文件里的路由已启用时，<code>routing-dirty</code> 也可能跟着出现，因为受管模式的路由状态读取同一个写盘异常标志。 <a href="sources/lib__control__flow_store.c.html#L609">计算配置存储状态</a> · <a href="sources/lib__control__flow_store.c.html#L1047">受管路由读取写盘状态</a> · <a href="sources/lib__management__flow_management.c.html#L98">配置状态进入健康响应</a></p>
+<table>
+<thead>
+<tr>
+<th>时间点</th>
+<th>从健康检查能看出什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>写盘失败，主循环停止 worker</td>
+<td><code>dirty=true</code>，worker 运行数可能降到 <code>0/2</code>，<code>/v1/ready</code> 返回 <code>503</code></td>
+</tr>
+<tr>
+<td>管理员修复存储并运行 <code>persistence-flush</code></td>
+<td>已确认保存的版本追到 <code>42</code>，配置相关的阻塞原因可以清掉</td>
+</tr>
+<tr>
+<td>下一轮主循环恢复 worker</td>
+<td>worker 全部进入 <code>RUNNING</code>，其余阻塞也清空，<code>/v1/ready</code> 才回到 <code>200</code></td>
+</tr>
+</tbody>
+</table>
+<p>若清理残留或服务隔离，配置也可能显示未就绪，即使 <code>dirty=false</code>。<code>/v1/status</code> 的 <code>residual</code>、<code>isolated</code> 有助于区分原因。现有集成用例注入写盘失败后，会等到 worker 停止，再修复保存并等待就绪。 <a href="sources/lib__management__flow_management.c.html#L339">恢复命令的 worker 检查</a> · <a href="sources/lib__control__flow_store.c.html#L215">保存后更新已确认版本</a> · <a href="sources/lib__runtime__managed.c.html#L214">恢复后主循环重新启动</a> · <a href="sources/tests__integration__m5_requests.py.html#L248">写盘失败与就绪恢复用例</a></p>
+<p>网关拿到健康响应的 <code>data</code> 后，还会附上自己的审计队列状态。 <a href="#managed-health--135-审计日志写不出去为什么健康查询还能响应">13.5 审计日志写不出去，为什么健康查询还能响应</a></p>
+<h2 id="managed-health--135-审计日志写不出去为什么健康查询还能响应">13.5 审计日志写不出去，为什么健康查询还能响应</h2>
+<p>沿用 <code>/v1/health</code>。<code>Handler.request()</code> 拿到 daemon 的状态后，先调用 <code>Audit.snapshot()</code>，把队列情况附到 <code>data.gateway</code>，然后发送 HTTP 响应。响应发出后，才把本次请求的审计记录交给 <code>Audit.emit()</code>。因此响应里的队列状态采自本次日志入队之前。 <a href="sources/app__dppd-api__main.py.html#L792">查询、应答、审计的调用顺序</a> · <a href="sources/app__dppd-api__main.py.html#L664">读取审计队列状态</a></p>
+<pre><code class="language-text">请求线程   读网关审计状态 → 发送 HTTP 响应 → 尝试把本次日志放入队列 → 返回
+日志线程                                 从队列取一条 → 写 stderr 的描述符
+</code></pre>
+<p>审计记录包含时间、HTTP 状态、角色、客户端编号和耗时。持久请求的回执处于 <code>pending</code> 或 <code>complete</code> 时，还会记录序号和操作类型。写日志线程单独持有复制的 stderr 文件描述符。请求线程用 <code>put_nowait()</code> 尝试入队，队列满就登记丢弃数，因此它在发送响应后也可以及时结束。 <a href="sources/app__dppd-api__main.py.html#L795">构造审计字段</a> · <a href="sources/app__dppd-api__main.py.html#L643">启动后台写线程</a> · <a href="sources/app__dppd-api__main.py.html#L652">尝试入队</a></p>
+<table>
+<thead>
+<tr>
+<th><code>data.gateway</code> 字段</th>
+<th>读到什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>audit_queue_depth</code></td>
+<td>当前还在排队的记录数。写线程正在处理的那条已从队列拿走</td>
+</tr>
+<tr>
+<td><code>audit_dropped</code></td>
+<td>累计丢弃记录数，以十进制字符串返回</td>
+</tr>
+<tr>
+<td><code>audit_sink_failed</code></td>
+<td>网关是否已观察到日志写入错误</td>
+</tr>
+</tbody>
+</table>
+<p>如果写线程暂时卡在管道里，HTTP 仍可返回 daemon 的就绪结果，同时队列深度可能继续增加。接着看满了以后发生什么。 <a href="sources/app__dppd-api__main.py.html#L673">后台写入位置</a> · <a href="#managed-health--136-审计队列满了哪些日志会被丢弃">13.6 审计队列满了，哪些日志会被丢弃</a></p>
+<h2 id="managed-health--136-审计队列满了哪些日志会被丢弃">13.6 审计队列满了，哪些日志会被丢弃</h2>
+<p>默认队列最多等待 <code>128</code> 条记录，每条按 UTF-8 编码后连同换行最多 <code>1024</code> 字节。假设日志消费者暂时读不动，写线程已经取走一条卡在 <code>os.write()</code>，队列里又攒了 <code>128</code> 条。再来一条时，<code>put_nowait()</code> 抛出 <code>queue.Full</code>，<strong>丢掉这条新记录</strong>，原来的 <code>128</code> 条继续排队。此时 <code>audit_dropped</code> 增加，<code>audit_sink_failed</code> 仍可能是 <code>false</code>。 <a href="sources/app__dppd-api__main.py.html#L643">容量和单条长度限制</a> · <a href="sources/app__dppd-api__main.py.html#L652">满队列时登记丢弃</a></p>
+<pre><code class="language-text">暂时堵住              → 写线程等待，队列继续积压，满了就丢新记录
+只写出一部分          → 用剩余的字节继续写
+写入异常或没有进展     → 丢弃当前记录，audit_sink_failed 置为 true
+失败标志已经设置       → 后续新记录直接记为丢弃
+</code></pre>
+<p>收到写入异常时，已有排队记录仍由写线程逐条尝试，直到停止。队列已满、单条过长、写入异常以及退出时丢弃的排队记录，都可能让 <code>audit_dropped</code> 增加。仓库的 POSIX 用例分别让管道积满和让读端关闭，再检查健康查询仍有响应、丢弃数能看到，以及服务最终可以退出。 <a href="sources/app__dppd-api__main.py.html#L669">处理部分写和异常</a> · <a href="sources/tests__unit__test_northbound.py.html#L617">日志管道的现有用例</a></p>
+<p>日志队列是独立的一层。HTTP 连接本身的并发和读取，也有自己的限制。 <a href="#managed-health--137-并发请求多时网关怎样限制连接和读取">13.7 并发请求多时，网关怎样限制连接和读取</a></p>
+<h2 id="managed-health--137-并发请求多时网关怎样限制连接和读取">13.7 并发请求多时，网关怎样限制连接和读取</h2>
+<p>用本机测试里的 <code>concurrency=2</code> 来看。<code>BoundedServer.process_request()</code> 接到连接时，先非阻塞地从信号量拿一个并发槽。两个槽都在用时，第三个连接会被关闭，连 HTTP 处理线程都还没创建。<code>request_queue_size=16</code> 则是传给监听 socket 的等待队列设置。一个槽的生命周期包括可选的 TLS 握手、处理请求和清理，线程退出时才归还。 <a href="sources/app__dppd-api__main.py.html#L810">监听和并发参数</a> · <a href="sources/app__dppd-api__main.py.html#L827">先拿槽再创建线程</a> · <a href="sources/app__dppd-api__main.py.html#L837">TLS 和归还并发槽</a> · <a href="sources/tests__unit__test_northbound.py.html#L529">响应送出后仍占槽的测试</a></p>
+<table>
+<thead>
+<tr>
+<th>限制位置</th>
+<th>做什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>TLS 握手</td>
+<td>在线程里握手，已经占一个并发槽，使用 socket 超时</td>
+</tr>
+<tr>
+<td>HTTP 请求行和请求头</td>
+<td><code>BoundedReader.readline()</code> 累计最多 <code>16 KiB</code>，超过返回 <code>431</code></td>
+</tr>
+<tr>
+<td>HTTP 请求体</td>
+<td>先核对 <code>Content-Length</code>。通常最多 <code>64 KiB</code>，<code>POST /v1/requests</code> 入口最多 <code>256 KiB</code></td>
+</tr>
+<tr>
+<td>HTTP 连接</td>
+<td>从 <code>Handler.handle()</code> 启动一个定时器，到期关闭连接的收发。正常回复也明确关闭连接</td>
+</tr>
+</tbody>
+</table>
+<p>这个定时器从 HTTP 处理开始，TLS 握手在它之前。等待 <code>dppctl</code> 又有 12.7 读过的独立期限。关掉客户端连接可以结束 socket 收发，已经进入 daemon 的任务仍按原请求编号查询。仓库测试还验证了读取超时会释放并发槽。 <a href="sources/app__dppd-api__main.py.html#L623">头部累计长度</a> · <a href="sources/app__dppd-api__main.py.html#L780">先限长再读取请求体</a> · <a href="sources/app__dppd-api__main.py.html#L716">连接定时器</a> · <a href="sources/app__dppd-api__main.py.html#L753">连接收尾</a> · <a href="sources/tests__unit__test_northbound.py.html#L516">慢连接释放并发槽的测试</a> · <a href="notes.html#durable-request--127-网关超时后怎样确认原请求的结果">回顾 12.7 网关超时</a></p>
+<p>知道并发槽在什么时候归还后，再看网关收到退出信号时等哪些线程。 <a href="#managed-health--138-网关关停时怎样收回连接和日志线程">13.8 网关关停时，怎样收回连接和日志线程</a></p>
+<h2 id="managed-health--138-网关关停时怎样收回连接和日志线程">13.8 网关关停时，怎样收回连接和日志线程</h2>
+<p>收到 <code>SIGTERM</code> 或 <code>SIGINT</code> 后，信号处理函数让另一个线程调用 <code>server.shutdown()</code>，让 <code>serve_forever()</code> 的循环退出。随后进入 <code>server_close()</code>。请求线程配置为非守护线程，关闭时会等它们收尾，再调用 <code>Audit.close()</code>。 <a href="sources/app__dppd-api__main.py.html#L908">信号处理和服务循环</a> · <a href="sources/app__dppd-api__main.py.html#L810">请求线程与审计的关闭顺序</a></p>
+<pre><code class="language-text">退出信号 → 通知服务循环结束
+  → 关闭监听并等待请求线程收尾
+  → 审计停止接收，清掉排队记录，最多等待写线程 0.1 秒
+  → 如果使用 Unix socket，确认路径仍指向启动时的节点，再删除路径
+</code></pre>
+<p><code>0.1</code> 秒只用于等待日志线程。等待请求线程是前一个阶段，和上一节的连接、握手及 CLI 等待有关。关停时，<code>Audit.close()</code> 取出剩余队列记录并计入丢弃数。已经拿走且卡在 <code>os.write()</code> 的一条在队列之外，可能随进程退出。Unix socket 的清理则对比启动时记录的设备号和 inode，路径已不在时直接结束。 <a href="sources/app__dppd-api__main.py.html#L692">停止和清空审计队列</a> · <a href="sources/app__dppd-api__main.py.html#L905">记录 Unix socket 文件身份</a> · <a href="sources/app__dppd-api__main.py.html#L916">核对后删除 socket 路径</a> · <a href="sources/tests__unit__test_northbound.py.html#L669">关停的现有测试</a></p>
+<p>关停时需要清理的是网关自己的监听路径。接着从启动入口区分它和 daemon 的管理 socket。 <a href="#managed-health--139-网关怎样选择-unix-socket-或-tcp-监听">13.9 网关怎样选择 Unix socket 或 TCP 监听</a></p>
+<h2 id="managed-health--139-网关怎样选择-unix-socket-或-tcp-监听">13.9 网关怎样选择 Unix socket 或 TCP 监听</h2>
+<p>启动参数里有两个不同的地址。HTTP 客户端连接网关，<code>--unix</code> 和 <code>--listen</code> 二选一。网关内的 <code>dppctl</code> 再用 <code>--socket</code> 连接 daemon，这个参数在两种监听模式下都要提供。 <a href="sources/app__dppd-api__main.py.html#L862">启动参数</a> · <a href="sources/app__dppd-api__main.py.html#L387">传给 CLI 的管理 socket</a></p>
+<pre><code class="language-text">本机 HTTP 客户端 → api.sock           ┐
+                                     ├→ dppd-api → dppctl → control.sock → dppd
+TCP HTTP 客户端  → 127.0.0.1:8443    ┘
+</code></pre>
+<table>
+<thead>
+<tr>
+<th>参数</th>
+<th>本例中的用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--unix …/api.sock</code></td>
+<td>HTTP 走本地 Unix 流式 socket。监听路径必须是绝对路径，编码后最多 <code>107</code> 字节，绑定后权限设为 <code>0600</code></td>
+</tr>
+<tr>
+<td><code>--listen 127.0.0.1 --port 8443</code></td>
+<td>HTTP 走 TCP。接受显式 IPv4 或 IPv6 地址，IPv6 使用 <code>AF_INET6</code>，默认 TCP 端口是 <code>8443</code></td>
+</tr>
+<tr>
+<td><code>--socket …/control.sock</code></td>
+<td>CLI 与 daemon 的本地管理协议使用 <code>AF_UNIX/SOCK_SEQPACKET</code>，一条管理请求对应一条响应</td>
+</tr>
+</tbody>
+</table>
+<p>两端即使都使用 Unix socket，也分别使用 HTTP 和 daemon 的二进制管理协议。daemon 绑定管理路径后也设置 <code>0600</code>。仓库的北向用例同时启动了 <code>api.sock</code> 和 <code>control.sock</code>，并从 HTTP 一侧核对查询。 <a href="sources/app__dppd-api__main.py.html#L854">网关 Unix 绑定权限</a> · <a href="sources/app__dppd-api__main.py.html#L889">选择 Unix 或 TCP</a> · <a href="sources/app__dppctl__main.c.html#L491">CLI 建立管理连接</a> · <a href="sources/lib__management__server.c.html#L802">daemon 绑定管理路径</a> · <a href="sources/tests__integration__m5_northbound.py.html#L83">两个地址的集成用例</a></p>
+<p>选 TCP 时，能否监听非回环地址还要看 TLS 配置。 <a href="#managed-health--1310-tcp-监听怎样启用-tls">13.10 TCP 监听怎样启用 TLS</a></p>
+<h2 id="managed-health--1310-tcp-监听怎样启用-tls">13.10 TCP 监听怎样启用 TLS</h2>
+<p>以 <code>127.0.0.1:8443</code> 的 TCP 监听为例。给网关同时提供 <code>--tls-cert</code> 和 <code>--tls-key</code>，<code>main()</code> 就会创建服务端 <code>SSLContext</code>，设置最低版本 <code>TLS 1.2</code> 并加载证书和私钥。只提供其中一个会在启动时失败。监听非回环地址必须已经配置好这个上下文，回环地址也可以启用 TLS。 <a href="sources/app__dppd-api__main.py.html#L882">创建并加载 TLS 上下文</a> · <a href="sources/app__dppd-api__main.py.html#L894">非回环监听的检查</a></p>
+<pre><code class="language-text">TCP 连接到达 → 拿并发槽 → 请求线程设置 socket 超时并握手
+  → 握手成功 → Handler 读取 HTTP → Bearer 认证与角色检查
+  → 握手失败 → 关闭连接 → 归还并发槽
+</code></pre>
+<p>证书验证发生在 HTTP 请求之前。仓库的集成用例给回环监听加载测试证书，客户端指定可信证书后可以查 <code>/v1/ready</code>。客户端不信任证书时，握手会失败。证书可信但请求缺少 Bearer 令牌时，HTTP 会返回 <code>401</code>。代码把传输握手和身份认证放在两个阶段处理。 <a href="sources/app__dppd-api__main.py.html#L837">线程中的 TLS 握手</a> · <a href="sources/app__dppd-api__main.py.html#L767">HTTP 读取后认证</a> · <a href="sources/tests__integration__m5_northbound.py.html#L183">证书信任和 HTTP 权限用例</a></p>
+<p>下一节往认证函数里面看，令牌和 <code>client</code> 的对应关系怎样从文件加载。 <a href="#managed-health--1311-凭据文件怎样加载和轮换">13.11 凭据文件怎样加载和轮换</a></p>
+<h2 id="managed-health--1311-凭据文件怎样加载和轮换">13.11 凭据文件怎样加载和轮换</h2>
+<p><code>main()</code> 启动时构造 <code>Credentials(args.tokens)</code>，在同一个已打开的文件描述符上检查文件类型、所有者和权限。文件需由网关的有效用户拥有，是普通文件，组和其他用户的权限位全为零，硬链接数为 <code>1</code>。常用权限是 <code>0600</code>。打开时的 <code>O_NOFOLLOW</code> 拒绝凭据文件本身是符号链接，<code>O_NONBLOCK</code> 让打开 FIFO 后能立即进入类型检查。 <a href="sources/app__dppd-api__main.py.html#L880">启动时加载</a> · <a href="sources/app__dppd-api__main.py.html#L98">打开和检查文件</a></p>
+<p>文件内容上限是 <code>64 KiB</code>，版本为 <code>1</code>，包含 <code>1–64</code> 个令牌条目。每项提供一个唯一的 SHA-256 摘要、角色和客户端编号。HTTP 认证时，网关对 Bearer 令牌计算摘要，用 <code>compare_digest()</code> 和已加载的摘要比较，匹配后拿到对应的 <code>Principal</code>。 <a href="sources/app__dppd-api__main.py.html#L106">校验 JSON 和条目</a> · <a href="sources/app__dppd-api__main.py.html#L123">令牌转换成 Principal</a></p>
+<p>以原来的 <code>client=77</code> 为例，可以先让两条凭据分别保存旧令牌和新令牌的摘要，同时都绑定 <code>operator</code> 和 <code>77</code>。更新文件并重启网关，两枚令牌在交接期间都查得到 <code>(77, 1)</code>。调用方切换后，再去掉旧摘要并重启。轮换改变凭据，原客户端的序号和历史回执仍由 daemon 保存。 <a href="sources/app__dppd-api__main.py.html#L112">摘要唯一与客户端编号的关系</a> · <a href="sources/app__dppd-api__main.py.html#L515">按凭据中的 client 查询旧序号</a> · <a href="sources/tests__unit__test_northbound.py.html#L555">凭据文件安全检查用例</a></p>
+<p>凭据轮换要重启网关。接着看只重启 daemon 时，原来运行的网关怎样恢复查询。 <a href="#managed-health--1312-daemon-重启后网关怎样重新查到原回执">13.12 daemon 重启后，网关怎样重新查到原回执</a></p>
+<h2 id="managed-health--1312-daemon-重启后网关怎样重新查到原回执">13.12 daemon 重启后，网关怎样重新查到原回执</h2>
+<p>假设请求 <code>(77, 1)</code> 已经完成并写盘。只重启 daemon，HTTP 网关仍在运行。<code>Backend</code> 保存的是管理 socket 的路径，每个新请求都启动一次 <code>dppctl</code>。CLI 每次都新建 socket 并执行 <code>connect()</code>，因此 daemon 重新绑定同一路径后，下一条查询可以连到新进程。 <a href="sources/app__dppd-api__main.py.html#L387">每次启动 CLI</a> · <a href="sources/app__dppctl__main.c.html#L504">CLI 连接当前管理路径</a></p>
+<pre><code class="language-text">daemon 停止     → 网关还能接 HTTP → CLI 连接管理路径失败 → 查询得到 503
+daemon 重新启动 → 读取原状态文件 → 恢复已保存的规则和 DONE 回执
+原客户端再查询  → 新 CLI 连到新 daemon → 按 (77, 1) 返回原回执和版本
+</code></pre>
+<p>管理 socket 暂时不可达时，<code>dppctl</code> 在输出 JSON 前就因连接错误退出，网关得到空输出后返回 <code>503</code> 和 <code>backend_unavailable_state_unknown</code>。恢复后，原客户端用同一序号查询。也可以按原内容重发，daemon 会用已保存的回执识别这次重试。若启动时只读到了 <code>PENDING</code>，按 12.3 的恢复规则得到取消结果。 <a href="sources/app__dppctl__main.c.html#L2092">CLI 传输失败的出口</a> · <a href="sources/app__dppd-api__main.py.html#L429">网关处理无 JSON 输出</a> · <a href="notes.html#durable-request--123-程序重启后怎样处理-pending-和-done-回执">回顾 12.3 启动恢复</a></p>
+<p>仓库的集成用例强制停止 daemon，清掉测试实例自己的旧管理路径，再以同一个状态文件重启 daemon。HTTP 网关始终是原进程。用例先看到 <code>/v1/ready</code> 返回 <code>503</code>，再等就绪，最后比较重启前后的完成回执和规则 <code>generation</code>。 <a href="sources/tests__integration__m5_northbound.py.html#L146">重启前后核对原回执与规则版本</a></p>
+<p>第 13 章到此。下一章沿发布脚本看 <code>current</code> 什么时候切换，以及它怎样连接 daemon 的实际版本和网关每次启动的 CLI。 <a href="notes.html#managed-release--141-发布目录怎样让-daemon-和网关使用同一套程序">14.1 发布目录怎样让 daemon 和网关使用同一套程序</a></p></div></article>
+<article class="note" id="managed-release" hidden><details class="contents"><summary>本篇目录</summary><div class="toc">
+<ul>
+<li><a href="#managed-release--受管实例的发布与切换">受管实例的发布与切换</a><ul>
+<li><a href="#managed-release--141-发布目录怎样让-daemon-和网关使用同一套程序">14.1 发布目录怎样让 daemon 和网关使用同一套程序</a></li>
+</ul>
+</li>
+</ul>
+</div>
+</details><div class="note-body"><h1 id="managed-release--受管实例的发布与切换">受管实例的发布与切换</h1>
+<h2 id="managed-release--141-发布目录怎样让-daemon-和网关使用同一套程序">14.1 发布目录怎样让 daemon 和网关使用同一套程序</h2>
+<p>13.12 只重启了同一版本的 daemon。现在看从旧版本 <code>A</code> 升级到版本 <code>B</code>。下面用 <code>A</code>、<code>B</code> 简写发布 ID。每个版本有独立的程序目录，实例另有固定的策略文件和管理 socket。 <a href="sources/scripts__m5_release.py.html#L106">打包时放入配套程序</a> · <a href="sources/scripts__m5_deploy.py.html#L129">实例的固定路径</a></p>
+<pre><code class="language-text">实例目录
+├─ releases/A/                 旧发布目录
+├─ releases/B/                 候选发布目录
+│  ├─ bin/dppd
+│  ├─ bin/dppctl
+│  ├─ bin/dppd-flow-state
+│  └─ libexec/dppd-api.py
+├─ current → releases/A        切换前，网关每次从这里找 CLI
+├─ current.json                保存当前版本和上一版本
+├─ var/flow.state              实例的策略和持久回执
+└─ run/control.sock            daemon 的本地管理入口
+</code></pre>
+<ol>
+<li><strong>先让 B 自己证明就绪。</strong> 停止旧进程后，部署器从 <code>releases/B/bin/dppd</code> 启动候选 daemon，并传入实例的 <code>var/flow.state</code> 和 <code>run/control.sock</code>。<code>start_process()</code> 直接用 <code>releases/B/bin/dppctl ready</code> 测候选。此时 <code>current</code> 还指着 <code>A</code>。 <a href="sources/scripts__m5_deploy.py.html#L436">从候选目录启动 daemon</a> · <a href="sources/scripts__m5_deploy.py.html#L195">指定版本的 CLI</a> · <a href="sources/scripts__m5_deploy.py.html#L245">等待候选就绪并登记管理 socket</a></li>
+<li><strong>B 就绪后切换 <code>current</code>。</strong> <code>upgrade()</code> 先记下 <code>candidate_ready</code>，再调用 <code>select()</code>。<code>select()</code> 创建指向 <code>releases/B</code> 的临时链接，用 <code>os.replace()</code> 替换 <code>current</code>，同步目录，再保存 <code>current.json</code>。链接和版本记录是分开写的，升级事务记录供中断后恢复。 <a href="sources/scripts__m5_deploy.py.html#L343">升级的提交顺序</a> · <a href="sources/scripts__m5_deploy.py.html#L315">替换链接并保存版本</a></li>
+<li><strong>网关下一次调用使用 B 的 CLI。</strong> 部署时给网关传入 <code>--dppctl &lt;实例目录&gt;/current/bin/dppctl</code>。<code>Backend.execute()</code> 每次启动子进程时都用这个路径，链接切到 <code>B</code> 后，下一次启动就会读到 B 的 CLI。网关要加载 <code>B</code> 的 <code>dppd-api.py</code>，由外部服务守护器重启。 <a href="sources/app__dppd-api__main.py.html#L864">把 CLI 路径交给 Backend</a> · <a href="sources/app__dppd-api__main.py.html#L387">每次请求启动 CLI</a></li>
+</ol>
+<pre><code class="language-text">旧 A 退出 → 候选 B 启动 → 用 B 自己的 dppctl 检查 ready
+  → 记录 candidate_ready → current 从 A 切到 B
+  → 网关下一次调用 current/bin/dppctl → B 的 dppctl
+</code></pre>
+<p>这段切换里，候选 daemon 已启动、<code>current</code> 尚未更新的窗口仍可能让网关请求失败。当前发布目录可以通过 <code>current</code> 和 <code>current.json</code> 查看，daemon 的实际启动版本则记录在 <code>run/process.json</code>。 <a href="sources/scripts__m5_deploy.py.html#L200">实际运行版本与当前版本的状态查询</a> · <a href="sources/scripts__m5_deploy.py.html#L349">候选就绪后再切换</a></p>
+<p>下一节回到候选启动之前，沿 <code>Deployment.preflight()</code> 看为什么先复制 <code>flow.state</code>，再用候选版本的程序检查恢复。 <a href="sources/scripts__m5_deploy.py.html#L212">候选版本的恢复检查</a></p></div></article>
 <article class="note" id="mbuf" hidden><details class="contents"><summary>本篇目录</summary><div class="toc">
 <ul>
 <li><a href="#mbuf--mbuf-从内存池到收发再回到所属池">mbuf 从内存池到收发，再回到所属池</a><ul>

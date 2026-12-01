@@ -942,7 +942,7 @@ int dppd_devices_poll_links(struct dppd_device_set *devices)
         previous = atomic_load_explicit(&port->link_state, memory_order_acquire);
         if (previous == DPPD_LINK_UNSUPPORTED)
             continue;
-        /** 读取当前链路结果写入 link，不在这里等待链路变为 UP */
+        /** 非阻塞读取链路，首次返回 -ENOTSUP 时记为 UNSUPPORTED */
         rc = rte_eth_link_get_nowait(port->port_id, &link);
         /** 主动暂停时仍可查询链路，但查询中出现新事件就停止，不访问下一口旧实例 */
         if (tracking && (result = reset_event_fence(devices, sequence, false, NULL)) != 0)

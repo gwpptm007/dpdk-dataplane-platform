@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #define DPPD_STATS_ALL UINT16_MAX
+/** 统计字段清单，F 指定每个字段要声明、读取还是累加 */
 #define DPPD_STATS_FIELDS(F)  \
     F(rx_packets)             \
     F(rx_bytes)               \

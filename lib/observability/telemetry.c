@@ -183,7 +183,7 @@ static int build_snapshot(const struct dppd_control_service *control, struct tel
     return 0;
 }
 
-/** 原有报文统计仍按原子字段采样，生命周期锁只防止退出时释放实例 */
+/** 无参数查询，汇总所有 worker 的累计计数，读取期间持锁保护 runtime */
 static int stats_callback(const char *command, const char *parameters, struct rte_tel_data *data)
 {
     struct dppd_stats_values stats;

@@ -313,7 +313,7 @@ class Deployment:
         self.supervisors.clear()
 
     def select(self, release_id, previous):
-        # current 链接供 API 每次选择同版本 CLI，状态记录用于中断后恢复
+        # 先切换网关下次调用的 CLI 路径，再记录当前和上一版本
         current = self.root / "current"
         if current.exists() or current.is_symlink():
             if not current.is_symlink() or re.fullmatch(r"releases/[0-9a-f]{64}", os.readlink(current)) is None:
@@ -344,7 +344,7 @@ class Deployment:
         try:
             self.stop_process()
             self.transaction(record, "stopped")
-            # 正常退出可能完成最后一批策略，再次按最终持久文件核对候选版本兼容性
+            # 旧进程退出时可能补写策略，用最终保存的文件再检查一次
             self.preflight(target)
             self.start_process(target)
             self.transaction(record, "candidate_ready")

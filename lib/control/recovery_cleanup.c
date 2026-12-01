@@ -36,7 +36,7 @@ static int inventory_record(const struct dppd_recovery_guard *guard, const struc
     }
     return 0;
 }
-
+/** 检查所有登记网口并生成清理计划，盘点有缺口或存在无法确认的对象时返回错误 */
 static int observe(const struct dppd_recovery_record *inventory, struct dppd_recovery_inspection *inspections,
     struct dppd_recovery_plan *plan)
 {
@@ -82,7 +82,11 @@ static int observe(const struct dppd_recovery_record *inventory, struct dppd_rec
     return 0;
 }
 
-/** 日志不改原记录，所以每次仍能用原 revision 向监护核对租约和完整恢复文件 */
+/**
+ * 删除、记录移除结果或确认清理前，复核本轮授权和两份文件
+ *   受管作用域 → 监护租约 → 清理进度日志 → 原保护记录头部 CRC
+ * 全部通过返回 0，失败返回首个错误
+ */
 static int preflight(struct dppd_recovery_guard *guard, struct dppd_recovery_scope *scope,
     struct dppd_monitor_client *monitor, struct dppd_cleanup_journal *journal)
 {
@@ -101,7 +105,11 @@ static int preflight(struct dppd_recovery_guard *guard, struct dppd_recovery_sco
     }
     return rc;
 }
-
+/**
+ * 持监护租约盘点并清理残留过滤器，全部核对通过后确认恢复记录
+ * 进入清理流程后，失败时按阶段记录错误并返回负错误码
+ *   cleanup-stage 定位阶段 → cleanup-observation 或 cleanup refused 补充原因
+ */
 int dppd_recovery_cleanup(struct dppd_recovery_guard *guard, const char *session, struct dppd_recovery_scope *scope)
 {
     if (guard == NULL || scope == NULL || !scope->enabled || scope->role != DPPD_SCOPE_RECOVERY)
@@ -138,6 +146,11 @@ int dppd_recovery_cleanup(struct dppd_recovery_guard *guard, const char *session
         if (rc == 0)
             rc = dppd_cleanup_journal_open(&journal, guard, scope);
     }
+    /**
+     * 日志已记 REMOVED → 确认当前仍无对应对象才跳过
+     * 当前仍匹配 → 写 DELETING → 复核并删除 → 重新盘点确认零匹配
+     * 当前已确认不存在 → 写 REMOVED
+     */
     for (uint32_t i = 0; rc == 0 && i < guard->record.attempt_count; ++i) {
         stage = "attempt";
         struct dppd_recovery_plan_entry *entry = &plan->entries[i];
@@ -200,7 +213,7 @@ int dppd_recovery_cleanup(struct dppd_recovery_guard *guard, const char *session
     free(plan);
     return rc;
 }
-
+/** 判断清理错误是否允许重试，清理命令用退出码 75 报告这类失败 */
 bool dppd_recovery_cleanup_retryable(int error)
 {
     return error == -EINTR || error == -EAGAIN || error == -ENOBUFS || error == -ETIMEDOUT || error == -EIO ||

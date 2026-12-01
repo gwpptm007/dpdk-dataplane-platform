@@ -3,7 +3,7 @@
   "displayName": "DPDK 源码流程",
   "description": "在 VS Code 中对照 DPDK 流程图和真实源码",
   "publisher": "dpdk-study-local",
-  "version": "0.8.4",
+  "version": "0.8.41",
   "scripts": { "test": "node test-routes.js" },
   "files": ["extension.js", "routes.js", "steps.json", "routes", "media"],
   "engines": { "vscode": "^1.85.0" },

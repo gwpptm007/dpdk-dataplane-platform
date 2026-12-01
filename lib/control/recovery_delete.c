@@ -12,7 +12,10 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
-
+/**
+ * 核对受管作用域和盘点选出的过滤器，向内核发送删除请求并检查回执
+ * 成功返回 0，失败返回负错误码
+ */
 int dppd_recovery_delete_filter(struct dppd_recovery_scope *scope, const struct dppd_recovery_port *port,
     const struct dppd_recovery_filter *filter)
 {
@@ -90,6 +93,7 @@ int dppd_recovery_delete_filter(struct dppd_recovery_scope *scope, const struct 
             header->nlmsg_seq != 1)
             rc = -EBADMSG;
         else {
+            /** NLMSG_ERROR 也承载成功回执，error 为 0 时删除成功 */
             const struct nlmsgerr *error = NLMSG_DATA(header);
             rc = error->msg.nlmsg_type != RTM_DELTFILTER || error->msg.nlmsg_seq != 1 || error->error > 0 ||
                     error->error < -4095

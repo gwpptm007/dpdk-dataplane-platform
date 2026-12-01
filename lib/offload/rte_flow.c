@@ -389,7 +389,7 @@ int dppd_flow_remove(struct dppd_flow_handle *handle, struct dppd_flow_error *er
     memset(handle, 0, sizeof(*handle));
     return 0;
 }
-
+/** 用安装端口和规则句柄读取驱动 COUNT，两项计数有效时返回 0 */
 int dppd_flow_query_count(const struct dppd_flow_handle *handle, uint64_t *hits, uint64_t *bytes,
     struct dppd_flow_error *error)
 {
@@ -405,7 +405,7 @@ int dppd_flow_query_count(const struct dppd_flow_handle *handle, uint64_t *hits,
         return report_error(error, -EINVAL, "query count", NULL);
     if (!handle->has_count)
         return report_error(error, -ENOENT, "query count action", NULL);
-
+    /** 将 reset 清零，读取累计值后保留驱动计数 */
     memset(&query, 0, sizeof(query));
     memset(&flow_error, 0, sizeof(flow_error));
     rc = rte_flow_query(handle->port_id, handle->flow, &action, &query, &flow_error);

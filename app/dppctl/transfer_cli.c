@@ -19,6 +19,12 @@ void dppctl_transfer_usage(const char *program)
         "  TEMPLATE: pair|uplink-vf|uplink-sf|pf-vf|pf-sf|vf-vf|sf-sf; count may be replaced with shared-count:ID:GEN\n");
 }
 
+/**
+ * 将交换规则命令填入 request->payload.transfer
+ *   transfer-plan 40000 10 10 12 uplink-vf bidir count priority:10
+ *   规则 ID 40000 | 安装口 10 | 源口 10 → 目标口 12 | uplink-vf | 双向 | 分别计数 | 优先级 10
+ * 成功返回 0，其他命令返回 -ENOSYS，参数错误返回 -EINVAL
+ */
 int dppctl_transfer_build(int argc, char **argv, struct dppd_management_request *request,
     void (*initialize)(struct dppd_management_request *, enum dppd_management_operation))
 {
@@ -52,6 +58,7 @@ int dppctl_transfer_build(int argc, char **argv, struct dppd_management_request 
     if (spec->source_port_id == spec->destination_port_id ||
         (spec->bidirectional && spec->first_rule_id == UINT64_MAX - 1))
         return -EINVAL;
+    /** apply 的 EXPECTED 对应 plan 返回的规则集合版本 */
     spec->expected_repository_generation = DPPD_RULE_GENERATION_ANY;
     if (apply && decimal_range(argv[7], 0, UINT64_MAX - 1, &spec->expected_repository_generation) != 0)
         return -EINVAL;
@@ -60,7 +67,7 @@ int dppctl_transfer_build(int argc, char **argv, struct dppd_management_request 
         if (strcmp(argv[i], "count") == 0 && !spec->with_count && spec->shared_count_id == 0)
             spec->with_count = 1;
         else if (strncmp(argv[i], "shared-count:", 13) == 0 && !spec->with_count && spec->shared_count_id == 0) {
-            /** 不修改原始参数，拆开的两段都必须是完整十进制身份 */
+            /** shared-count:900:7 → 对象 ID 900、对象版本 7 */
             const char *id = argv[i] + 13, *colon = strchr(id, ':');
             char digits[21];
             if (colon == NULL || colon == id || (size_t)(colon - id) >= sizeof(digits))

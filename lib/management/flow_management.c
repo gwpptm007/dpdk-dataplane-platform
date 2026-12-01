@@ -35,7 +35,7 @@ static int receipt(struct dppd_flow_management *flows, const struct dppd_managem
     return -ENOENT;
 }
 
-/** 读取本次采样时的线程、网口和邻居状态；缺少 runtime 仍需由调用方核对持久配置和路由 */
+/** 采样 worker、网口和本机地址状态，把未就绪原因加入 blockers */
 static void runtime_health(const struct dppd_runtime *runtime, struct dppd_management_health *output)
 {
     if (runtime == NULL) {
@@ -73,7 +73,7 @@ static void runtime_health(const struct dppd_runtime *runtime, struct dppd_manag
     }
     if (output->ports_started != output->ports_expected)
         output->blockers |= DPPD_HEALTH_PORTS_NOT_STARTED;
-    /** DAD 尚未通过时健康检查不就绪，但 worker 必须继续运行才能收发检测报文 */
+    /** 本机地址未到 PREFERRED → 报告未就绪，地址检测仍由 worker 推进 */
     struct dppd_nd6_status neighbors;
     dppd_nd6_status(runtime->nd6, &neighbors);
     for (uint32_t i = 0; neighbors.enabled && i < neighbors.local_count; ++i)
@@ -338,7 +338,7 @@ int dppd_flow_management_handle(struct dppd_flow_management *flows, struct dppd_
         break;
     case DPPD_MANAGEMENT_PERSISTENCE_FLUSH:
     case DPPD_MANAGEMENT_FLOW_RETRY:
-        /** 失去就绪后先让主循环停止并注销读者，再允许恢复动作改变实际对象 */
+        /** 未就绪时先等 worker 停止，再允许重写配置或清理残留 */
         if (!status.ready && runtime != NULL && runtime->workers_started)
             rc = -EBUSY;
         else

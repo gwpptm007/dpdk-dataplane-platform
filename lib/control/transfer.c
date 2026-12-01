@@ -11,7 +11,7 @@ static int fail(int rc, const char *text, char *message, size_t size)
     return rc;
 }
 
-/** pair 只依赖已发现的交换域，命名场景还必须有可信角色，不能按端口顺序补猜 */
+/** 按模板核对请求中的源口和目标口角色，pair 允许角色未知 */
 static bool roles_match(uint8_t scenario, enum dppd_endpoint_role source, enum dppd_endpoint_role destination)
 {
     switch (scenario) {
@@ -34,6 +34,7 @@ static bool roles_match(uint8_t scenario, enum dppd_endpoint_role source, enum d
     }
 }
 
+/** 角色须来自已核对的 mlx5 物理端口名，uplink 对应普通 ethdev，其余角色对应 representor */
 static bool verified_role(const struct dppd_endpoint *endpoint)
 {
     if (endpoint->role_source != DPPD_ENDPOINT_ROLE_SOURCE_MLX5_PHYS_PORT_NAME || endpoint->role_error != 0 ||
@@ -57,6 +58,12 @@ static bool matching_parent(const struct dppd_endpoint *source, const struct dpp
         strcmp(source->device_name, destination->device_name) == 0;
 }
 
+/**
+ * 按模板生成交换规则及执行计划，全部通过后写入 graph
+ *   规则 40000 匹配源口 10 → COUNT → 转发到 12
+ *   规则 40001 匹配源口 12 → COUNT → 转发到 10
+ * 两条规则共用安装口 10，成功返回 0，失败返回负错误码
+ */
 int dppd_transfer_graph_build(const struct dppd_planner_context *context, const struct dppd_transfer_spec *spec,
     struct dppd_transfer_graph *graph, char *message, size_t message_size)
 {
@@ -149,7 +156,11 @@ static bool same_switch_endpoint(const struct dppd_topology *topology, uint16_t 
         left->switch_port_id == right->switch_port_id;
 }
 
-/** 新图的入口是通配以太网，同组同优先级的已有源端口条件只要相交就存在歧义 */
+/**
+ * 同交换域、组 0、同优先级时检查源端口是否相交
+ *   新图匹配源口 10 或 12 → 已有规则覆盖任一源口 → 冲突
+ * 已有规则省略源端口条件时按覆盖所有端口处理
+ */
 static bool overlaps(const struct dppd_topology *topology, const struct dppd_transfer_graph *graph,
     const struct dppd_rule *existing)
 {
@@ -170,6 +181,12 @@ static bool overlaps(const struct dppd_topology *topology, const struct dppd_tra
     return true;
 }
 
+/**
+ * 生成规则图并检查集合版本、规则 ID 和入口冲突
+ *   plan → 返回当前集合版本和规则图
+ *   apply → 按请求版本重建规则图 → 整批安装
+ * 成功写入 graph 并返回 0，失败返回负错误码
+ */
 int dppd_control_transfer(struct dppd_control_service *control, const struct dppd_transfer_spec *spec, bool apply,
     struct dppd_transfer_graph *graph, struct dppd_control_apply_result results[DPPD_TRANSFER_MAX_EDGES], char *message,
     size_t message_size)
@@ -178,6 +195,7 @@ int dppd_control_transfer(struct dppd_control_service *control, const struct dpp
         return fail(-EINVAL, "invalid transfer request", message, message_size);
     if (apply && control->recovery_state != DPPD_CONTROL_RECOVERY_READY)
         return fail(-EUCLEAN, "recovery isolation blocks transfer installation", message, message_size);
+    /** plan 返回版本 42，apply 带 42，集合版本已变为 43 时返回 -ESTALE */
     uint64_t generation = dppd_rule_repository_generation(&control->rules);
     if ((apply && spec->expected_repository_generation == DPPD_RULE_GENERATION_ANY) ||
         (spec->expected_repository_generation != DPPD_RULE_GENERATION_ANY &&
@@ -192,7 +210,7 @@ int dppd_control_transfer(struct dppd_control_service *control, const struct dpp
     int rc = dppd_transfer_graph_build(&context, spec, &next, message, message_size);
     if (rc != 0)
         return rc;
-    /** 规划只核对内存中的对象身份，不向设备创建、查询或增加引用 */
+     /** 两条边共用同一个对象，规划时只查本地版本、安装口和域 */
     if (spec->shared_count_id != 0) {
         struct dppd_shared_count_info shared;
         rc = dppd_control_shared_count_get(control, spec->shared_count_id, spec->shared_count_generation, &shared);
@@ -214,6 +232,7 @@ int dppd_control_transfer(struct dppd_control_service *control, const struct dpp
     uint64_t after = 0, observed;
     uint32_t count;
     bool more;
+    /** 每页按同一个集合版本读取，完成整张图的入口冲突检查 */
     do {
         rc = dppd_rule_repository_list(&control->rules, after, generation, page, 4, &count, &more, &observed);
         if (rc != 0)

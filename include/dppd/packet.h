@@ -52,16 +52,24 @@ enum dppd_tunnel_type {
 
 /** 隧道只提供一层只读元数据，外层地址、端口、VLAN 与转发策略始终保留原义 */
 struct dppd_tunnel_info {
+    /** 识别出的隧道类型及其解析状态 */
     enum dppd_tunnel_type type;
     int status;
+    /**
+     * identifier 保存 VNI 或 GRE Key，sequence 保存 GRE 序号
+     * inner_offset 从整帧起算，inner_length 是协议声明范围内的内层长度
+     */
     uint32_t identifier, sequence, inner_offset, inner_length;
+    /** 隧道头长度及内层封装类型，0x6558 表示内层以太网帧 */
     uint16_t header_len, inner_protocol;
+    /** inner_valid 为真时，后面的内层协议、地址与端口来自成功的基础解析 */
     bool has_key, has_sequence, has_checksum, critical, inner_valid;
     enum dppd_l3_type inner_l3;
     enum dppd_l4_type inner_l4;
     uint8_t inner_ip_protocol;
     uint8_t inner_vlan_depth;
     uint16_t inner_vlan_tci[2], inner_vlan_tpid[2];
+    /** 地址和端口字段保留网络字节序 */
     uint32_t inner_src_be, inner_dst_be;
     uint8_t inner_src6[16], inner_dst6[16];
     uint16_t inner_src_port_be, inner_dst_port_be;
@@ -112,7 +120,7 @@ struct dppd_packet {
 /**
  * 从连续内存解析报文头，data 必须覆盖 available_len 个可读取字节
  * packet_len 是整包长度，可以大于 available_len，负载无需全部放进连续缓冲区
- * 每次读取头部都会同时检查两个长度；所需头部不完整时返回 MALFORMED
+ * 返回外层解析状态，隧道解析结果写入 packet->tunnel
  * 本函数不验证校验和、不重组分片，也不解析应用层内容，packet 必须为有效输出对象
  */
 int dppd_packet_parse_buffer(const uint8_t *data, uint32_t available_len, uint32_t packet_len,

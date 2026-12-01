@@ -17,6 +17,12 @@ NOTES = {
     "hardware-rules.md": ("hardware-rules", "硬件规则"),
     "project-review.md": ("project-review", "源码复盘"),
     "ipv4-arp.md": ("ipv4-arp", "IPv4 动态 ARP"),
+    "stats.md": ("stats", "报文收发统计"),
+    "tunnel.md": ("tunnel", "隧道报文解析"),
+    "transfer.md": ("transfer", "网卡交换规则"),
+    "durable-request.md": ("durable-request", "受管规则请求"),
+    "managed-health.md": ("managed-health", "受管数据面的健康与就绪"),
+    "managed-release.md": ("managed-release", "受管实例的发布与切换"),
     "startup/mbuf-cycle.md": ("mbuf", "mbuf 内存池与收发"),
     "rule-management-principles.md": ("rules", "规则管理原理"),
 }

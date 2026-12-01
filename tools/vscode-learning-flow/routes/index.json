@@ -30,7 +30,7 @@
         "steps": ["health", "telemetry"]
       }
     ],
-    "related": ["project-review", "acl", "packet", "online", "lifecycle", "conntrack", "hardware-rules", "ipv4-arp"]
+    "related": ["project-review", "acl", "packet", "online", "lifecycle", "conntrack", "hardware-rules", "ipv4-arp", "packet-stats", "tunnel"]
   },
   {
     "id": "project-review",
@@ -168,7 +168,43 @@
         "step": "unsent",
         "tone": "denied"
       }
-    ]
+    ],
+    "related": ["tunnel"]
+  },
+  {
+    "id": "tunnel",
+    "title": "隧道报文解析",
+    "heading": "隧道报文怎样解析，计数怎样输出？",
+    "example": "先用一条 VXLAN 算出偏移 50，再看 Geneve、GRE 和网口队列统计",
+    "answer": "基础解析保存外层字段，隧道解析根据各自的头长找到内层。worker 读取两份状态，按外层字段决定去向，并将隧道计数纳入入口和 worker 汇总。",
+    "phases": [
+      {
+        "title": "10.1 一个 VXLAN 报文怎样分开解析内外层",
+        "lead": "用同一条报文对照头部偏移、可读范围和字段保存位置",
+        "steps": ["vxlan-outer", "vxlan-udp", "vxlan-bounds", "vxlan-header", "vxlan-offset", "vxlan-inner", "vxlan-copy", "vxlan-fields"]
+      },
+      {
+        "title": "10.2 隧道解析失败时，worker 怎样处理这个包",
+        "lead": "从同一条 VXLAN 的 I 位入手，分别追踪失败计数和转发判断",
+        "steps": ["tunnel-worker-status", "tunnel-worker-decision", "tunnel-policy-outer"]
+      },
+      {
+        "title": "10.3 Geneve 怎样跳过可变选项并找到内层",
+        "lead": "从固定头开始计算选项区长度，再核对关键标志与内层起点",
+        "steps": ["geneve-udp", "geneve-options", "geneve-option-step", "geneve-critical", "geneve-inner"]
+      },
+      {
+        "title": "10.4 GRE 怎样根据标志位算出内层偏移",
+        "lead": "按 C、K、S 的组合计算头长，再按头部协议类型读取内层",
+        "steps": ["gre-protocol", "gre-head-length", "gre-optional-fields", "gre-inner-offset", "gre-inner-ip"]
+      },
+      {
+        "title": "10.5 隧道统计怎样从 worker 走到查询结果",
+        "lead": "对照同一批报文在网口和队列查询、全局遥测中的计数",
+        "steps": ["tunnel-stats-post", "tunnel-stats-fields", "tunnel-stats-query", "tunnel-stats-cli", "tunnel-stats-managed", "tunnel-stats-total", "tunnel-stats-telemetry"]
+      }
+    ],
+    "related": ["packet", "packet-stats", "architecture"]
   },
   {
     "id": "online",
@@ -293,7 +329,7 @@
     "id": "ipv4-arp",
     "title": "IPv4 动态 ARP",
     "heading": "下一跳的 MAC 怎样学到，又怎样刷新？",
-    "example": "8.1～8.5 · 出口 1，本机地址 198.51.100.1，下一跳 198.51.100.2",
+    "example": "8.1～8.9 · 出口 1，本机地址 198.51.100.1，下一跳 198.51.100.2",
     "answer": "首次解析时原队列可以暂存业务包。已有 MAC 老化时，业务包可以沿用旧地址，定时轮询负责重新探测。",
     "phases": [
       {
@@ -335,10 +371,424 @@
       {
         "title": "8.5 本机 IPv4 地址的检测和通告",
         "lead": "第一次通告成功时地址就绪，冲突后由 worker 检查 IPv4 收发",
-        "steps": ["arp-local-start", "arp-local-announce", "arp-local-conflict", "arp-local-ready", "arp-local-ingress", "arp-local-egress"]
+        "steps": ["arp-local-start", "arp-local-announce", "arp-local-conflict", "arp-local-ready", "arp-local-ingress", "arp-local-egress"],
+        "handover": "发生地址冲突后，对照清缓存和替换 ARP 策略"
+      },
+      {
+        "title": "8.6 地址冲突后重新检测",
+        "lead": "清缓存保留地址状态，替换策略成功后从 TENTATIVE 重新探测",
+        "steps": ["arp-replace-flush", "arp-replace-workers", "arp-replace-config", "arp-replace-check", "arp-replace-switch"],
+        "handover": "策略已在内存切换，接着确认是否写盘以及如何重建"
+      },
+      {
+        "title": "8.7 策略写盘与启动恢复",
+        "lead": "分别查看内存发布、写盘确认和启动后重建 ARP 表",
+        "steps": ["arp-durable-applied", "arp-durable-write", "arp-durable-version", "arp-durable-receipt", "arp-durable-fields", "arp-durable-load", "arp-durable-rebuild"],
+        "handover": "运行表新建后，沿 epoch 查看邻居分页"
+      },
+      {
+        "title": "8.8 分页查看 ARP 邻居",
+        "lead": "用十条邻居对照每页选取、续页游标和版本检查",
+        "steps": ["arp-page-args", "arp-page-dispatch", "arp-page-guard", "arp-page-sort", "arp-page-cursor", "arp-page-output"],
+        "handover": "把邻居结果和整机就绪、本机地址状态放在一起看"
+      },
+      {
+        "title": "8.9 判断 IPv4 卡在本机地址还是下一跳",
+        "lead": "用 ready、arp-status、arp-list 对照逐包检查",
+        "steps": ["arp-diag-ready", "arp-diag-local", "arp-diag-ingress", "arp-diag-egress", "arp-diag-neighbor", "arp-diag-resolve"]
       }
     ],
-    "related": ["packet", "project-review"]
+    "related": ["packet", "project-review", "packet-stats"]
+  },
+  {
+    "id": "packet-stats",
+    "title": "报文统计",
+    "heading": "报文计数怎样写入，命令和遥测各从哪里读？",
+    "example": "9.1～9.16 · 从收发计数和区间速率，到清理完成后的业务重启",
+    "answer": "CLI 与受管遥测可按网口和队列筛选。用周期日志算区间速率，再跟到超时退出、清理重试、保护记录更新和业务重启。",
+    "phases": [
+      {
+        "title": "9.1 先看报文计数记在哪里",
+        "lead": "沿一批从网口 0 转发到网口 1 的报文，对照入口和出口各自的计数",
+        "steps": ["stats-rx", "stats-tx", "stats-record"],
+        "handover": "计数分别保存在各 worker 的各网口记录里，接着看查询如何选中它们"
+      },
+      {
+        "title": "按网口和队列查询",
+        "lead": "从 dppctl stats 0 1 跟到管理请求、筛选、汇总和输出",
+        "steps": ["stats-args", "stats-dispatch", "stats-selectors", "stats-sum", "stats-response"],
+        "handover": "沿同一个网口和队列，看两个遥测入口怎样读取计数"
+      },
+      {
+        "title": "9.2 普通遥测和受管遥测各读哪份统计",
+        "lead": "对照两条命令的注册、回调、计数来源和响应字段",
+        "steps": ["stats-managed-telemetry-entry", "stats-managed-telemetry-args", "stats-managed-telemetry-read", "stats-managed-telemetry-output", "stats-telemetry-entry", "stats-telemetry-read", "stats-telemetry-worker-sum"],
+        "handover": "遥测读取时 worker 仍在计数，接着看一次查询怎样逐项取得数值"
+      },
+      {
+        "title": "9.3 并发读取统计时怎样理解采样时间",
+        "lead": "展开同一份字段清单，对照批次累加、逐字段读取和遥测采样时间",
+        "steps": ["stats-field-list", "stats-atomic-fields", "stats-batch-writes", "stats-relaxed-add", "stats-relaxed-read", "stats-sample-time"],
+        "handover": "接着看受管周期日志的时间来自哪里，以及怎样用两条记录算速率"
+      },
+      {
+        "title": "9.4 怎样用周期统计日志算收发速率",
+        "lead": "跟到写日志的时机，用两条累计记录的实际时间差和包数差计算每秒包数",
+        "steps": ["stats-log-option", "stats-log-poll", "stats-log-due", "stats-log-schema", "stats-log-write", "stats-log-rate"],
+        "handover": "速率为零时，查看队列 1 的心跳是否仍在更新"
+      },
+      {
+        "title": "9.5 怎样从遥测区分空闲和卡住的 worker",
+        "lead": "从队列编号找到 worker，对照心跳更新时间、监测条件和超时阈值",
+        "steps": ["stats-worker-entry", "stats-worker-map", "stats-worker-lookup", "stats-worker-heartbeat-start", "stats-worker-heartbeat-loop", "stats-worker-monitored", "stats-worker-stalled", "stats-worker-timeout-check"],
+        "handover": "从遥测报告的状态接到主循环真正执行的超时检查"
+      },
+      {
+        "title": "9.6 worker 超时后，受管进程怎样退出",
+        "lead": "对照运行中的心跳检查和停止等待，再看超时出口与常规清理的分界",
+        "steps": ["stats-timeout-poll", "stats-timeout-live", "stats-timeout-stop", "stats-timeout-wait", "stats-timeout-stop-result", "stats-timeout-exit", "stats-timeout-event", "stats-timeout-cleanup"],
+        "handover": "换到 dppd_scope 的独立启动路径，查看监护进程怎样处理业务子进程退出"
+      },
+      {
+        "title": "9.7 业务进程异常退出后，监护进程怎样决定是否重启",
+        "lead": "从收取子进程状态开始，跟到正常停止、恢复检查、更新监控会话和有限重启",
+        "steps": ["stats-scope-spawn", "stats-scope-business-mode", "stats-scope-waitpid", "stats-scope-exit-result", "stats-scope-recover", "stats-scope-restart", "stats-scope-monitor", "stats-scope-control-socket"],
+        "handover": "接着查看恢复所读的保护记录，以及允许重启前为什么要重读它"
+      },
+      {
+        "title": "9.8 恢复记录怎样决定业务是否可以重启",
+        "lead": "从打开保护记录开始，区分端口线索和操作记录，再看清理后的复查与重试条件",
+        "steps": ["stats-recovery-open", "stats-recovery-record", "stats-recovery-intent", "stats-recovery-dirty", "stats-recovery-child", "stats-recovery-clear", "stats-recovery-retry", "stats-recovery-gate"],
+        "handover": "从监护进程等待清理接到清理子进程，跟一条进度记录看中断后怎样续上"
+      },
+      {
+        "title": "9.9 清理中断后，进度日志怎样续上",
+        "lead": "对照重新观察、日志校验和进度落盘，再看最后怎样确认整轮清理",
+        "steps": ["stats-cleanup-observe", "stats-cleanup-journal-open", "stats-cleanup-journal-load", "stats-cleanup-prior-removed", "stats-cleanup-mark-deleting", "stats-cleanup-save", "stats-cleanup-mark-removed", "stats-cleanup-final"],
+        "handover": "继续看重新盘点时，哪些证据能确认对象已不存在"
+      },
+      {
+        "title": "9.10 盘点结果怎样区分对象不存在和证据不足",
+        "lead": "从确定网口范围到逐条判定，查看完整盘点和清理前的整体检查",
+        "steps": ["stats-inventory-ports", "stats-inventory-observe", "stats-inventory-complete", "stats-inventory-count-matches", "stats-inventory-absent", "stats-inventory-content", "stats-inventory-gate"],
+        "handover": "清理停止时，先看失败阶段，再沿盘点输出寻找原因"
+      },
+      {
+        "title": "9.11 怎样从恢复日志定位清理停在哪一步",
+        "lead": "先用 cleanup-stage 缩小范围，再用盘点明细、单条进度和最终结果定位",
+        "steps": ["stats-recovery-log-stage", "stats-recovery-log-before-attempt", "stats-recovery-log-observation", "stats-recovery-log-refused", "stats-recovery-log-reason", "stats-recovery-log-attempt", "stats-recovery-log-finish", "stats-recovery-log-cli"],
+        "handover": "接着看清理失败怎样变成子进程退出码，监护进程何时再试一次"
+      },
+      {
+        "title": "9.12 清理失败后，监护何时重试、何时停止",
+        "lead": "跟踪错误码与退出状态，再看重读保护记录和三次清理上限如何生效",
+        "steps": ["stats-cleanup-retry-errors", "stats-cleanup-retry-exit", "stats-cleanup-retry-spawn", "stats-cleanup-retry-wait", "stats-cleanup-retry-reread", "stats-cleanup-retry-status", "stats-cleanup-retry-budget"],
+        "handover": "继续看旧清理进程退出后，下一次清理怎样取得租约"
+      },
+      {
+        "title": "9.13 清理进程退出后，监护怎样释放租约",
+        "lead": "顺着旧清理进程的租约连接，找到监护释放和下一次申请的交接点",
+        "steps": ["stats-cleanup-lease-close", "stats-cleanup-lease-observe", "stats-cleanup-lease-release", "stats-cleanup-lease-request", "stats-cleanup-lease-exclusive", "stats-cleanup-lease-record", "stats-cleanup-lease-grant"],
+        "handover": "拿到租约后，沿一次删除看动作前怎样重新核对授权和记录"
+      },
+      {
+        "title": "9.14 拿到租约后，为什么删除前还要复核",
+        "lead": "跟一条刚写完 DELETING 的记录，看实际删除前的复核和失败时保留的进度",
+        "steps": ["stats-cleanup-preflight-delete", "stats-cleanup-preflight-steps", "stats-cleanup-preflight-client", "stats-cleanup-preflight-server", "stats-cleanup-preflight-journal", "stats-cleanup-preflight-removed", "stats-cleanup-preflight-final"],
+        "handover": "复核通过后，跟进内核的删除确认和随后重新盘点的结果"
+      },
+      {
+        "title": "9.15 内核确认删除后，为什么还要重新盘点",
+        "lead": "跟一条匹配的过滤器，从请求内核删除走到重新确认和写入 REMOVED",
+        "steps": ["stats-cleanup-delete-target", "stats-cleanup-delete-request", "stats-cleanup-delete-send", "stats-cleanup-delete-ack", "stats-cleanup-delete-result", "stats-cleanup-delete-observe", "stats-cleanup-delete-removed"],
+        "handover": "单条写成 REMOVED 后，继续看整轮清理确认和保护记录写盘"
+      },
+      {
+        "title": "9.16 全部清理完后，保护记录怎样放行业务重启",
+        "lead": "从最后一次盘点跟到保护记录写盘、外层重读和新业务启动",
+        "steps": ["stats-cleanup-ack-final", "stats-cleanup-ack-revision", "stats-cleanup-ack-clear", "stats-cleanup-ack-save", "stats-cleanup-ack-reread", "stats-cleanup-ack-monitor", "stats-cleanup-ack-business"]
+      }
+    ],
+    "related": ["ipv4-arp", "packet", "architecture"]
+  },
+  {
+    "id": "transfer",
+    "title": "双向交换规则",
+    "heading": "一条 bidir 命令怎样安装两个交换方向？",
+    "example": "transfer-plan 40000 10 10 12 uplink-vf bidir count priority:10",
+    "answer": "从拓扑和版本校验走到安装、计数、删除与重启恢复，再分别核对规则命中、报文送达和绕过 worker 的证据。",
+    "phases": [
+      {
+        "title": "11.1 一条双向交换规则怎样展开成两条网卡规则",
+        "lead": "从同一条命令得到 40000 的 10 → 12 和 40001 的 12 → 10",
+        "steps": ["transfer-cli-ports", "transfer-cli-direction", "transfer-dispatch", "transfer-edges", "transfer-actions"],
+        "handover": "两个方向都要满足安装口所在的交换域约束"
+      },
+      {
+        "title": "11.2 三个网口为什么要在同一个交换域",
+        "lead": "按安装口、匹配端点、输出端点逐一核对交换域",
+        "steps": ["transfer-topology", "transfer-roles", "transfer-alias", "transfer-domain-install", "transfer-domain-action", "transfer-requires-driver"],
+        "handover": "通过拓扑校验的规则还要和已有规则比较"
+      },
+      {
+        "title": "11.3 计划怎样检查冲突和版本",
+        "lead": "把集合版本 42、两个规则 ID 和入口条件分开看",
+        "steps": ["transfer-generation", "transfer-occupied-id", "transfer-overlap", "transfer-overlap-alias", "transfer-plan-only"],
+        "handover": "apply 带着精确版本重做检查，通过后进入实际创建"
+      },
+      {
+        "title": "11.4 双向规则怎样整批安装",
+        "lead": "看两条规则怎样共用校验、创建、回滚和保存流程",
+        "steps": ["transfer-batch", "transfer-batch-validate", "transfer-driver", "transfer-commit-fail", "transfer-isolation", "transfer-persist", "transfer-result"],
+        "handover": "安装完成后分别查询两条规则的 COUNT"
+      },
+      {
+        "title": "11.5 怎样用两条规则的 COUNT 验证转发方向",
+        "lead": "沿规则 ID 和版本找到驱动计数，再按两个方向比较前后读数",
+        "steps": ["transfer-count-request", "transfer-count-dispatch", "transfer-count-version", "transfer-count-handle", "transfer-count-backend", "transfer-count-query", "transfer-count-valid", "transfer-count-delta"],
+        "handover": "换成共享计数器后，两个方向会累加到同一个对象"
+      },
+      {
+        "title": "11.6 双向规则共用 COUNT 后，怎样读出合计",
+        "lead": "用对象 900 的版本 G 同时绑定 40000 和 40001，按对象查询两边合计",
+        "steps": ["transfer-shared-version", "transfer-shared-scope", "transfer-shared-edges", "transfer-shared-references", "transfer-shared-query", "transfer-shared-total"],
+        "handover": "两个方向可以共用计数，闲置状态仍按各自规则查询"
+      },
+      {
+        "title": "11.7 两个方向怎样各自老化",
+        "lead": "给两个方向都加 age:30，沿各自句柄查看驱动 AGE 和逐条回收",
+        "steps": ["transfer-age-action", "transfer-age-version", "transfer-age-driver", "transfer-age-poll", "transfer-age-remove"],
+        "handover": "两条都还存在时可以整批删除，一条已老化删除时要先更新删除目标"
+      },
+      {
+        "title": "11.8 双向规则怎样按版本整批删除",
+        "lead": "两条都在时用精确版本预检整批，再看逐条删除、失败补偿和计数器引用",
+        "steps": ["transfer-remove-request", "transfer-remove-dispatch", "transfer-remove-preflight", "transfer-remove-restore", "transfer-remove-publish", "transfer-remove-shared-ref", "transfer-remove-shared-object"],
+        "handover": "取回两条规则尚在时的快照，按依赖关系重建对象"
+      },
+      {
+        "title": "11.9 程序重启后，共享计数器和规则怎样恢复",
+        "lead": "按快照重建共享对象 900/7，再重放引用它的两个方向",
+        "steps": ["transfer-restore-entry", "transfer-restore-snapshot", "transfer-restore-shared", "transfer-restore-plan", "transfer-restore-bind", "transfer-restore-publish"],
+        "handover": "沿同一批规则看创建失败后怎样按依赖撤销"
+      },
+      {
+        "title": "11.10 恢复中途失败，怎样撤销已创建的对象",
+        "lead": "用第二条规则创建失败的例子辨认逆序回滚、共享引用和启动隔离",
+        "steps": ["transfer-restore-batch-failure", "transfer-restore-reverse-rollback", "transfer-restore-clean-unpublished", "transfer-restore-clean-shared", "transfer-restore-startup-isolation"],
+        "handover": "恢复安装成功后，从验收脚本看真实流量需要哪些证据"
+      },
+      {
+        "title": "11.11 怎样区分规则命中、报文送达和绕过 worker",
+        "lead": "沿项目验收脚本对照硬件计数、外部抓包和 daemon 暂停期间的 worker 统计",
+        "steps": ["transfer-evidence-baseline", "transfer-evidence-paused-window", "transfer-evidence-delivery", "transfer-evidence-hit-delta", "transfer-evidence-worker", "transfer-evidence-shared-directions"]
+      }
+    ],
+    "related": ["hardware-rules", "online", "architecture", "durable-request"]
+  },
+  {
+    "id": "durable-request",
+    "title": "受管规则请求",
+    "heading": "创建规则的回执丢了，原命令再发一次会怎样？",
+    "example": "request-submit 77 1 flow-create 1 0 apply-drop 11 0 0",
+    "answer": "用客户端 77 和序号 1 找回执。原命令重发时返回已有回执，同一个编号改成创建规则 12 会被拒绝。回执被轮换后，保留的最高序号仍能挡住旧请求。",
+    "phases": [
+      {
+        "title": "12.1 同一个受管规则请求重试时，怎样避免重复安装",
+        "lead": "从同一条 flow-create 命令追到服务端的回执查找、内容比对和序号判断",
+        "steps": ["durable-request-key", "durable-request-wrap", "durable-request-dispatch", "durable-request-encode", "durable-request-known", "durable-request-watermark", "durable-request-first", "durable-request-get"],
+        "handover": "12.2 从首次登记的 PENDING 回执继续，跟踪写盘、入队和完成"
+      },
+      {
+        "title": "12.2 新请求怎样先写盘再执行",
+        "lead": "沿同一个请求 (77, 1) 看规则 11 的两次写盘，第一次留下受理记录，第二次保存规则及完成结果",
+        "steps": ["durable-request-first", "durable-request-write-file", "durable-request-accept-error", "durable-request-create-job", "durable-request-advance-job", "durable-request-copy-done", "durable-request-save-done", "durable-request-response"],
+        "handover": "12.3 从启动读取已有配置继续，看看磁盘上只留下 PENDING 时怎样处理"
+      },
+      {
+        "title": "12.3 程序重启后怎样处理 PENDING 和 DONE 回执",
+        "lead": "沿同一个请求 (77, 1) 比较启动读到版本 41 或版本 42 时，恢复了哪些规则，旧回执又怎样处置",
+        "steps": ["durable-request-reopen", "durable-request-restore-rules", "durable-request-cancel-pending", "durable-request-save-cancel", "durable-request-reopen-test", "durable-request-get"],
+        "handover": "12.4 回到第二次写盘，找出两种退出时点为什么会留下不同版本"
+      },
+      {
+        "title": "12.4 两次写盘之间崩溃，磁盘上会留下什么",
+        "lead": "用同一个最终快照对照临时文件同步失败和正式文件替换后目录同步失败",
+        "steps": ["durable-request-save-done", "durable-request-file-sync", "durable-request-directory-sync", "durable-request-crash-inject", "durable-request-crash-check"],
+        "handover": "12.5 回到客户端连接中断的情况，按原请求编号确认该做什么"
+      },
+      {
+        "title": "12.5 客户端怎样根据回执决定是否重试",
+        "lead": "从丢失响应的集成用例走到回执查询、管理响应和任务结果，再判断同键原样提交或发起新的请求",
+        "steps": ["durable-request-lost-response", "durable-request-build-get", "durable-request-get", "durable-request-cli-error", "durable-request-cli-result", "durable-request-known", "durable-request-json-result"],
+        "handover": "12.6 顺着同一套查询机制，查看北向 HTTP 接口怎样绑定客户端编号并返回回执"
+      },
+      {
+        "title": "12.6 HTTP 接口怎样复用持久请求",
+        "lead": "用同一条规则 11 走一遍 HTTP 提交和回执查询，核对客户端编号、命令参数及 HTTP 响应",
+        "steps": ["durable-request-http-wiring", "durable-request-http-authenticate", "durable-request-http-create", "durable-request-http-rule", "durable-request-http-execute", "durable-request-json-result", "durable-request-http-get", "durable-request-get", "durable-request-http-status"],
+        "handover": "12.7 网关超时后，怎样确认原请求的结果"
+      },
+      {
+        "title": "12.7 网关超时后，怎样确认原请求的结果",
+        "lead": "创建规则 11 超时，跟踪 HTTP 504、子进程清理和按原编号查询",
+        "steps": ["durable-request-timeout-deadline", "durable-request-timeout-send", "durable-request-timeout-child", "durable-request-timeout-reply", "durable-request-http-get", "durable-request-get", "durable-request-http-status"],
+        "handover": "12.8 原回执已经被轮换时，转去核对现有规则"
+      },
+      {
+        "title": "12.8 回执过期后怎样核对现有规则",
+        "lead": "对照回执槽与客户最高序号，查不到原回执时按规则 ID 查询当前代次和内容",
+        "steps": ["durable-request-receipt-limit", "durable-request-receipt-cycle", "durable-request-get", "durable-request-watermark", "durable-request-http-status", "durable-request-http-rule-get", "durable-request-rule-live-get", "durable-request-rule-generation"],
+        "handover": "12.9 回执仍能查到但写盘失败时，检查状态、补写，再核对原回执"
+      },
+      {
+        "title": "12.9 写盘修复后怎样确认原请求的结果",
+        "lead": "规则 11 已应用但尚未确认持久，修复并补写后仍用 (77, 1) 查询结果",
+        "steps": ["durable-request-recovery-http-status", "durable-request-recovery-status", "durable-request-recovery-http-flush", "durable-request-recovery-guard", "durable-request-recovery-flush", "durable-request-recovery-save", "durable-request-recovery-workers", "durable-request-recovery-proof", "durable-request-http-get", "durable-request-response"],
+        "handover": "12.10 从单条规则转到整批配置，把共享计数器 800 和模板 2 放进同一个请求"
+      },
+      {
+        "title": "12.10 模板和共享计数器怎样一起提交",
+        "lead": "沿 (88, 1) 追踪两个配置项怎样从 HTTP 进入同一份持久请求，并核对整批接受的条件",
+        "steps": ["durable-request-config-http", "durable-request-config-lines", "durable-request-config-temp", "durable-request-config-cli", "durable-request-config-wrap", "durable-request-config-apply", "durable-request-config-preflight"],
+        "handover": "12.11 模板 2 的 shared:800:0 进入候选配置后，跟踪它怎样取得计数器 800 的版本"
+      },
+      {
+        "title": "12.11 模板怎样拿到共享计数器的实际版本",
+        "lead": "用同批共享引用 800:0 串起原请求编码、候选版本分配和实际对象创建顺序",
+        "steps": ["durable-request-config-zero-encoding", "durable-request-config-candidate", "durable-request-config-generation", "durable-request-config-reference", "durable-request-config-reserve", "durable-request-config-create", "durable-request-config-integration"],
+        "handover": "12.12 继续看采用新配置的分界，比较创建失败、写盘失败和回收失败"
+      },
+      {
+        "title": "12.12 批量配置失败后怎样确认哪些改动生效",
+        "lead": "从内存采用、写盘和清理三个位置定位故障，用原回执和配置查询核对最终状态",
+        "steps": ["durable-request-config-before-apply", "durable-request-config-adopt", "durable-request-config-final-save", "durable-request-config-fail-receipt", "durable-request-config-cleanup", "durable-request-config-fault-proof", "durable-request-config-query"],
+        "handover": "12.13 配置分页怎样保证读的是同一版本，从 GET /v1/configuration 的版本和游标接着读"
+      },
+      {
+        "title": "12.13 配置分页怎样保证读的是同一版本",
+        "lead": "从版本 43 的模板 1、2、4 和五个共享计数器入手，核对翻页的两个游标和版本检查",
+        "steps": ["durable-request-config-page-http", "durable-request-config-page-cli", "durable-request-config-page-daemon", "durable-request-config-page-revision", "durable-request-config-page-tables", "durable-request-config-page-counts", "durable-request-config-page-json"],
+        "handover": "12.14 找到准确的配置和对象版本后，继续看删除时检查哪些引用"
+      },
+      {
+        "title": "12.14 删除模板和共享计数器前要检查哪些引用",
+        "lead": "移除使用模板 2 的规则，再用同一批配置删除模板 2 和计数器 800:50",
+        "steps": ["durable-request-config-rule-remove-http", "durable-request-config-remove-lines", "durable-request-config-template-reference", "durable-request-config-count-version", "durable-request-config-count-reference", "durable-request-config-reference-test", "durable-request-config-stage-retired"],
+        "handover": "12.15 配置引用检查通过后，继续看旧快照中的运行时引用怎样归还"
+      },
+      {
+        "title": "12.15 规则已经删除，为什么还要等 worker",
+        "lead": "沿规则删除追踪旧快照和 QSBR，判断已保存的删除什么时候真正完成清理",
+        "steps": ["durable-request-config-publish-remove", "durable-request-config-snapshot-remove", "durable-request-config-snapshot-retire", "durable-request-config-worker-quiescent", "durable-request-config-qsbr", "durable-request-config-metrics-release", "durable-request-config-cleanup", "durable-request-config-count-in-use", "durable-request-config-readers-test", "durable-request-config-retry-cleanup"],
+        "handover": "12.16 完成实际回收后，重新创建计数器 800 并用新旧版本查询"
+      },
+      {
+        "title": "12.16 同一个计数器 ID 重建后，怎样识别旧版本",
+        "lead": "用 800:50 删除和 800:51 重建对照，确认对象查询、引用和删除怎样匹配版本",
+        "steps": ["durable-request-config-generation", "durable-request-config-count-recreated", "durable-request-config-count-http", "durable-request-config-count-daemon", "durable-request-config-count-exact", "durable-request-config-count-query", "durable-request-config-count-reuse-test"],
+        "handover": "13.1 健康检查怎样判断数据面已就绪"
+      }
+    ],
+    "related": ["transfer", "online", "architecture", "managed-health"]
+  },
+  {
+    "id": "managed-health",
+    "title": "受管实例的健康与就绪",
+    "heading": "管理接口能响应时，数据面是否已经就绪？",
+    "example": "13.1～13.12 · 数据面就绪、HTTP 网关生命周期与 daemon 重连",
+    "answer": "从健康响应跟到网关的连接、身份验证和关停，再看 daemon 重启后怎样继续查询原回执。",
+    "phases": [
+      {
+        "title": "13.1 健康检查怎样判断数据面已就绪",
+        "lead": "用相同的 health 管理命令对照两个 HTTP 入口",
+        "steps": ["managed-health-http-entry", "managed-health-cli-request", "managed-health-daemon", "managed-health-ready-mask", "managed-health-json", "managed-health-http-status"],
+        "handover": "13.2 用 worker 和网口数字解释本次阻塞"
+      },
+      {
+        "title": "13.2 怎样从健康响应看 worker 和网口链路",
+        "lead": "两个 worker 和两个网口都已启动时，继续核对心跳和链路",
+        "steps": ["managed-health-worker-status", "managed-health-worker-heartbeat", "managed-health-worker-update", "managed-health-port-status", "managed-health-device-poll", "managed-health-cli-reasons"],
+        "handover": "13.3 链路正常后，继续看待检测的本机地址"
+      },
+      {
+        "title": "13.3 地址还在检测时，为什么 worker 仍在运行",
+        "lead": "IPv4 与 IPv6 本机地址等待检测时，队列 0 仍在推进收发",
+        "steps": ["managed-health-local-blockers", "managed-health-worker-address", "managed-health-ipv4-preferred", "managed-health-ipv6-preferred", "managed-health-address-tested"],
+        "handover": "13.4 对照写盘故障，理解另一层尚未就绪"
+      },
+      {
+        "title": "13.4 写盘异常时，健康检查怎样反映恢复过程",
+        "lead": "从存储标记跟到 worker 停止、保存修复和重新就绪",
+        "steps": ["managed-health-store-status", "managed-health-storage-blockers", "managed-health-worker-recovery", "managed-health-repair-guard", "managed-health-flush", "managed-health-dirty-test", "managed-health-recovery-proof"],
+        "handover": "13.5 审计日志写不出去，为什么健康查询还能响应"
+      },
+      {
+        "title": "13.5 审计日志写不出去，为什么健康查询还能响应",
+        "lead": "从 data.gateway 接到回包之后的审计记录和独立写线程",
+        "steps": ["managed-health-audit-health", "managed-health-audit-fields", "managed-health-audit-after-reply", "managed-health-audit-writer", "managed-health-audit-enqueue", "managed-health-audit-response-test"],
+        "handover": "13.6 顺着入队和写入的分支，看丢弃数怎样变化"
+      },
+      {
+        "title": "13.6 审计队列满了，哪些日志会被丢弃",
+        "lead": "对照入队受限、队列已满与写入故障，解释三个审计指标",
+        "steps": ["managed-health-audit-reject", "managed-health-audit-full", "managed-health-audit-pop", "managed-health-audit-write-error", "managed-health-audit-fields", "managed-health-audit-linux-proof"],
+        "handover": "13.7 日志写入在后台，接着看网关如何限制 HTTP 连接"
+      },
+      {
+        "title": "13.7 并发请求多时，网关怎样限制连接和读取",
+        "lead": "从有界请求槽跟到连接时限和头部、请求体的读取限制",
+        "steps": ["managed-health-connection-cap", "managed-health-connection-admission", "managed-health-connection-tls", "managed-health-connection-timeout", "managed-health-connection-headers", "managed-health-connection-body", "managed-health-connection-close"],
+        "handover": "13.8 根据请求槽和日志线程的分工，查看关停顺序"
+      },
+      {
+        "title": "13.8 网关关停时，怎样收回连接和日志线程",
+        "lead": "从 SIGTERM 跟到请求线程收尾、日志限时等待和 Unix socket 路径清理",
+        "steps": ["managed-health-shutdown-signal", "managed-health-shutdown-close", "managed-health-shutdown-audit", "managed-health-shutdown-descriptor", "managed-health-shutdown-unix", "managed-health-shutdown-test"],
+        "handover": "13.9 网关怎样选择 Unix socket 或 TCP 监听"
+      },
+      {
+        "title": "13.9 网关怎样选择 Unix socket 或 TCP 监听",
+        "lead": "区分客户端进入网关的 HTTP 监听和 dppctl 使用的本机管理连接",
+        "steps": ["managed-health-listener-arguments", "managed-health-listener-unix", "managed-health-listener-unix-mode", "managed-health-listener-tcp", "managed-health-listener-daemon-transport", "managed-health-listener-unix-test"],
+        "handover": "13.10 跟 TCP 入口如何加载证书、握手再处理 HTTP"
+      },
+      {
+        "title": "13.10 TCP 监听怎样启用 TLS",
+        "lead": "沿服务端配置、握手和客户端校验，查看非回环监听的前提",
+        "steps": ["managed-health-tls-context", "managed-health-tls-remote", "managed-health-connection-tls", "managed-health-tls-auth-after", "managed-health-tls-trust-test", "managed-health-tls-refusal-test"],
+        "handover": "13.11 进入 HTTP 请求后，从 Bearer 校验追到启动凭据"
+      },
+      {
+        "title": "13.11 凭据文件怎样加载和轮换",
+        "lead": "按新旧令牌绑定同一 client 的例子，跟文件检查和认证",
+        "steps": ["managed-health-credentials-load-start", "managed-health-credentials-file", "managed-health-credentials-entries", "managed-health-credentials-authenticate", "managed-health-credentials-owner-test", "managed-health-credentials-fifo-test"],
+        "handover": "13.12 保持原 client，查看 daemon 重启后的回执查询"
+      },
+      {
+        "title": "13.12 daemon 重启后，网关怎样重新查到原回执",
+        "lead": "沿一次 503、daemon 读盘恢复和再次查询，核对原回执及规则版本",
+        "steps": ["managed-health-reconnect-new-cli", "managed-health-listener-daemon-transport", "managed-health-reconnect-no-reply", "managed-health-reconnect-recover-receipt", "managed-health-reconnect-query-key", "managed-health-reconnect-query-store", "managed-health-reconnect-test"],
+        "handover": "14.1 发布目录怎样让 daemon 和网关使用同一套程序"
+      }
+    ],
+    "related": ["durable-request", "packet-stats", "ipv4-arp", "managed-release"]
+  },
+  {
+    "id": "managed-release",
+    "title": "受管实例的发布与切换",
+    "heading": "候选 daemon 就绪后，网关怎样找到同版 dppctl？",
+    "example": "14.1 · 用 A 和 B 表示新旧发布清单的完整摘要",
+    "answer": "部署器从 B 发布目录启动候选 daemon，用 B 的 CLI 确认就绪后才切换 current。网关之后通过 current/bin/dppctl 启动配套 CLI，仍连接同一个实例的管理 socket。",
+    "phases": [
+      {
+        "title": "14.1 发布目录怎样让 daemon 和网关使用同一套程序",
+        "lead": "从实例路径跟到候选 daemon 的就绪检查、current 切换和网关调用",
+        "steps": ["managed-release-instance-paths", "managed-release-directory", "managed-release-upgrade-order", "managed-release-daemon-exec", "managed-release-probe-cli", "managed-release-probe-ready", "managed-release-select", "managed-release-gateway-config", "managed-release-gateway-cli"],
+        "handover": "14.2 切换前怎样用候选版本检查现有配置"
+      }
+    ],
+    "related": ["managed-health", "durable-request"]
   },
   {
     "id": "hardware-rules",

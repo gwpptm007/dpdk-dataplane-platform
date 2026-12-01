@@ -17,7 +17,7 @@ static void increment(uint64_t *value)
     if (*value != UINT64_MAX)
         ++*value;
 }
-
+/** 按规则 ID 和版本读取驱动 AGE 状态，成功时写入 result */
 int dppd_control_query_age(const struct dppd_control_service *service, uint64_t id, uint64_t expected,
     struct dppd_control_age_result *result)
 {
@@ -64,7 +64,7 @@ int dppd_control_age_status(const struct dppd_control_service *service, struct d
     *status = next;
     return 0;
 }
-
+/** 从游标限量扫描，以驱动报告为准逐条删除过期规则 */
 int dppd_control_age_poll(struct dppd_control_service *service, uint64_t now_ns, uint32_t budget)
 {
     if (service == NULL || budget == 0 || budget > DPPD_AGE_POLL_BUDGET)
@@ -96,7 +96,7 @@ int dppd_control_age_poll(struct dppd_control_service *service, uint64_t now_ns,
         } else if (state.state.aged) {
             bool removed;
             uint64_t generation;
-            /** 复用正式删除和持久化，后续共享对象引用也沿同一条删除路径释放 */
+            /** 用精确版本走正式删除，流程同时处理持久化和本条引用的释放 */
             rc = dppd_control_remove(service, rule->id, rule->generation, &removed, &generation);
             if (rc == 0 && removed)
                 increment(&service->age.expired);

@@ -12,7 +12,7 @@ static uint32_t number(const uint8_t *data)
     return (uint32_t)word(data) << 16 | word(data + 2);
 }
 
-/** 先核对协议声明的结束位置，再核对当前观察窗口，窗口不足不能冒充线缆报文损坏 */
+/** 协议长度不够返回 MALFORMED，可读窗口不够返回 UNSUPPORTED */
 static int require(uint32_t offset, uint32_t size, uint32_t available, uint32_t end)
 {
     if (offset > end || size > end - offset)
@@ -21,7 +21,7 @@ static int require(uint32_t offset, uint32_t size, uint32_t available, uint32_t 
         return DPPD_PARSE_UNSUPPORTED;
     return DPPD_PARSE_OK;
 }
-
+/** 将内层协议、VLAN、地址和端口复制到隧道元数据，标记内层解析成功 */
 static void copy_inner(struct dppd_tunnel_info *info, const struct dppd_packet *inner)
 {
     info->inner_valid = true;
@@ -39,7 +39,11 @@ static void copy_inner(struct dppd_tunnel_info *info, const struct dppd_packet *
     info->inner_dst_port_be = inner->l4_dst_port_be;
 }
 
-/** 原始 IP 负载临时补一个以太网头复用基础解析器，临时副本不会进入发送路径 */
+/**
+ * 用基础解析器读取一层内层报文，成功时把字段写入 info
+ * 内层以太网帧直接解析，原始 IP 临时补以太网头
+ * 返回内层解析状态
+ */
 static int parse_inner(const uint8_t *data, uint32_t available, struct dppd_tunnel_info *info)
 {
     struct dppd_packet inner;
@@ -68,7 +72,10 @@ static int parse_inner(const uint8_t *data, uint32_t available, struct dppd_tunn
         return DPPD_PARSE_UNSUPPORTED;
     return rc;
 }
-
+/**
+ * 读取 UDP 负载中的 VXLAN 或 Geneve 头，定位并解析内层
+ *   无 VLAN 且外层 IPv4 IHL=5 → 以太网 14 + IPv4 20 + UDP 8 + VXLAN 8 → 内层偏移 50
+ */
 static int udp_tunnel(const uint8_t *data, uint32_t available, uint32_t start, uint32_t end,
     struct dppd_tunnel_info *info)
 {
@@ -76,13 +83,18 @@ static int udp_tunnel(const uint8_t *data, uint32_t available, uint32_t start, u
     if (rc != DPPD_PARSE_OK)
         return rc;
     info->header_len = 8;
+    /** 从头内偏移 4 读取高 24 位 VNI，例如 00 00 2A 00 → 42 */
     info->identifier = number(data + start + 4) >> 8;
     if (info->type == DPPD_TUNNEL_VXLAN) {
-        /** 标准 VXLAN 必须有 I 位，接收时忽略保留位，不把保留位当作新扩展格式解释 */
+        /** I 位置位后使用 VNI，内层从以太网头开始 */
         if ((data[start] & 8U) == 0)
             return DPPD_PARSE_UNSUPPORTED;
         info->inner_protocol = 0x6558;
     } else {
+        /**
+         * 首字节 [版本 2 位][选项长度 6 位]，选项长度以 4 字节为单位
+         *   0x02 → 版本 0、选项 8 字节 → 基础头 8 + 选项 8 → 内层偏移 58（起点 42）
+         */
         if (data[start] >> 6 != 0)
             return DPPD_PARSE_UNSUPPORTED;
         uint32_t options = (data[start] & 0x3fU) * 4U;
@@ -92,6 +104,7 @@ static int udp_tunnel(const uint8_t *data, uint32_t available, uint32_t start, u
         info->header_len += (uint16_t)options;
         info->inner_protocol = word(data + start + 2);
         info->critical = (data[start + 1] & 0x40U) != 0;
+        /** 每项占 4 字节选项头加数据长度，整项必须落在选项区内 */
         for (uint32_t option = start + 8; option < start + info->header_len;) {
             uint32_t size = 4U + (data[option + 3] & 0x1fU) * 4U;
             if (size > start + info->header_len - option)
@@ -100,14 +113,19 @@ static int udp_tunnel(const uint8_t *data, uint32_t available, uint32_t start, u
             option += size;
         }
     }
+    /** 内层从隧道头后开始，结束位置沿用 UDP 声明的边界 */
     info->inner_offset = start + info->header_len;
     info->inner_length = end - info->inner_offset;
-    /** 当前没有已注册的 Geneve 选项解释器，关键选项不产生可供终端使用的内层字段 */
+    /** 基础头或选项带关键标志时，保留已读字段并返回 UNSUPPORTED */
     if (info->critical)
         return DPPD_PARSE_UNSUPPORTED;
     return parse_inner(data, available, info);
 }
-
+/**
+ * 依据 C、K、S 标志计算 GRE 头长，读取可选字段后解析内层
+ *   C/K/S 都置位 → 基础头 4 + 校验区 4 + Key 4 + 序号 4 → 头长 16
+ *   无 VLAN 且外层 IPv4 IHL=5 → GRE 起点 34 + 头长 16 → 内层偏移 50
+ */
 static int gre_tunnel(const uint8_t *data, uint32_t available, uint32_t start, uint32_t end,
     struct dppd_tunnel_info *info)
 {
@@ -115,7 +133,7 @@ static int gre_tunnel(const uint8_t *data, uint32_t available, uint32_t start, u
     if (rc != DPPD_PARSE_OK)
         return rc;
     uint16_t flags = word(data + start);
-    /** 只支持 GRE v0 与 C/K/S 字段，旧路由、严格路由和未知版本不猜测可变头布局 */
+    /** 旧路由等不支持的布局或非零版本返回 UNSUPPORTED */
     if ((flags & 0x4c07U) != 0)
         return DPPD_PARSE_UNSUPPORTED;
     info->has_checksum = (flags & 0x8000U) != 0;
@@ -126,6 +144,7 @@ static int gre_tunnel(const uint8_t *data, uint32_t available, uint32_t start, u
     rc = require(start, info->header_len, available, end);
     if (rc != DPPD_PARSE_OK)
         return rc;
+    /** C 对应的校验和及保留字段共 4 字节，解析时整体跳过 */
     uint32_t field = start + 4 + 4 * info->has_checksum;
     if (info->has_key) {
         info->identifier = number(data + field);
@@ -137,7 +156,7 @@ static int gre_tunnel(const uint8_t *data, uint32_t available, uint32_t start, u
     info->inner_length = end - info->inner_offset;
     return parse_inner(data, available, info);
 }
-
+/** 从已解析的外层定位隧道，在协议长度和可读范围内提取一层元数据，返回隧道解析状态 */
 int dppd_tunnel_parse_buffer(const uint8_t *data, uint32_t available, uint32_t length, struct dppd_packet *packet)
 {
     if (data == NULL || packet == NULL)

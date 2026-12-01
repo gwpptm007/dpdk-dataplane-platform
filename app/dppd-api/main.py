@@ -93,7 +93,7 @@ class Principal:
 
 
 class Credentials:
-    """只读启动凭据的 SHA-256，权限文件不得被其他用户读写，轮换时重启网关"""
+    """启动时加载令牌摘要、角色和客户端编号，轮换后重启网关生效"""
 
     def __init__(self, path):
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
@@ -385,7 +385,7 @@ class Backend:
         self.program, self.control_socket, self.timeout = str(program), str(control_socket), timeout
 
     def execute(self, arguments):
-        """输出与执行时间都有上限，子进程的原始错误不回传，超时不表示写入已取消"""
+        """每次启动 CLI 访问 daemon，限时读取并校验 JSON，超时只回收 CLI"""
         command = [self.program, "--json", "--socket", self.control_socket, *arguments]
         try:
             child = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -447,6 +447,7 @@ class Application:
         self.backend = backend
 
     def dispatch(self, method, target, principal, body):
+        """把通过认证的 HTTP 请求转换为 dppctl 参数，并返回 HTTP 状态和 JSON 响应"""
         if len(target) > 2048:
             raise Failure(414, "target_too_long")
         try:
@@ -513,6 +514,7 @@ class Application:
                 arguments = ["shared-count-query", integer(path.rsplit("/", 1)[1], 1), integer(query["generation"], 1)]
             elif re.fullmatch(r"/v1/requests/[0-9]+", path):
                 fields(query)
+                # 凭据给出 client，URL 给出 sequence，两者共同定位回执
                 arguments = ["request-get", principal.client, integer(path.rsplit("/", 1)[1], 1)]
             else:
                 raise Failure(404, "not_found")
@@ -601,6 +603,7 @@ class Application:
                 os.unlink(name)
         else:
             result = self.backend.execute(arguments)
+        # 管理状态决定 HTTP 响应，任务的执行结果保留在 data.status
         code = result["status"]
         status = {0: 200, -2: 404, -13: 403, -17: 409, -116: 409, -16: 409, -22: 400, -95: 422,
                   -28: 507, -11: 202, -117: 503}.get(code, 503 if code else 200)
@@ -612,7 +615,7 @@ class Application:
 
 
 class BoundedReader:
-    """请求头按累计字节限额读取，不能用很多短行绕过单行长度限制"""
+    """累加请求行和请求头的字节数，请求体使用单独的长度限制"""
 
     def __init__(self, stream):
         self.stream, self.used, self.headers_done = stream, 0, False
@@ -635,7 +638,7 @@ class BoundedReader:
 
 
 class Audit:
-    """审计只尽力送出，管道堵塞不能占住管理请求或阻止进程退出"""
+    """请求应答后尝试投递审计记录，后台写入，丢弃数供健康查询读取"""
 
     def __init__(self, descriptor, capacity=128):
         self.queue = queue.Queue(maxsize=capacity)
@@ -696,7 +699,7 @@ class Audit:
                     self.dropped += 1
             except queue.Empty:
                 break
-        # 守护写线程可能仍在内核管道中等待，不等待其完成，也不触碰 Python 的 stderr 缓冲锁
+        # 清掉排队记录后最多等写线程 0.1 秒，管道仍堵塞时继续退出
         self.thread.join(timeout=0.1)
 
 
@@ -711,7 +714,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.rfile = BoundedReader(self.rfile)
 
     def handle(self):
-        """总时限关闭整个连接，持续缓慢发送字节也不能无限占用线程"""
+        """HTTP 处理开始后计时，到期关闭连接的收发，CLI 另有自己的期限"""
         def expire():
             try:
                 self.connection.shutdown(socket.SHUT_RDWR)
@@ -771,6 +774,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     raise Failure(400, "duplicate_header")
             if self.headers.get("Transfer-Encoding") is not None or self.headers.get("Expect") is not None:
                 raise Failure(400, "unsupported_framing")
+            # Bearer 令牌 → 已配置的角色和客户端编号 → 交给 dispatch
             principal = self.server.credentials.authenticate(self.headers.get("Authorization"))
             # 只有完整双栈替换入口需要更大的有界请求体，其他接口仍保留原有容量门槛
             maximum = MAX_ROUTING_BODY if self.command == "POST" and self.path == "/v1/requests" else MAX_BODY

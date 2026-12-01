@@ -394,7 +394,7 @@ static int wire_nd6(struct codec *c, struct dppd_flow_nd6_state *state, bool wri
     return c->error;
 }
 
-/** 第六版保存本机 IPv4 配置，ACD 状态、动态邻居、等待包和真实 MAC 都在启动后重新取得 */
+/** 读写第六版的 ARP 策略代次和配置，启动时用这些配置重建运行表 */
 static int wire_arp(struct codec *c, struct dppd_flow_arp_state *state, bool writing)
 {
     if (writing) {
@@ -804,7 +804,7 @@ int dppd_flow_state_lock(const char *path)
     return fd;
 }
 
-/** 先在同目录写完并同步临时文件，再替换旧文件并同步目录，替换前失败时旧策略始终完整 */
+/** 保存统一配置：写同目录临时文件 → fsync 文件 → rename → fsync 父目录，失败返回负错误码 */
 int dppd_flow_state_write(const char *path, int guard, const struct dppd_flow_state *state)
 {
     char name[PATH_MAX], temporary[PATH_MAX], parent[PATH_MAX];
@@ -852,6 +852,7 @@ int dppd_flow_state_write(const char *path, int guard, const struct dppd_flow_st
     if (close(fd) != 0 && rc == 0)
         rc = -errno;
     fd = -1;
+    /** rename 成功后新文件已可见，同步父目录后才确认替换已落盘 */
     if (rc == 0 && rename(temporary, path) != 0)
         rc = -errno;
     if (rc != 0)

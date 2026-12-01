@@ -1,0 +1,712 @@
+[
+  {
+    "id": "managed-health-http-entry",
+    "title": "两个 HTTP 入口都查询同一种健康结果",
+    "summary": "/v1/health 和 /v1/ready 都交给 dppctl health",
+    "symbol": "Application.dispatch()",
+    "detail": "网关先按路径选出同一个 health 命令，随后从 daemon 取得健康数据。拿到结果后才由网关决定 /v1/ready 的 HTTP 状态。",
+    "file": "app/dppd-api/main.py",
+    "start": "simple = {\"/v1/health\": \"health\", \"/v1/ready\": \"health\", \"/v1/status\": \"flow-status\",",
+    "end": "arguments = [simple[path]]"
+  },
+  {
+    "id": "managed-health-cli-request",
+    "title": "CLI 的 health 与 ready 也使用同一个管理操作",
+    "summary": "两条命令都构建 DPPD_MANAGEMENT_HEALTH_GET",
+    "symbol": "build_request()",
+    "detail": "直接在本机执行 dppctl ready 时，CLI 另外检查 ready 字段决定退出码。HTTP 网关执行的是 health，所以由网关将布尔结果映射成 HTTP 503。",
+    "file": "app/dppctl/main.c",
+    "start": "if (argc == 1 && (strcmp(argv[0], \"health\") == 0 || strcmp(argv[0], \"ready\") == 0)) {",
+    "end": "initialize_request(request, DPPD_MANAGEMENT_HEALTH_GET);"
+  },
+  {
+    "id": "managed-health-daemon",
+    "title": "受管 daemon 读取控制状态和数据面状态",
+    "summary": "健康结果和管理操作返回码分别放到响应里",
+    "symbol": "dppd_flow_management_handle()",
+    "detail": "受管模式在分派入口直接采样健康状态，可以向客户端报告尚未就绪的原因。健康查询正常完成时，管理状态可为 0，ready 仍可以为 false。",
+    "file": "lib/management/flow_management.c",
+    "start": "if (request->operation == DPPD_MANAGEMENT_HEALTH_GET) {",
+    "end": "response->status = dppd_flow_management_health(flows->store, runtime, &status, &response->payload.health);"
+  },
+  {
+    "id": "managed-health-ready-mask",
+    "title": "所有阻塞位都清除后，采样结果才是 ready",
+    "summary": "检查配置存储、运行状态、路由状态，再判断 blockers 是否为 0",
+    "symbol": "dppd_flow_management_health()",
+    "detail": "假设两个 worker 都在运行，两个网口都已启动，但第二口的链路状态还是 UNKNOWN，运行状态检查仍会置位 LINK_UNKNOWN，最后得到 ready=false。",
+    "file": "lib/management/flow_management.c",
+    "start": "runtime_health(runtime, output);",
+    "end": "output->ready = output->blockers == 0;"
+  },
+  {
+    "id": "managed-health-json",
+    "title": "区分 live、ready 和 blockers",
+    "summary": "JSON 返回就绪布尔值、阻塞位以及本次采样的各项数字",
+    "symbol": "dppctl_json_response()",
+    "detail": "健康查询成功返回时，这段 JSON 会写 live=true。ready=false 时仍能读到工作线程、网口、链路和持久化字段；普通文本 CLI 还会把阻塞位打印成原因名。",
+    "file": "app/dppctl/json.c",
+    "start": "case DPPD_MANAGEMENT_HEALTH_GET: {",
+    "end": "boolean(value->routing.enabled), value->routing.generation);"
+  },
+  {
+    "id": "managed-health-http-status",
+    "title": "同一个 ready=false 可对应 HTTP 200 和 503",
+    "summary": "在管理状态为 0 的例子中，health 返回 200，ready 返回 503",
+    "symbol": "Application.dispatch()",
+    "detail": "GET /v1/health 保留这次管理查询的成功状态和健康数据。GET /v1/ready 读到 ready=false 时改成 HTTP 503，响应仍带回同样结构的健康数据。",
+    "file": "app/dppd-api/main.py",
+    "start": "code = result[\"status\"]",
+    "end": "return status, result"
+  },
+  {
+    "id": "managed-health-worker-status",
+    "title": "同时核对 worker 的运行数量和失败数量",
+    "summary": "RUNNING 和心跳超时分别检查，两组计数可以同时包含同一个 worker",
+    "symbol": "runtime_health()",
+    "detail": "例如两个线程的状态仍是 RUNNING，其中一个已经超过心跳期限，采样可看到 workers_running=2、workers_failed=1。停止请求和工作线程未全部运行各有自己的阻塞位。",
+    "file": "lib/management/flow_management.c",
+    "start": "output->workers_expected = runtime->nb_workers;",
+    "end": "output->blockers |= DPPD_HEALTH_STOP_REQUESTED;"
+  },
+  {
+    "id": "managed-health-worker-heartbeat",
+    "title": "按采样时刻检查心跳年龄",
+    "summary": "线程已经启动且允许检测时，年龄超过 worker_timeout_ms 才算超时",
+    "symbol": "dppd_runtime_worker_stalled()",
+    "detail": "函数先检查 worker 索引、是否启动、是否配置了时限，以及停止或设备暂停标记。满足检查条件时，心跳为 0 或采样年龄超过阈值会报告卡住。",
+    "file": "lib/runtime/runtime.c",
+    "start": "bool dppd_runtime_worker_stalled(const struct dppd_runtime *runtime, uint16_t worker, uint64_t now_ms)",
+    "end": "return heartbeat == 0 || (now_ms >= heartbeat && now_ms - heartbeat > runtime->config.worker_timeout_ms);"
+  },
+  {
+    "id": "managed-health-worker-update",
+    "title": "空轮询也会更新 worker 的心跳",
+    "summary": "每轮扫描网口以后检查心跳间隔",
+    "symbol": "dppd_worker_main()",
+    "detail": "工作线程扫完网口和报告规则表安全点以后，按定时器周期更新 heartbeat_ms。此处的健康观察是工作线程是否还能推进循环。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint64_t cycle = rte_get_timer_cycles();",
+    "end": "heartbeat_cycle = cycle;"
+  },
+  {
+    "id": "managed-health-port-status",
+    "title": "网口启动和链路状态分开记",
+    "summary": "ports_started=2 仍可能同时有 links_unknown=1",
+    "symbol": "runtime_health()",
+    "detail": "端口已配置且已启动就计入 ports_started。链路状态单独计数，DOWN 和 UNKNOWN 分别阻塞就绪，UNSUPPORTED 只计数。端口被移除或尚未启动也有独立阻塞位。",
+    "file": "lib/management/flow_management.c",
+    "start": "output->ports_started += port->configured && port->started;",
+    "end": "output->blockers |= DPPD_HEALTH_PORTS_NOT_STARTED;"
+  },
+  {
+    "id": "managed-health-device-poll",
+    "title": "主线程更新网口链路的状态",
+    "summary": "初始 UNKNOWN 遇到 -ENOTSUP 转为 UNSUPPORTED，查询成功才按驱动状态记 UP 或 DOWN",
+    "symbol": "dppd_devices_poll_links()",
+    "detail": "已知 UNSUPPORTED 的网口跳过其后的链路查询，仍经过前面的设备移除检查。其他查询错误会把缓存状态置为 DOWN 并向上返回错误。",
+    "file": "lib/device/device.c",
+    "start": "if (previous == DPPD_LINK_UNSUPPORTED)",
+    "end": "atomic_store_explicit(&port->link_state, next, memory_order_release);"
+  },
+  {
+    "id": "managed-health-cli-reasons",
+    "title": "文本 CLI 展开本次命中的阻塞原因",
+    "summary": "用 blockers 掩码匹配 link-unknown、worker-failed 等名称",
+    "symbol": "print_health()",
+    "detail": "多个阻塞项可以并存。示例里先看 workers=2/2、ports=2/2，再跟 reasons=link-unknown 定位第二口的链路状态。",
+    "file": "app/dppctl/main.c",
+    "start": "printf(\"health live=yes ready=%s blockers=0x%x reasons=\", health->ready ? \"yes\" : \"no\", health->blockers);",
+    "end": "printf(\"%s\", health->blockers == 0 ? \"none\" : \"unknown\");"
+  },
+  {
+    "id": "managed-health-local-blockers",
+    "title": "本机地址未进入 PREFERRED 时追加阻塞项",
+    "summary": "开启的 ARP 和 ND 各自检查配置的本机地址",
+    "symbol": "runtime_health()",
+    "detail": "假设两口现在都确认链路可用，但一个 IPv4 地址和一个 IPv6 地址仍在 TENTATIVE，健康结果可同时有 arp-not-ready 和 nd6-not-ready。检查的是本机地址状态，邻居缓存是另一组数据。",
+    "file": "lib/management/flow_management.c",
+    "start": "struct dppd_nd6_status neighbors;",
+    "end": "output->blockers |= DPPD_HEALTH_ARP_NOT_READY;"
+  },
+  {
+    "id": "managed-health-worker-address",
+    "title": "队列 0 的 worker 在收包循环里推进地址检测",
+    "summary": "先按需调用 arp_tick 和 nd6_tick，再继续轮询各网口",
+    "symbol": "dppd_worker_main()",
+    "detail": "就绪查询只读状态。运行中的 worker 需要继续发送探测、接收可能的冲突回应，其他队列仍扫描各自的接收队列。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_arp_tick(runtime->arp, dppd_monotonic_ms(), send_neighbor, worker);",
+    "end": "process_ingress(worker, &runtime->devices.ports[i]);"
+  },
+  {
+    "id": "managed-health-ipv4-preferred",
+    "title": "IPv4 本机地址完成探测后进入 PREFERRED",
+    "summary": "探测阶段成功发出三次探测，等待后首次成功通告时更新状态",
+    "symbol": "dppd_arp_tick()",
+    "detail": "tick 根据期限选择是否推进，发包失败留待后续循环。出现地址冲突时，该地址会继续让健康检查报告 arp-not-ready。",
+    "file": "lib/dataplane/arp.c",
+    "start": "bool probing = owner->probes < 3;",
+    "end": "owner->state = DPPD_ARP_PREFERRED;"
+  },
+  {
+    "id": "managed-health-ipv6-preferred",
+    "title": "IPv6 等待 DAD 检测期结束再进入 PREFERRED",
+    "summary": "已成功发出 NS、期限结束且仍是 TENTATIVE，才转入 PREFERRED",
+    "symbol": "dppd_nd6_tick()",
+    "detail": "DAD 的 NS 源地址为 ::。队列 0 后续轮询到期时检查当前状态，仍未出现冲突才标记地址可用。",
+    "file": "lib/dataplane/nd6.c",
+    "start": "if (owner->state != DPPD_ND6_TENTATIVE || owner->due > table->clock)",
+    "end": "owner->due = table->clock + 1000;"
+  },
+  {
+    "id": "managed-health-address-tested",
+    "title": "用受管 ND 单测对照两层就绪",
+    "summary": "同一个测试里 store.ready=true，完整健康响应却有 ND6_NOT_READY",
+    "symbol": "test_flow_management.c",
+    "detail": "测试确认工作线程处于已启动状态，随后发起健康查询。本机 IPv6 地址的检测状态能阻止完整健康结果就绪，即使规则存储本身就绪。",
+    "file": "tests/unit/test_flow_management.c",
+    "start": "query.operation = DPPD_MANAGEMENT_HEALTH_GET;",
+    "end": "assert(dppd_flow_store_status(flows->store, &store_status) == 0 && store_status.ready);"
+  },
+  {
+    "id": "managed-health-store-status",
+    "title": "存储层汇总配置和回执的待保存状态",
+    "summary": "配置 dirty 或请求回执尚未保存都会拉低 store.ready",
+    "symbol": "dppd_flow_store_status()",
+    "detail": "还要检查残留对象、关闭过程和规则服务是否隔离。这里算的是规则存储能否工作，后续完整健康状态会再加入 worker、网口和本机地址检查。",
+    "file": "lib/control/flow_store.c",
+    "start": "status->dirty |= s->requests_dirty;",
+    "end": "status->ready &= !status->service.isolated;"
+  },
+  {
+    "id": "managed-health-storage-blockers",
+    "title": "健康结果显示已发布版本、已保存版本和阻塞项",
+    "summary": "存储未就绪标记 recovery-required，待保存时再标记 persistence-dirty",
+    "symbol": "dppd_flow_management_health()",
+    "detail": "例如现有版本已升到 44，已保存版本仍是 43，健康响应可指出当前需要修复保存。路由状态另有 routing-dirty 位。只有回执待保存时，两个版本也可能相同。",
+    "file": "lib/management/flow_management.c",
+    "start": "output->persistence_enabled = true;",
+    "end": "output->blockers |= DPPD_HEALTH_ROUTING_DIRTY;"
+  },
+  {
+    "id": "managed-health-worker-recovery",
+    "title": "主循环根据存储就绪决定 worker 的停与启",
+    "summary": "存储未就绪先停 worker，修复保存后下一轮检查可重启",
+    "symbol": "dppd_managed_run()",
+    "detail": "主循环推进配置任务并读取 store 状态，随后处理管理请求。这里使用的是 store.ready，因此本机地址正在检测时可以继续运行 worker，供 ARP 或 ND 推进。",
+    "file": "lib/runtime/managed.c",
+    "start": "(void)dppd_flow_store_process(store, dppd_monotonic_ms() * UINT64_C(1000000), 64);",
+    "end": "rc = dppd_management_poll(&server);"
+  },
+  {
+    "id": "managed-health-repair-guard",
+    "title": "恢复命令等待 worker 停止后再尝试处理",
+    "summary": "待保存走 persistence-flush，已知残留用 flow-retry",
+    "symbol": "dppd_flow_management_handle()",
+    "detail": "未就绪时若工作线程还在运行，恢复操作先返回 -EBUSY。按原因处理后，可分别观察配置保存的返回值和完整健康查询的 ready。",
+    "file": "lib/management/flow_management.c",
+    "start": "case DPPD_MANAGEMENT_PERSISTENCE_FLUSH:",
+    "end": ": dppd_flow_store_retry(flows->store);"
+  },
+  {
+    "id": "managed-health-flush",
+    "title": "保存成功后更新已写盘版本和待保存标志",
+    "summary": "保存配置及回执成功后，durable_revision 跟上当前配置版本",
+    "symbol": "flush()",
+    "detail": "配置和回执保存后还会尝试清理退役对象；这里的保存成功是一项检查，worker、链路或本机地址还可能影响后续完整就绪。",
+    "file": "lib/control/flow_store.c",
+    "start": "int rc = snapshot(s);",
+    "end": "s->requests_dirty = false;"
+  },
+  {
+    "id": "managed-health-dirty-test",
+    "title": "受管单测在写盘故障后依次查询和显式修复",
+    "summary": "检查 health 不就绪且 persistence_dirty，再执行保存修复",
+    "symbol": "test_flow_management.c",
+    "detail": "测试先注入写盘失败，再通过管理接口核对健康响应。解除故障并调用 PERSISTENCE_FLUSH 后，可以继续收取原本已经应用的任务结果。",
+    "file": "tests/unit/test_flow_management.c",
+    "start": "assert(!response.payload.health.ready && response.payload.health.persistence_dirty);",
+    "end": "assert(response.status == 0 && response.payload.flow_result.status == 0 && response.payload.flow_result.applied);"
+  },
+  {
+    "id": "managed-health-recovery-proof",
+    "title": "集成用例把 worker 停止和恢复后的 ready 串起来",
+    "summary": "注入受理写盘失败后等到 workers=0，再补写并等待就绪",
+    "symbol": "tests/integration/m5_requests.py",
+    "detail": "这个用例注入的是受理写盘失败。恢复就绪后，原编号保留失败回执，说明重新就绪和原任务执行是否成功是两个独立观察。",
+    "file": "tests/integration/m5_requests.py",
+    "start": "wait(lambda: \"workers=0/\" in cli(\"health\").stdout)",
+    "end": "assert not saved_failure[\"applied\"]"
+  },
+  {
+    "id": "managed-health-audit-health",
+    "title": "健康响应附上网关自己的审计状态",
+    "summary": "先读审计快照，再发送 HTTP 响应",
+    "symbol": "Handler.request()",
+    "detail": "daemon 的查询结果已在 value 中。网关给含 data 的健康或就绪响应补上 data.gateway。快照在当前请求产生日志之前取得，因此看见的是当时已有的积压和丢弃情况。",
+    "file": "app/dppd-api/main.py",
+    "start": "if self.path in (\"/v1/health\", \"/v1/ready\") and \"data\" in value:",
+    "end": "self.reply(status, value)"
+  },
+  {
+    "id": "managed-health-audit-fields",
+    "title": "分别读丢弃数、排队条数和写入失败标志",
+    "summary": "audit_queue_depth 统计仍在队列里的日志",
+    "symbol": "Audit.snapshot()",
+    "detail": "写线程取走一项后，该项即使仍在写，也不计入队列深度。管道只是堵住时，队列可能积压但 failed 仍为 false。",
+    "file": "app/dppd-api/main.py",
+    "start": "def snapshot(self):",
+    "end": "\"audit_sink_failed\": self.failed}"
+  },
+  {
+    "id": "managed-health-audit-after-reply",
+    "title": "响应发出后才提交本次请求的审计记录",
+    "summary": "记录角色、客户端编号、HTTP 状态和耗时",
+    "symbol": "Handler.request()",
+    "detail": "有持久请求结果时补上请求序号和操作名称。认证头和请求体没有写入记录。这里跟的是成功调用 reply 后的审计路径。",
+    "file": "app/dppd-api/main.py",
+    "start": "record = {\"event\": \"api_request\", \"time_unix_ns\": str(time.time_ns()), \"status\": status,",
+    "end": "self.server.audit.emit(record)"
+  },
+  {
+    "id": "managed-health-audit-writer",
+    "title": "日志由独立的守护写线程负责",
+    "summary": "复制输出描述符并启动 Audit.run",
+    "symbol": "Audit.__init__()",
+    "detail": "默认队列最多缓存 128 项。写线程单独持有复制出的描述符，请求线程提交的是编码后的记录。",
+    "file": "app/dppd-api/main.py",
+    "start": "def __init__(self, descriptor, capacity=128):",
+    "end": "self.thread.start()"
+  },
+  {
+    "id": "managed-health-audit-enqueue",
+    "title": "请求线程只尝试入队",
+    "summary": "put_nowait 让队列满时立即返回",
+    "symbol": "Audit.emit()",
+    "detail": "序列化后先检查记录长度、是否已停止及输出端是否失败。符合条件就尝试入队，把真正的写入交给后台线程。",
+    "file": "app/dppd-api/main.py",
+    "start": "def emit(self, record):",
+    "end": "self.queue.put_nowait(payload)"
+  },
+  {
+    "id": "managed-health-audit-response-test",
+    "title": "用现有用例对照日志堵塞与 HTTP 响应",
+    "summary": "已满或已关闭的日志管道下，认证健康查询仍为 200",
+    "symbol": "test_full_or_closed_audit_pipe_does_not_hold_requests_or_shutdown()",
+    "detail": "用例使用真实网关和模拟 daemon。它先等待每条请求真正释放并发槽，再检查健康响应中的丢弃计数和输出端状态。",
+    "file": "tests/unit/test_northbound.py",
+    "start": "status, result = call(True)",
+    "end": "self.assertTrue(metrics[\"audit_sink_failed\"])"
+  },
+  {
+    "id": "managed-health-audit-reject",
+    "title": "无效的入队条件直接计入丢弃",
+    "summary": "超过 1024 字节、已停止或写入失败",
+    "symbol": "Audit.emit()",
+    "detail": "上限针对完整编码记录的字节数，末尾换行也包含在内。输出端出现写入错误后，后续进入这项检查的新记录直接丢弃。",
+    "file": "app/dppd-api/main.py",
+    "start": "if self.failed or self.stopped.is_set() or len(payload) > 1024:",
+    "end": "return"
+  },
+  {
+    "id": "managed-health-audit-full",
+    "title": "队列满时丢弃本次的新记录",
+    "summary": "已经排队的记录保留原顺序",
+    "symbol": "Audit.emit()",
+    "detail": "put_nowait 遇到满队列会抛出 queue.Full。这里增加丢弃数，让请求线程返回，既有记录仍由写线程处理。",
+    "file": "app/dppd-api/main.py",
+    "start": "self.queue.put_nowait(payload)",
+    "end": "self.dropped += 1"
+  },
+  {
+    "id": "managed-health-audit-pop",
+    "title": "写线程从队列取出一条再调用系统写入",
+    "summary": "出队后写入可以等待，排队深度不含这条",
+    "symbol": "Audit.run()",
+    "detail": "空队列定期醒来以检查停止标志。如果 os.write 只写了部分字节，循环从剩余位置继续。",
+    "file": "app/dppd-api/main.py",
+    "start": "payload = self.queue.get(timeout=0.05)",
+    "end": "view = view[written:]"
+  },
+  {
+    "id": "managed-health-audit-write-error",
+    "title": "写入报错时记失败和丢弃",
+    "summary": "已出队的本条记录结束，失败标志会被健康查询读到",
+    "symbol": "Audit.run()",
+    "detail": "实际错误或零进展都会设置 failed，并把本条计入 dropped。后续已经排队的项仍由写线程循环处理，新的请求在 emit 中检查失败状态。",
+    "file": "app/dppd-api/main.py",
+    "start": "raise OSError(\"audit write made no progress\")",
+    "end": "self.queue.task_done()"
+  },
+  {
+    "id": "managed-health-audit-linux-proof",
+    "title": "在测试里区分管道积压和接收端关闭",
+    "summary": "两种模式核对丢弃数，关闭模式还检查写入失败位",
+    "symbol": "test_full_or_closed_audit_pipe_does_not_hold_requests_or_shutdown()",
+    "detail": "现有 POSIX 测试在子进程中使用生产网关和审计器，daemon 用查询桩代替。两个场景用同一份指标区分丢弃和写入失败。",
+    "file": "tests/unit/test_northbound.py",
+    "start": "for mode in (\"full\", \"closed\"):",
+    "end": "child.stderr.close()"
+  },
+  {
+    "id": "managed-health-connection-cap",
+    "title": "监听队列和实际处理并发各有上限",
+    "summary": "request_queue_size 是监听积压设置，请求槽用信号量",
+    "symbol": "BoundedServer.initialize()",
+    "detail": "初始化时按 concurrency 创建有界信号量。操作系统的连接积压与已交给线程处理的连接是两层限制。",
+    "file": "app/dppd-api/main.py",
+    "start": "request_queue_size = 16",
+    "end": "self.audit = Audit(sys.stderr.fileno())"
+  },
+  {
+    "id": "managed-health-connection-admission",
+    "title": "用完并发槽后关闭新连接",
+    "summary": "非阻塞取槽失败时走 shutdown_request",
+    "symbol": "BoundedServer.process_request()",
+    "detail": "没有空槽时，连接在 HTTP 处理之前关闭。成功取槽才启动请求线程。若启动阶段抛出异常，这个入口会归还已取得的槽。",
+    "file": "app/dppd-api/main.py",
+    "start": "if not self.slots.acquire(blocking=False):",
+    "end": "super().process_request(request, client_address)"
+  },
+  {
+    "id": "managed-health-connection-tls",
+    "title": "TLS 握手也占用请求槽",
+    "summary": "握手和 HTTP 处理结束都归还连接槽",
+    "symbol": "BoundedServer.process_request_thread()",
+    "detail": "有 TLS 时先给 socket 设置超时再握手。握手或后续连接处理失败时会清理连接，请求线程的 finally 归还信号量。",
+    "file": "app/dppd-api/main.py",
+    "start": "request = self.tls.wrap_socket(request, server_side=True, do_handshake_on_connect=False)",
+    "end": "self.slots.release()"
+  },
+  {
+    "id": "managed-health-connection-timeout",
+    "title": "连接总时限由定时器控制",
+    "summary": "socket 读写超时之外还有整条连接的时限",
+    "symbol": "Handler.handle()",
+    "detail": "Handler 包装输入流并启动总时限计时器，到期时从两端关闭 socket。连接正常处理完也会取消计时器。TLS 握手在进入 Handler 前单独受 socket 超时约束。",
+    "file": "app/dppd-api/main.py",
+    "start": "self.request.settimeout(self.server.request_timeout)",
+    "end": "timer.cancel()"
+  },
+  {
+    "id": "managed-health-connection-headers",
+    "title": "累计读取请求行与头部的字节数",
+    "summary": "超过 16 KiB 返回 431",
+    "symbol": "BoundedReader.readline()",
+    "detail": "每次 readline 都从剩余额度取数据，再累加实际读取量。多个短行也共用这一份额度。",
+    "file": "app/dppd-api/main.py",
+    "start": "remaining = MAX_HEADER_BYTES + 1 - self.used",
+    "end": "return line"
+  },
+  {
+    "id": "managed-health-connection-body",
+    "title": "验证请求体长度后才读取和分发",
+    "summary": "常规限额 64 KiB，POST /v1/requests 限额 256 KiB",
+    "symbol": "Handler.request()",
+    "detail": "代码限制声明的 Content-Length，校验 POST 的内容类型，并核对读到的字节数。符合条件才交给 Application 处理。",
+    "file": "app/dppd-api/main.py",
+    "start": "maximum = MAX_ROUTING_BODY if self.command == \"POST\" and self.path == \"/v1/requests\" else MAX_BODY",
+    "end": "status, value = self.server.application.dispatch(self.command, self.path, principal, body)"
+  },
+  {
+    "id": "managed-health-connection-close",
+    "title": "一次连接读取一条 HTTP 请求",
+    "summary": "处理结束后关闭连接并让请求槽可复用",
+    "symbol": "Handler.handle_one_request()",
+    "detail": "Handler 在单次处理前后设置关闭标记。正常响应还带 Connection: close，底层连接退出后线程归还槽位。",
+    "file": "app/dppd-api/main.py",
+    "start": "self.requestline, self.request_version, self.command = \"\", \"HTTP/1.1\", None",
+    "end": "self.reply(error.status, {\"api_version\": \"v1\", \"error\": {\"code\": error.code}})"
+  },
+  {
+    "id": "managed-health-shutdown-signal",
+    "title": "收到停止信号后让服务循环退出",
+    "summary": "辅助线程调用 server.shutdown",
+    "symbol": "main()",
+    "detail": "SIGTERM 和 SIGINT 共用处理器。停止监听循环后，main 的 finally 进入服务资源清理。",
+    "file": "app/dppd-api/main.py",
+    "start": "def stop(_signal, _frame):",
+    "end": "server.serve_forever(poll_interval=0.1)"
+  },
+  {
+    "id": "managed-health-shutdown-close",
+    "title": "等待 HTTP 请求线程收尾，再关闭审计器",
+    "summary": "server_close 先走线程服务框架，再执行 audit.close",
+    "symbol": "BoundedServer.server_close()",
+    "detail": "BoundedServer 配置了 daemon_threads=false 和 block_on_close=true。先等待已经启动的 HTTP 请求线程退出，再处理审计队列，避免请求结束后继续向已关闭的审计器提交记录。",
+    "file": "app/dppd-api/main.py",
+    "start": "def server_close(self):",
+    "end": "self.audit.close()"
+  },
+  {
+    "id": "managed-health-shutdown-audit",
+    "title": "退出时清空等待写入的队列并限时等写线程",
+    "summary": "队列尚未写的项记为丢弃，最多等待写线程 0.1 秒",
+    "symbol": "Audit.close()",
+    "detail": "等待中的记录通过 get_nowait 逐条取出并计入 dropped。已取出并卡在内核写入的记录不在这个队列里，守护写线程不会拖住进程退出。",
+    "file": "app/dppd-api/main.py",
+    "start": "self.stopped.set()",
+    "end": "self.thread.join(timeout=0.1)"
+  },
+  {
+    "id": "managed-health-shutdown-descriptor",
+    "title": "日志描述符由实际写线程归还",
+    "summary": "写线程退出时关闭初始化时复制的描述符",
+    "symbol": "Audit.run()",
+    "detail": "Audit.close 设置停止标志并限时等待，复制出的描述符由写线程在 finally 关闭。写线程若暂时还阻塞在系统写入，调用 close 不会代替它回收该描述符。",
+    "file": "app/dppd-api/main.py",
+    "start": "view = view[written:]",
+    "end": "os.close(self.descriptor)"
+  },
+  {
+    "id": "managed-health-shutdown-unix",
+    "title": "清理 Unix socket 路径前核对文件身份",
+    "summary": "比较设备号和 inode，匹配才 unlink",
+    "symbol": "main()",
+    "detail": "启动时记录监听路径的身份。退出时不跟随符号链接重新查看该路径，仍是启动时同一对象才删除，路径已不存在则跳过。",
+    "file": "app/dppd-api/main.py",
+    "start": "server.server_close()",
+    "end": "args.unix.unlink()"
+  },
+  {
+    "id": "managed-health-shutdown-test",
+    "title": "现有用例验证日志压力下进程能退出",
+    "summary": "发送 SIGTERM 后，子进程打印 closed 并正常退出",
+    "symbol": "test_full_or_closed_audit_pipe_does_not_hold_requests_or_shutdown()",
+    "detail": "测试在日志管道已满和读端已关闭两种模式下都要求三秒内退出。三秒是该用例的测试阈值。",
+    "file": "tests/unit/test_northbound.py",
+    "start": "child.terminate()",
+    "end": "self.assertEqual(child.stdout.read(), b\"closed\\n\")"
+  },
+  {
+    "id": "managed-health-listener-arguments",
+    "title": "分清网关入口和 daemon 管理地址",
+    "summary": "--unix 或 --listen 选择 HTTP 入口，--socket 指定 daemon 地址",
+    "symbol": "main()",
+    "detail": "互斥组选出一个网关监听入口。--socket 单独传给 Backend，供它启动 dppctl 时连接 daemon。",
+    "file": "app/dppd-api/main.py",
+    "start": "parser.add_argument(\"--socket\", required=True, help=\"正式 daemon 的本机管理 socket\")",
+    "end": "endpoint.add_argument(\"--listen\", help=\"显式 IP 地址，非回环地址必须配置 TLS\")"
+  },
+  {
+    "id": "managed-health-listener-unix",
+    "title": "为本机 HTTP 入口创建 Unix socket",
+    "summary": "路径须为绝对路径，编码后最多 107 字节",
+    "symbol": "main()",
+    "detail": "--unix 指定网关的 HTTP 文件路径，创建 UnixServer 并交给 Handler 处理请求。客户端用本机 Unix 流式连接发送 HTTP。",
+    "file": "app/dppd-api/main.py",
+    "start": "if not args.unix.is_absolute() or len(os.fsencode(args.unix)) > 107:",
+    "end": "server = UnixServer(str(args.unix), Handler)"
+  },
+  {
+    "id": "managed-health-listener-unix-mode",
+    "title": "绑定后设置 Unix socket 文件权限",
+    "summary": "UnixServer 按 AF_UNIX 创建监听，并将路径权限设为 0600",
+    "symbol": "UnixServer.server_bind()",
+    "detail": "这个类沿用流式监听和 HTTP Handler。绑定成功后把入口文件限制为服务用户可读写。",
+    "file": "app/dppd-api/main.py",
+    "start": "class UnixServer(BoundedServer, socketserver.TCPServer):",
+    "end": "os.chmod(self.server_address, 0o600)"
+  },
+  {
+    "id": "managed-health-listener-tcp",
+    "title": "显式指定 TCP 监听地址和端口",
+    "summary": "解析 IPv4 或 IPv6 字面地址，核对端口及 TLS 条件",
+    "symbol": "main()",
+    "detail": "TCP 入口接收显式 IP 地址。端口经范围校验后创建服务器，IPv6 地址使用 AF_INET6，HTTP 处理仍走 Handler。",
+    "file": "app/dppd-api/main.py",
+    "start": "address = ipaddress.ip_address(args.listen)",
+    "end": "server = TCPServer((str(address), args.port), Handler)"
+  },
+  {
+    "id": "managed-health-listener-daemon-transport",
+    "title": "dppctl 另建本机管理连接",
+    "summary": "CLI 使用 AF_UNIX 和 SOCK_SEQPACKET 连接 daemon",
+    "symbol": "exchange()",
+    "detail": "HTTP 请求进入网关后，dppctl 按 --socket 指定的地址连接 daemon，发送项目内部的二进制管理请求。这个 socket 由本次 CLI 调用创建。",
+    "file": "app/dppctl/main.c",
+    "start": "fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);",
+    "end": "if (connect(fd, (const struct sockaddr *)&address, sizeof(address)) != 0) {"
+  },
+  {
+    "id": "managed-health-listener-unix-test",
+    "title": "集成用例同时传入两个 Unix socket 地址",
+    "summary": "control 交给 dppctl，api_socket 交给 HTTP 客户端",
+    "symbol": "m5_northbound.py",
+    "detail": "测试先启动 daemon，再用两个路径启动网关。请求函数经 api_socket 发送 HTTP，网关从 control 查询 daemon。",
+    "file": "tests/integration/m5_northbound.py",
+    "start": "gateway = [sys.executable, str(ROOT / \"app/dppd-api/main.py\"), \"--socket\", str(control), \"--dppctl\",",
+    "end": "connection = UnixConnection(str(api_socket), timeout=10)"
+  },
+  {
+    "id": "managed-health-tls-context",
+    "title": "证书和私钥一起创建 TLS 上下文",
+    "summary": "启用服务端 TLS 时，最低版本设为 TLS 1.2",
+    "symbol": "main()",
+    "detail": "证书和私钥参数必须成对出现。网关创建服务端上下文，设置最低版本并加载证书链和私钥，再继续构造监听对象。",
+    "file": "app/dppd-api/main.py",
+    "start": "if bool(args.tls_cert) != bool(args.tls_key):",
+    "end": "tls.load_cert_chain(args.tls_cert, args.tls_key)"
+  },
+  {
+    "id": "managed-health-tls-remote",
+    "title": "非回环 TCP 地址要求启用 TLS",
+    "summary": "启动参数校验发生在创建 TCPServer 前",
+    "symbol": "main()",
+    "detail": "地址为回环时可省略 TLS。选择非回环监听且没有 TLS 上下文时，参数检查中止启动。",
+    "file": "app/dppd-api/main.py",
+    "start": "if not address.is_loopback and tls is None:",
+    "end": "server = TCPServer((str(address), args.port), Handler)"
+  },
+  {
+    "id": "managed-health-tls-auth-after",
+    "title": "握手之后再验证 HTTP 身份",
+    "summary": "TLS 握手通过后，Handler 读取 Bearer 凭据，再分发操作",
+    "symbol": "Handler.request()",
+    "detail": "TLS 建立连接的保护。HTTP 请求处理时仍从 Authorization 取 Bearer 凭据，并根据返回的角色和客户端编号分发。",
+    "file": "app/dppd-api/main.py",
+    "start": "principal = self.server.credentials.authenticate(self.headers.get(\"Authorization\"))",
+    "end": "status, value = self.server.application.dispatch(self.command, self.path, principal, body)"
+  },
+  {
+    "id": "managed-health-tls-trust-test",
+    "title": "测试使用信任证书的 HTTPS 客户端查询",
+    "summary": "测试把证书加入客户端信任来源，确认 HTTPS ready 可应答",
+    "symbol": "m5_northbound.py",
+    "detail": "用例启动带证书和私钥的网关。客户端用该证书建立信任，通过 HTTPS 查询 ready 后，仍核对没有 Bearer 的请求会返回 401。",
+    "file": "tests/integration/m5_northbound.py",
+    "start": "context = ssl.create_default_context(cafile=str(certificate))",
+    "end": "assert request(tls=(port, context), auth=False)[0] == 401"
+  },
+  {
+    "id": "managed-health-tls-refusal-test",
+    "title": "分别验证服务端证书的信任和监听条件",
+    "summary": "陌生证书导致校验失败，非回环明文监听启动失败",
+    "symbol": "m5_northbound.py",
+    "detail": "默认信任集合的客户端会拒绝用例中的证书。测试也单独启动非回环明文网关，检查该进程以失败退出。",
+    "file": "tests/integration/m5_northbound.py",
+    "start": "request(tls=(port, ssl.create_default_context()))",
+    "end": "assert denied.returncode != 0"
+  },
+  {
+    "id": "managed-health-credentials-load-start",
+    "title": "启动时读取凭据，交给整个服务使用",
+    "summary": "main 创建一次 Credentials，监听服务持有该对象",
+    "symbol": "main()",
+    "detail": "每个 HTTP 请求都查同一个内存凭据对象。保存新的文件后，重启网关会重新建立该对象。",
+    "file": "app/dppd-api/main.py",
+    "start": "credentials = Credentials(args.tokens)",
+    "end": "application = Application(Backend(args.dppctl, args.socket, args.timeout - 1))"
+  },
+  {
+    "id": "managed-health-credentials-file",
+    "title": "打开后按文件描述符核对凭据文件",
+    "summary": "检查普通文件、文件所有者、权限和硬链接数",
+    "symbol": "Credentials.__init__()",
+    "detail": "用只读、禁止跟随最终路径符号链接及非阻塞标记打开。fstat 核对是当前有效用户的普通文件，组和其他用户权限为零，且只有一个硬链接。读取长度也有限额。",
+    "file": "app/dppd-api/main.py",
+    "start": "descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)",
+    "end": "raise Failure(500, \"credentials_too_large\")"
+  },
+  {
+    "id": "managed-health-credentials-entries",
+    "title": "哈希表项绑定角色和客户端编号",
+    "summary": "版本 1 支持 1 至 64 个条目，哈希在文件内唯一",
+    "symbol": "Credentials.__init__()",
+    "detail": "每项声明 SHA-256、角色和客户端编号。新旧令牌可用不同哈希绑定同一 client，轮换期间仍可使用原请求序号查询回执。",
+    "file": "app/dppd-api/main.py",
+    "start": "value = fields(strict_json(raw), (\"version\", \"tokens\"))",
+    "end": "self.tokens.append((digest, Principal(choice(item[\"role\"], ROLES), integer(item[\"client\"], 1))))"
+  },
+  {
+    "id": "managed-health-credentials-authenticate",
+    "title": "用 Bearer 的哈希找到身份",
+    "summary": "校验格式后计算 SHA-256，用 compare_digest 核对",
+    "symbol": "Credentials.authenticate()",
+    "detail": "凭据文件保存的是哈希值。请求中拿到的令牌经格式校验和哈希计算，匹配后得到对应的 Principal，找不到则返回 401。",
+    "file": "app/dppd-api/main.py",
+    "start": "def authenticate(self, authorization):",
+    "end": "return found"
+  },
+  {
+    "id": "managed-health-credentials-owner-test",
+    "title": "权限、符号链接与重复哈希的测试",
+    "summary": "对照可加载的 0600 文件与三类拒绝加载的输入",
+    "symbol": "test_credentials_permissions_symlink_and_duplicate_hash()",
+    "detail": "用例先验证当前用户的私有文件可以认证，再验证组或其他用户可读、符号链接和重复哈希的输入会被拒绝。",
+    "file": "tests/unit/test_northbound.py",
+    "start": "def test_credentials_permissions_symlink_and_duplicate_hash(self):",
+    "end": "path.write_text(json.dumps({\"version\": 1, \"tokens\": [item, item]}), encoding=\"utf-8\")"
+  },
+  {
+    "id": "managed-health-credentials-fifo-test",
+    "title": "非普通文件在启动时被拒绝",
+    "summary": "FIFO 测试验证加载可在限定时间内结束",
+    "symbol": "test_credentials_fifo_is_rejected_without_waiting_for_writer()",
+    "detail": "建立没有写端的 FIFO，然后在子进程中尝试加载。测试要求收到 unsafe_credentials_file 并退出，覆盖非阻塞打开后的文件类型检查。",
+    "file": "tests/unit/test_northbound.py",
+    "start": "def test_credentials_fifo_is_rejected_without_waiting_for_writer(self):",
+    "end": "self.assertIn(b\"unsafe_credentials_file\", result.stderr)"
+  },
+  {
+    "id": "managed-health-reconnect-new-cli",
+    "title": "下一次请求重新启动 dppctl",
+    "summary": "Backend 每次调用都 Popen，CLI 再建立管理连接",
+    "symbol": "Backend.execute()",
+    "detail": "网关保留 CLI 路径和 daemon socket 地址。新请求重新启动 CLI，daemon 恢复监听后下一次请求便可通过同一路径连接。",
+    "file": "app/dppd-api/main.py",
+    "start": "command = [self.program, \"--json\", \"--socket\", self.control_socket, *arguments]",
+    "end": "raise Failure(503, \"backend_unavailable\") from None"
+  },
+  {
+    "id": "managed-health-reconnect-no-reply",
+    "title": "连接失败时网关报告暂不可用",
+    "summary": "CLI 没有产生 JSON 响应时返回 503",
+    "symbol": "Backend.execute()",
+    "detail": "连接错误发生时没有可校验的 JSON。网关用 503 和 backend_unavailable_state_unknown 表示这个查询结果，恢复后由下一次 HTTP 请求重新查询。",
+    "file": "app/dppd-api/main.py",
+    "start": "if not output:",
+    "end": "raise Failure(503, \"backend_unavailable_state_unknown\")"
+  },
+  {
+    "id": "managed-health-reconnect-recover-receipt",
+    "title": "daemon 启动时处理文件中的回执",
+    "summary": "已完成的回执保持原结果，尚在受理的回执标为取消",
+    "symbol": "dppd_flow_store_open()",
+    "detail": "读盘重建后，完成态回执随状态恢复。仍是 PENDING 的记录改为 DONE/-ECANCELED，并按需保存，客户端随后可以查到明确结果。",
+    "file": "lib/control/flow_store.c",
+    "start": "if (rc == 0 && state->requests != NULL) {",
+    "end": "rc = dppd_flow_state_write(s->path, s->guard, s->state);"
+  },
+  {
+    "id": "managed-health-reconnect-query-key",
+    "title": "沿同一个 client 和 sequence 查询",
+    "summary": "HTTP 取路径序号，client 仍来自已认证的身份",
+    "symbol": "Application.dispatch()",
+    "detail": "例如绑定同一 client 的令牌请求 GET /v1/requests/1，转换成同一个 request-get client 1。地址连接恢复后，查询仍使用原回执的键。",
+    "file": "app/dppd-api/main.py",
+    "start": "elif re.fullmatch(r\"/v1/requests/[0-9]+\", path):",
+    "end": "arguments = [\"request-get\", principal.client, integer(path.rsplit(\"/\", 1)[1], 1)]"
+  },
+  {
+    "id": "managed-health-reconnect-query-store",
+    "title": "存储层定位同一份回执",
+    "summary": "按请求键查回执，缺失时核对客户端最高序号",
+    "symbol": "dppd_flow_store_request_get()",
+    "detail": "找到记录便返回保存的结果。记录找不到时还会核对客户端最高序号，避免把已过期的序号当作新请求。",
+    "file": "lib/control/flow_store.c",
+    "start": "int slot = request_slot(s, key), rc = -ENOENT;",
+    "end": "return rc;"
+  },
+  {
+    "id": "managed-health-reconnect-test",
+    "title": "测试重启前后回执和规则版本一致",
+    "summary": "短暂返回 503，重启完成后原回执和 generation 保持一致",
+    "symbol": "m5_northbound.py",
+    "detail": "用例在已完成请求后停止 daemon，保持同一个网关进程运行。重启后查询原序号、重试原请求，再核对实际规则 generation。",
+    "file": "tests/integration/m5_northbound.py",
+    "start": "process.kill()",
+    "end": "report[\"steps\"].append(\"daemon_sigkill_replay_and_gateway_reconnect_without_duplicate_mutation\")"
+  }
+]

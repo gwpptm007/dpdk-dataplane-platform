@@ -428,8 +428,8 @@ int dppd_recovery_guard_read_locked(int fd, const char *path, struct dppd_recove
 }
 
 /**
- * 在持锁的同一个 inode 上完整写入并同步，避免 rename 后其他进程取得另一个文件锁
- * 中途失败或崩溃可能留下坏文件，下次必须拒绝启动，不把不完整写入当作清理成功
+ * 在持锁的原文件上写入新记录，fsync 成功后才更新内存
+ * 保存遇到错误时标记 faulted 并返回错误
  */
 static int save(struct dppd_recovery_guard *guard, const struct dppd_recovery_record *record)
 {
@@ -906,7 +906,7 @@ int dppd_recovery_guard_removed(struct dppd_recovery_guard *guard, uint64_t atte
     return save(guard, &next);
 }
 
-/** 清理确认同样先落盘再报告成功，失败时保留不确定状态，不能让后续安装继续 */
+/** 递增版本并清空端口、尝试和旧会话，保存成功后解除监护绑定 */
 static int clear_record(struct dppd_recovery_guard *guard)
 {
     struct dppd_recovery_record next = guard->record;
@@ -940,7 +940,7 @@ int dppd_recovery_guard_clean(struct dppd_recovery_guard *guard)
     return guard->writable ? clear_record(guard) : -EUCLEAN;
 }
 
-/** 离线工具持锁后还要核对精确版本，确认过的记录不能重复确认或覆盖新一轮安装 */
+/** 核对本次清理对应的保护记录版本，匹配后清空记录并保存 */
 int dppd_recovery_guard_acknowledge(struct dppd_recovery_guard *guard, uint64_t revision)
 {
     if (guard == NULL || guard->fd < 0)

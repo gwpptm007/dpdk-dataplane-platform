@@ -21,7 +21,7 @@ static void stop(int signal_number)
     stopped = 1;
 }
 
-/** 只有确认线程进度或停止等待超时才强制退出，其他设备错误仍执行正常的可确认清理 */
+/** -ETIMEDOUT → 尝试记录 worker_timeout → 立即退出，跳过可能释放线程借用对象的清理 */
 static void timeout_exit(int rc, struct dppd_flow_store *store)
 {
     if (rc != -ETIMEDOUT)
@@ -205,19 +205,19 @@ int dppd_managed_run(const struct dppd_config *config, struct dppd_recovery_scop
             rc = dppd_devices_poll_links(&runtime.devices);
         if (rc == 0) {
             rc = dppd_runtime_check_workers(&runtime);
-            /** 卡死线程仍可能持有读者和报文，立即退出交给监护重启，不等待或释放它借用的资源 */
+            /** 心跳超时立即退出，其他错误由下方的停机流程处理 */
             timeout_exit(rc, store);
         }
         if (rc != 0)
             break;
-        /** 任务在主循环推进，任何发布后的写盘失败都先停止读者，再开放恢复命令 */
+        /** 推进任务 → 配置未就绪则停止 worker → 管理面继续接收恢复命令 */
         (void)dppd_flow_store_process(store, dppd_monotonic_ms() * UINT64_C(1000000), 64);
         struct dppd_flow_store_status status;
         dppd_flow_store_status(store, &status);
         if (!status.ready && runtime.workers_started) {
             rc = stop_managed_workers(&runtime, store);
         } else if (status.ready && !runtime.workers_started) {
-            /** runtime 查软件规则表所用的指针不变，旧读者已全部注销，显式修复成功后允许重新启动软件转发 */
+            /** 修复后用现有的软件规则表重新启动 worker */
             rc = dppd_runtime_start(&runtime);
             timeout_exit(rc, store);
         }
@@ -226,7 +226,7 @@ int dppd_managed_run(const struct dppd_config *config, struct dppd_recovery_scop
             dppd_conntrack_gc(runtime.conntrack, dppd_monotonic_ms(), 256);
         if (rc == 0) {
             rc = dppd_management_poll(&server);
-            /** 在线 ND 更新需要等待 worker 退出，超时线程仍借用共享表，不能继续常规清理 */
+            /** 在线更新暂停 worker 时，等待超时也由主循环处理 */
             timeout_exit(rc, store);
         }
         if (rc == 0)

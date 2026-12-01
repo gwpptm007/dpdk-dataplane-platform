@@ -106,7 +106,7 @@ struct dppd_arp_status {
 struct dppd_arp_page {
     /** 与本次启动绑定，不能把旧进程的游标用于新进程 */
     uint64_t epoch;
-    /** 本页查询版本，继续查询时传回，用于检测分页过程中状态是否变化 */
+    /** 本页读取的 ARP 运行态版本，续页传回以检查版本是否仍匹配 */
     uint64_t revision;
     /** 本页最后一条记录的 ID，下次作为 after 传入；空页为 0 */
     uint64_t next_id;

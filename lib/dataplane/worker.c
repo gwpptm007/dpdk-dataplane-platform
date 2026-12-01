@@ -125,7 +125,7 @@ static void routed_decide(struct dppd_runtime *runtime, uint16_t ingress, int pa
 {
     dppd_pipeline_decide_counted(&runtime->snapshot, runtime->software_backend, runtime->ipv4_router, ingress, parsed,
         packet, decision, counts);
-    /** 缺静态 MAC 时查动态 ARP，取到 MAC 就继续转发，正在解析才标记 ARP_PENDING */
+    /** 找到动态 MAC → 检查出口，待解析 → 尝试暂存，其他错误 → 保留 NO_NEIGHBOR */
     if (packet->l3_type == DPPD_L3_IPV4) {
         if (runtime->arp == NULL)
             return;
@@ -341,7 +341,7 @@ static void process_batch(struct dppd_worker *worker, const struct dppd_port *in
         /** 逐包进入 packet_mbuf.c 提取报文头字段，burst 只批量收发，不省略逐包解析 */
         int parsed = dppd_packet_parse_mbuf(rx[i], &packet);
         packet.neighbor_retry = retry;
-        /** 隧道统计是外层中转观察，既不替换 ACL 字段，也不因内层错误改变已有放行结果 */
+        /** 隧道类型和错误分开计数，邻居等待包重试时跳过这组计数 */
         if (!retry) {
             delta.tunnel_vxlan_packets += packet.tunnel.type == DPPD_TUNNEL_VXLAN;
             delta.tunnel_geneve_packets += packet.tunnel.type == DPPD_TUNNEL_GENEVE;
@@ -386,8 +386,8 @@ static void process_batch(struct dppd_worker *worker, const struct dppd_port *in
             continue;
         }
         /**
-         * 未启用连接跟踪
-         *   → routed_decide → decision
+         * 两条路径都用外层解析结果和外层字段
+         * 未启用连接跟踪 → routed_decide → decision
          *
          * 启用连接跟踪
          *   → stateful_decide
@@ -566,17 +566,17 @@ static void process_batch(struct dppd_worker *worker, const struct dppd_port *in
         flush_egress(worker, &runtime->devices.ports[index], tx[index], tx_lengths[index], counts[index], &delta,
             &outputs[index]);
     /**
-     * 此时 delta 保存本批入口接收和处理中的丢弃统计，outputs 按出口保存发送及发送失败统计
-     * 先将 delta 记入入口网口，再将各 outputs 记入对应出口，并合并到 delta 供 worker 汇总
-     * 例：入口 0 收到 3 包，均送往出口 1，其中 2 包提交成功、1 包因发送队列未接收而丢弃
-     *   入口 0：RX 加 3；出口 1：TX 加 2、tx_queue_drops 加 1；worker 汇总包含这三项
+     * delta          → 入口网口，记录 RX、隧道统计和处理阶段的丢弃
+     * outputs[index] → 对应出口，记录 TX 和发送相关统计
+     * 网口 0 收到 3 包，全交给网口 1 的 TX，驱动只接收 2 包
+     * 网口 0：rx_packets +3；网口 1：tx_packets +2、tx_queue_drops +1
      */
     dppd_stats_add(&worker->port_stats[ingress - runtime->devices.ports], &delta);
     for (uint16_t index = 0; index < runtime->devices.nb_ports; ++index) {
         dppd_stats_add(&worker->port_stats[index], &outputs[index]);
         dppd_stats_accumulate(&delta, &outputs[index]);
     }
-    /** 每批只更新一次工作线程汇总，避免入口丢弃已累计而出口字节还没累计的额外窗口 */
+    /** 合并入口和各出口的增量后，再写入 worker 汇总 */
     dppd_stats_add(&worker->stats, &delta);
 }
 
@@ -711,7 +711,7 @@ int dppd_worker_main(void *arg)
          */
         dppd_software_backend_worker_quiescent(runtime->software_backend, worker->queue_id);
         dppd_ipv4_router_reader_quiescent(runtime->ipv4_router, worker->queue_id);
-        /** 快路径只读廉价计时器，每十毫秒才更新时间，空流量也持续证明线程前进 */
+        /** 每轮扫完网口后检查间隔，约 10 毫秒更新一次心跳，空轮询也更新 */
         uint64_t cycle = rte_get_timer_cycles();
         if (cycle - heartbeat_cycle >= heartbeat_interval) {
             atomic_store_explicit(&worker->heartbeat_ms, dppd_monotonic_ms(), memory_order_release);

@@ -51,6 +51,7 @@ static struct shared_object *find(struct dppd_flow_shared_counts *counts, uint64
     return NULL;
 }
 
+/** 按 ID 找到对象后再核对创建版本，同 ID 重建也会拒绝旧版本 */
 static bool exact(const struct shared_object *object, uint64_t generation)
 {
     return object != NULL && generation != 0 && generation != UINT64_MAX && object->info.spec.generation == generation;

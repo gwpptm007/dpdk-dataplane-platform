@@ -18,7 +18,7 @@ static void number(uint8_t *data, uint32_t *offset, uint64_t value)
     *offset += 8;
 }
 
-/** 复用规范规则编码，临时零版本独立记录，未使用的联合体和填充字节不参与请求比较 */
+/** 编码规则有效字段并保留零版本标记，供同编号重试比较 */
 static int rule_bytes(uint8_t *data, uint32_t *offset, const struct dppd_rule *input)
 {
     struct dppd_rule rule = *input;
@@ -40,6 +40,7 @@ static int rule_bytes(uint8_t *data, uint32_t *offset, const struct dppd_rule *i
     return rc;
 }
 
+/** 将操作、队列或预期版本及有效参数编码到 data，成功时通过 length 返回字节数 */
 int dppd_flow_request_encode(const struct dppd_flow_request *r, uint8_t *data, uint32_t *length)
 {
     if (r == NULL || data == NULL || length == NULL || r->key.client == 0 || r->key.sequence == 0 ||

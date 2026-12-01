@@ -1,0 +1,1172 @@
+[
+  {
+    "id": "stats-rx",
+    "title": "收到一批包，先记入口 RX",
+    "summary": "首轮处理累计接收包数和字节数",
+    "symbol": "process_batch()",
+    "detail": "例如队列 1 从网口 0 收到 3 个包，delta 记录 RX 加 3。等待邻居后重试处理同一包时，不重复计入 RX。",
+    "file": "lib/dataplane/worker.c",
+    "start": "delta.rx_packets = retry ? 0 : received;",
+    "end": "delta.rx_bytes += length;"
+  },
+  {
+    "id": "stats-tx",
+    "title": "按驱动接收的数量记出口 TX",
+    "summary": "发送 3 个，驱动接收 2 个，则 TX 加 2，TX 队列丢弃加 1",
+    "symbol": "flush_egress()",
+    "detail": "这里的 sent 是驱动接收的包数。若网口在提交前就不可用，整批走入口的 egress_drops，提交后驱动未接收的剩余包计入出口的 tx_queue_drops。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (worker_io_quiesced(worker) || !dppd_port_tx_available(egress)) {",
+    "end": "output->tx_queue_drops += count - sent;"
+  },
+  {
+    "id": "stats-record",
+    "title": "把统计写入各自的网口记录",
+    "summary": "delta 写入口，outputs 按出口写入，合并后再更新 worker 总计",
+    "symbol": "process_batch()",
+    "detail": "本例在队列 1 中，网口 0 记录 RX 加 3，网口 1 记录 TX 加 2 和 TX 队列丢弃加 1。入口记录通过网口对象在 devices.ports 数组中的位置定位。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_stats_add(&worker->port_stats[ingress - runtime->devices.ports], &delta);",
+    "end": "dppd_stats_add(&worker->stats, &delta);"
+  },
+  {
+    "id": "stats-args",
+    "title": "把网口和队列编号填进查询请求",
+    "summary": "stats 的位置参数按网口、队列排列，省略项按 all 处理",
+    "symbol": "build_request()",
+    "detail": "stats 0 1 只选网口 0 的队列 1。stats 0 选同一网口的所有队列，单独的 stats 选择所有网口和队列。",
+    "file": "app/dppctl/main.c",
+    "start": "if (argc >= 1 && argc <= 3 && strcmp(argv[0], \"stats\") == 0) {",
+    "end": "request->payload.stats_query.queue_id = (uint16_t)selector;"
+  },
+  {
+    "id": "stats-dispatch",
+    "title": "管理面转交运行时查询",
+    "summary": "按请求中的网口和队列计算，结果写入回复的 stats 字段",
+    "symbol": "dppd_flow_management_handle()",
+    "detail": "统一配置模式走这里。没有 runtime 可供查询时返回 -ENOTSUP。",
+    "file": "lib/management/flow_management.c",
+    "start": "case DPPD_MANAGEMENT_STATS_QUERY:",
+    "end": "request->payload.stats_query.queue_id, &response->payload.stats);"
+  },
+  {
+    "id": "stats-selectors",
+    "title": "核对编号是否存在",
+    "summary": "比较 port_id 和 queue_id，指定的网口或队列不存在就返回 -ENOENT",
+    "symbol": "dppd_runtime_stats_query()",
+    "detail": "这里核对的是实际编号。devices.ports[j] 的数组下标 j 和它的 port_id 是两个值，worker 数组位置与 worker 的 queue_id 也分别使用。",
+    "file": "lib/runtime/runtime.c",
+    "start": "bool has_port = port_id == DPPD_STATS_ALL;",
+    "end": "return -ENOENT;"
+  },
+  {
+    "id": "stats-sum",
+    "title": "筛选 worker 和网口，逐字段相加",
+    "summary": "按 queue_id 找 worker，按 port_id 找网口，再读取 port_stats[j]",
+    "symbol": "dppd_runtime_stats_query()",
+    "detail": "用 stats 0 1 查询本例时，读队列 1 对应 worker 的网口 0 记录。即使查询全网口、全队列，这条路径仍遍历各 worker 的网口记录逐项汇总。",
+    "file": "lib/runtime/runtime.c",
+    "start": "if (queue_id != DPPD_STATS_ALL && worker->queue_id != queue_id)",
+    "end": "dppd_stats_accumulate(total, &values);"
+  },
+  {
+    "id": "stats-response",
+    "title": "打印回复里已经汇总好的计数",
+    "summary": "dppctl 把 stats 字段显示成名称与数值",
+    "symbol": "print_response()",
+    "detail": "在本例的统计增量中，stats 0 1 对应 RX 加 3，stats 1 1 对应 TX 加 2 和 TX 队列丢弃加 1。实际命令显示累计值。",
+    "file": "app/dppctl/main.c",
+    "start": "case DPPD_MANAGEMENT_STATS_QUERY:",
+    "end": "DPPD_STATS_FIELDS(PRINT_STATS_FIELD)"
+  },
+  {
+    "id": "stats-managed-telemetry-entry",
+    "title": "找到受管遥测的命令注册项",
+    "summary": "受管模式把 /dppd/managed/stats 注册到 production.c 的 stats_callback",
+    "symbol": "dppd_production_start()",
+    "detail": "命令注册表把遥测命令名、帮助文字和回调绑定在一起。该入口可以按网口、队列查询。",
+    "file": "lib/observability/production.c",
+    "start": "{\"/dppd/managed/stats\", \"Packet counters. Optional: port,queue; 65535 selects all.\", stats_callback},",
+    "end": "{\"/dppd/managed/stats\", \"Packet counters. Optional: port,queue; 65535 selects all.\", stats_callback},"
+  },
+  {
+    "id": "stats-managed-telemetry-args",
+    "title": "按网口、队列顺序解析参数",
+    "summary": "参数为 port,queue，65535 代表该维度全部，省略参数时两个维度都查全部",
+    "symbol": "stats_callback()",
+    "detail": "遥测请求 /dppd/managed/stats,0,1 的参数部分是 0,1，与 dppctl stats 0 1 选择相同。提供参数时必须有两个逗号分隔的数字，多余字符返回 -EINVAL。",
+    "file": "lib/observability/production.c",
+    "start": "uint64_t port = DPPD_STATS_ALL, queue = DPPD_STATS_ALL;",
+    "end": "return -EINVAL;"
+  },
+  {
+    "id": "stats-managed-telemetry-read",
+    "title": "在锁内调用与 CLI 共用的筛选查询",
+    "summary": "读取选中的 worker 网口计数，由 dppd_runtime_stats_query 逐字段求和",
+    "symbol": "stats_callback()",
+    "detail": "publication_lock 保护 active 及其 runtime 引用，查询后先解锁再构建响应。锁不会暂停 worker 更新计数。active 为空时返回 -EAGAIN。",
+    "file": "lib/observability/production.c",
+    "start": "active == NULL ? -EAGAIN : dppd_runtime_stats_query(active->runtime, (uint16_t)port, (uint16_t)queue, &stats);",
+    "end": "pthread_mutex_unlock(&publication_lock);"
+  },
+  {
+    "id": "stats-managed-telemetry-output",
+    "title": "在计数旁附上选择范围和时间",
+    "summary": "返回 schema、sampled_ms、port、queue，以及查询得到的各项累计值",
+    "symbol": "stats_callback()",
+    "detail": "sampled_ms 在查询完成后取值。worker 仍在运行，各项计数是逐字段读取的。",
+    "file": "lib/observability/production.c",
+    "start": "ADD_U64(\"sampled_ms\", dppd_monotonic_ms());",
+    "end": "DPPD_STATS_FIELDS(ADD_STAT)"
+  },
+  {
+    "id": "stats-telemetry-entry",
+    "title": "找到普通遥测的命令注册项",
+    "summary": "普通模式把 /dppd/stats 注册到 telemetry.c 的 stats_callback",
+    "symbol": "dppd_telemetry_register()",
+    "detail": "两个文件的 stats_callback 是各自的静态函数。普通入口提供累计总计，注册项注明无参数。",
+    "file": "lib/observability/telemetry.c",
+    "start": "{\"/dppd/stats\", stats_callback, \"Aggregate software packet counters. No parameters.\"},",
+    "end": "{\"/dppd/stats\", stats_callback, \"Aggregate software packet counters. No parameters.\"},"
+  },
+  {
+    "id": "stats-telemetry-read",
+    "title": "普通入口读取所有 worker 的总计",
+    "summary": "拒绝非空参数，在 active.lock 内调用 dppd_runtime_stats_read，解锁后返回计数字段",
+    "symbol": "stats_callback()",
+    "detail": "active.lock 让 runtime 在读取期间保持有效。响应包含各项累计值，受管入口专有的 port、queue 和 sampled_ms 不在这份响应里。",
+    "file": "lib/observability/telemetry.c",
+    "start": "static int stats_callback(const char *command, const char *parameters, struct rte_tel_data *data)",
+    "end": "DPPD_STATS_FIELDS(ADD_STATS)"
+  },
+  {
+    "id": "stats-telemetry-worker-sum",
+    "title": "逐个读取 worker 自身的累计值",
+    "summary": "遍历所有 worker，读取各自的 stats 并逐字段求和",
+    "symbol": "dppd_runtime_stats_read()",
+    "detail": "9.1 的批处理已把入口和出口增量加进 worker 自身的总计。普通遥测从这里读取，受管遥测与 CLI 则走各 worker 的 port_stats[j]。",
+    "file": "lib/runtime/runtime.c",
+    "start": "dppd_stats_read(&runtime->workers[i].stats, &values);",
+    "end": "dppd_stats_accumulate(total, &values);"
+  },
+  {
+    "id": "stats-field-list",
+    "title": "把同一份字段清单交给不同操作",
+    "summary": "DPPD_STATS_FIELDS(F) 依次展开 F(rx_packets)、F(rx_bytes)、F(tx_packets) 等",
+    "symbol": "DPPD_STATS_FIELDS(F)",
+    "detail": "把 READ_FIELD 传给 F，就会生成逐字段读取的语句。把 ADD_FIELD 传给 F，就会按同一顺序生成逐字段累加的语句。这里只是在编译前展开宏。",
+    "file": "include/dppd/stats_values.h",
+    "start": "#define DPPD_STATS_FIELDS(F)  \\",
+    "end": "F(tx_queue_drops)         \\"
+  },
+  {
+    "id": "stats-atomic-fields",
+    "title": "每个共享计数器都是单独的原子字段",
+    "summary": "同一份字段清单在 dppd_worker_stats 中展开为多个独立原子变量",
+    "symbol": "dppd_worker_stats",
+    "detail": "例如 rx_packets 和 tx_packets 各有自己的 atomic_uint_fast64_t。查询把它们逐项复制到本地的 dppd_stats_values，再用于汇总或输出。",
+    "file": "include/dppd/stats.h",
+    "start": "struct dppd_worker_stats {",
+    "end": "} __rte_cache_aligned;"
+  },
+  {
+    "id": "stats-batch-writes",
+    "title": "批次结束时分次写入网口和 worker 计数",
+    "summary": "先更新入口计数，再更新各出口计数，最后写入 worker 自身的总计",
+    "symbol": "process_batch()",
+    "detail": "沿用网口 0 收 3 个包、网口 1 的驱动接收 2 个包的例子。一次查询既可能跨这些写入，也可能发生在一组累计字段逐项更新的过程中。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_stats_add(&worker->port_stats[ingress - runtime->devices.ports], &delta);",
+    "end": "dppd_stats_add(&worker->stats, &delta);"
+  },
+  {
+    "id": "stats-relaxed-add",
+    "title": "把批次增量逐字段原子累加",
+    "summary": "ADD_FIELD 对每个计数执行一次 relaxed 原子加法",
+    "symbol": "dppd_stats_add()",
+    "detail": "例如 ADD_FIELD(rx_packets) 把 delta->rx_packets 加到共享计数 stats->rx_packets。memory_order_relaxed 保留这次加法的原子性，其他字段仍各自独立更新。",
+    "file": "lib/observability/stats.c",
+    "start": "#define ADD_FIELD(field) atomic_fetch_add_explicit(&stats->field, delta->field, memory_order_relaxed);",
+    "end": "DPPD_STATS_FIELDS(ADD_FIELD)"
+  },
+  {
+    "id": "stats-relaxed-read",
+    "title": "逐字段读取时可能碰上 worker 记完一批",
+    "summary": "每次 atomic_load 读取一个完整计数，下一项可以在另一个时刻读到",
+    "symbol": "dppd_stats_read()",
+    "detail": "例如 worker 总计原为 RX 100、TX 80，本批增加 RX 3、TX 2。查询先读到 RX 100，worker 随后更新两项，查询再读到 TX 82，于是可能得到 RX 100、TX 82。",
+    "file": "lib/observability/stats.c",
+    "start": "#define READ_FIELD(field) values->field = atomic_load_explicit(&stats->field, memory_order_relaxed);",
+    "end": "DPPD_STATS_FIELDS(READ_FIELD)"
+  },
+  {
+    "id": "stats-sample-time",
+    "title": "读完并汇总计数后才记录 sampled_ms",
+    "summary": "受管遥测先返回筛选查询中的累计值，再给这批结果附上输出前取得的时间",
+    "symbol": "stats_callback()",
+    "detail": "publication_lock 保护读取期间借用的 runtime。worker 仍会更新计数，返回值中的 sampled_ms 是汇总结束后取的时间，各字段自有各自的读取时点。",
+    "file": "lib/observability/production.c",
+    "start": "active == NULL ? -EAGAIN : dppd_runtime_stats_query(active->runtime, (uint16_t)port, (uint16_t)queue, &stats);",
+    "end": "ADD_U64(\"sampled_ms\", dppd_monotonic_ms());"
+  },
+  {
+    "id": "stats-log-option",
+    "title": "从 --stats-ms 取得周期设置",
+    "summary": "值以毫秒计，默认 1000，命令行至少传 100",
+    "symbol": "dppd_config_parse()",
+    "detail": "例如 --stats-ms 1000 表示至少经过 1000 毫秒才尝试写下一条周期统计。每次实际写出的时间还取决于主循环何时执行检查。",
+    "file": "lib/runtime/config.c",
+    "start": "if (parse_u32(optarg, 100, UINT32_MAX, &cfg->stats_period_ms) != 0)",
+    "end": "break;"
+  },
+  {
+    "id": "stats-log-poll",
+    "title": "受管主循环传入当前单调时间",
+    "summary": "主循环调用 dppd_production_poll，把 dppd_monotonic_ms() 作为 now_ms",
+    "symbol": "dppd_managed_run()",
+    "detail": "周期检查跟着主循环执行。它可能到 11200 毫秒才检查出距上一条 10000 毫秒的记录已经够 1000 毫秒。",
+    "file": "lib/runtime/managed.c",
+    "start": "rc = dppd_production_poll(production, dppd_monotonic_ms());",
+    "end": "struct timespec pause = {.tv_nsec = 10000000L};"
+  },
+  {
+    "id": "stats-log-due",
+    "title": "到了周期才读取所有 worker 的总计",
+    "summary": "打开统计且 now_ms - logged_ms >= interval 时，汇总 worker->stats",
+    "symbol": "dppd_production_poll()",
+    "detail": "这里调用 dppd_runtime_stats_read，取得所有 worker 的累计值。按网口和队列筛选的 dppctl stats 使用另一条查询路径。",
+    "file": "lib/observability/production.c",
+    "start": "if (p->runtime->config.stats_period_ms != 0 && now_ms - p->logged_ms >= interval) {",
+    "end": "dppd_runtime_stats_read(p->runtime, &stats);"
+  },
+  {
+    "id": "stats-log-schema",
+    "title": "写出带时间和累计包数的 JSON 日志",
+    "summary": "event=stats 包含 monotonic_ms、revision、rx_packets、tx_packets 和 rule_drops",
+    "symbol": "dppd_production_poll()",
+    "detail": "monotonic_ms 填入本轮检查传进来的 now_ms。调用 emit_log 尝试写日志后，logged_ms 就更新为 now_ms，下一次检查从这里算间隔。",
+    "file": "lib/observability/production.c",
+    "start": "\"{\\\"schema\\\":1,\\\"component\\\":\\\"dppd\\\",\\\"event\\\":\\\"stats\\\",\\\"monotonic_ms\\\":%\" PRIu64",
+    "end": "p->logged_ms = now_ms;"
+  },
+  {
+    "id": "stats-log-write",
+    "title": "日志写不完整时累计丢日志数",
+    "summary": "格式化结果装不下缓冲区时跳过写入，写失败或少写字节也计为丢日志",
+    "symbol": "emit_log()",
+    "detail": "格式化长度必须小于缓冲区容量。发现日志缺失时，后两条可用记录之间的时间差可能长于配置周期。",
+    "file": "lib/observability/production.c",
+    "start": "if (length > 0 && (size_t)length < capacity && fstat(STDERR_FILENO, &status) == 0) {",
+    "end": "atomic_fetch_add_explicit(&log_dropped, 1, memory_order_relaxed);"
+  },
+  {
+    "id": "stats-log-rate",
+    "title": "拿两条日志的累计差算平均每秒包数",
+    "summary": "时间从 10000 到 11200 毫秒，RX 增 600、TX 增 480，对应 500 和 400 包/秒",
+    "symbol": "dppd_production_poll()",
+    "detail": "取同一次进程运行中的两条日志。实际经过 1.2 秒，因此 RX 为 (1600−1000)÷1.2，TX 为 (1380−900)÷1.2。这一步由读日志的人计算，程序只写时间和累计计数。",
+    "file": "lib/observability/production.c",
+    "start": "now_ms, status.service.revision, stats.rx_packets, stats.tx_packets, stats.rule_drops);",
+    "end": "emit_log(line, length, sizeof(line));"
+  },
+  {
+    "id": "stats-worker-entry",
+    "title": "找到受管 worker 遥测入口",
+    "summary": "请求 /dppd/managed/worker,1 查询队列 1 的 worker",
+    "symbol": "dppd_production_start()",
+    "detail": "端点把命令名注册到 worker_callback，要求带一个队列编号。",
+    "file": "lib/observability/production.c",
+    "start": "{\"/dppd/managed/worker\", \"Worker heartbeat and NUMA placement. Required: queue_id.\", worker_callback},",
+    "end": "{\"/dppd/managed/worker\", \"Worker heartbeat and NUMA placement. Required: queue_id.\", worker_callback},"
+  },
+  {
+    "id": "stats-worker-map",
+    "title": "初始化时把队列号设成 worker 下标",
+    "summary": "queue_id 等于 worker_index，lcore_id 和 socket_id 来自选中的核",
+    "symbol": "dppd_runtime_init()",
+    "detail": "队列 1 放在 workers[1]。它实际运行在哪个核，查看同一条记录的 lcore_id。初始化时心跳为 0。",
+    "file": "lib/runtime/runtime.c",
+    "start": "struct dppd_worker *worker = &runtime->workers[worker_index];",
+    "end": "atomic_init(&worker->heartbeat_ms, 0);"
+  },
+  {
+    "id": "stats-worker-lookup",
+    "title": "检查参数后取出队列对应的 worker",
+    "summary": "先解析单个队列号，再在锁内确认运行实例和队列下标有效",
+    "symbol": "worker_callback()",
+    "detail": "参数不合法返回 -EINVAL。实例尚未绑定时返回 -EAGAIN，队列超出 worker 数量返回 -ENOENT。",
+    "file": "lib/observability/production.c",
+    "start": "static int worker_callback(const char *command, const char *parameters, struct rte_tel_data *data)",
+    "end": "const struct dppd_worker *worker = &active->runtime->workers[queue];"
+  },
+  {
+    "id": "stats-worker-heartbeat-start",
+    "title": "注册读者后先写首个心跳，再进入 RUNNING",
+    "summary": "worker 完成读者注册后发布 heartbeat_ms 和运行状态",
+    "symbol": "dppd_worker_main()",
+    "detail": "起始心跳用单调毫秒时间。此后循环用计时器周期判断距上次更新时间是否约满 10 毫秒。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (runtime->ipv4_router != NULL && dppd_ipv4_router_reader_register(runtime->ipv4_router, worker->queue_id) != 0) {",
+    "end": "uint64_t heartbeat_interval = rte_get_timer_hz() / 100U;"
+  },
+  {
+    "id": "stats-worker-heartbeat-loop",
+    "title": "没有包时也会在循环末尾更新心跳",
+    "summary": "扫完网口、报告读者进度后，只按经过的时间决定是否更新",
+    "symbol": "dppd_worker_main()",
+    "detail": "收发速率为零时，观察同一个 worker 的 heartbeat_ms 是否推进。循环仍在跑时，即使这一轮没有收到报文，也会按时到这里检查心跳。",
+    "file": "lib/dataplane/worker.c",
+    "start": "for (i = 0; i < runtime->devices.nb_ports; ++i)",
+    "end": "heartbeat_cycle = cycle;"
+  },
+  {
+    "id": "stats-worker-monitored",
+    "title": "主循环发布当前是否监测心跳超时",
+    "summary": "worker 已启动、未请求停止且设备未暂停收发时，monitored 才为真",
+    "symbol": "dppd_production_poll()",
+    "detail": "遥测回调读取主循环发布的 monitored。计划停止或设备进入收发暂停后，主循环下一次发布会关闭这项监测。",
+    "file": "lib/observability/production.c",
+    "start": "p->monitored = p->runtime->workers_started &&",
+    "end": "pthread_mutex_unlock(&publication_lock);"
+  },
+  {
+    "id": "stats-worker-stalled",
+    "title": "同时看 state、心跳年龄和 stalled",
+    "summary": "监测已开启且阈值非零时，心跳为零或年龄严格超过阈值才报卡住",
+    "symbol": "worker_callback()",
+    "detail": "阈值为 5000 毫秒，心跳为 7000 时，当前时间 12000 的年龄是 5000，stalled 为 0。到 12001 才为 1。监测关闭时，旧心跳也会返回 stalled=0，需要结合 state 读。",
+    "file": "lib/observability/production.c",
+    "start": "uint64_t heartbeat = atomic_load_explicit(&worker->heartbeat_ms, memory_order_acquire);",
+    "end": "ADD_INT(\"stalled\", stalled);"
+  },
+  {
+    "id": "stats-worker-timeout-check",
+    "title": "运行时检查独立决定是否报超时错误",
+    "summary": "dppd_runtime_check_workers 调用实时检查，超时则返回 -ETIMEDOUT",
+    "symbol": "dppd_runtime_check_workers()",
+    "detail": "这里直接看运行时的启动、停止和设备状态。上面的遥测读取已发布的 monitored 并返回诊断字段，回调本身只读。",
+    "file": "lib/runtime/runtime.c",
+    "start": "if (dppd_runtime_worker_stalled(runtime, i, dppd_monotonic_ms()))",
+    "end": "return heartbeat == 0 || (now_ms >= heartbeat && now_ms - heartbeat > runtime->config.worker_timeout_ms);"
+  },
+  {
+    "id": "stats-timeout-poll",
+    "title": "受管主循环每轮主动检查 worker",
+    "summary": "检查实时运行状态，拿到返回值后立即交给 timeout_exit",
+    "symbol": "dppd_managed_run()",
+    "detail": "上一节的遥测只读状态。真正决定是否退出的是受管主循环，即使没人查询遥测也会检查。",
+    "file": "lib/runtime/managed.c",
+    "start": "rc = dppd_runtime_check_workers(&runtime);",
+    "end": "if (rc != 0)"
+  },
+  {
+    "id": "stats-timeout-live",
+    "title": "区分异常结束和心跳超时",
+    "summary": "STARTING 或 RUNNING 的 worker 心跳超时返回 -ETIMEDOUT",
+    "symbol": "dppd_runtime_check_workers()",
+    "detail": "读到其他线程状态时，先重新确认停止请求和设备状态。正常停止时返回 0，否则返回 -EIO，交给主循环的普通错误路径。",
+    "file": "lib/runtime/runtime.c",
+    "start": "if (state != DPPD_WORKER_STARTING && state != DPPD_WORKER_RUNNING) {",
+    "end": "return -ETIMEDOUT;"
+  },
+  {
+    "id": "stats-timeout-stop",
+    "title": "请求停止后等待收回 worker",
+    "summary": "先设置停止请求，再等待已提交到 EAL 的任务返回",
+    "symbol": "dppd_runtime_stop_workers()",
+    "detail": "这是第二条可能得到超时的路径。停止标志只是一条通知，主线程仍要确认 worker 已经返回。",
+    "file": "include/dppd/runtime.h",
+    "start": "static inline int dppd_runtime_stop_workers(struct dppd_runtime *runtime)",
+    "end": "return dppd_runtime_wait(runtime);"
+  },
+  {
+    "id": "stats-timeout-wait",
+    "title": "停止等待也有超时上限",
+    "summary": "已提交的 lcore 仍在 RUNNING 且等待超出阈值时，返回 -ETIMEDOUT",
+    "symbol": "dppd_runtime_wait()",
+    "detail": "预算从整个等待函数进入时开始。未超时时要调用 rte_eal_wait_lcore 收回任务，不能仅凭 worker 写出的状态认定已返回。",
+    "file": "lib/runtime/runtime.c",
+    "start": "if (!worker->launched)",
+    "end": "worker->launched = false;"
+  },
+  {
+    "id": "stats-timeout-stop-result",
+    "title": "停止等待的结果也进入超时出口",
+    "summary": "受管停止包装函数把等待结果交给同一个 timeout_exit",
+    "symbol": "stop_managed_workers()",
+    "detail": "正常退出或暂停 worker 时都可能走到这里。等待返回 -ETIMEDOUT 会直接进入失败退出，其余结果由调用方处理。",
+    "file": "lib/runtime/managed.c",
+    "start": "static int stop_managed_workers(struct dppd_runtime *runtime, struct dppd_flow_store *store)",
+    "end": "return rc;"
+  },
+  {
+    "id": "stats-timeout-exit",
+    "title": "遇到 ETIMEDOUT，记录事件后立即退出",
+    "summary": "尝试写 worker_timeout 事件，再调用 _Exit(EXIT_FAILURE) 结束整个进程",
+    "symbol": "timeout_exit()",
+    "detail": "超时的 worker 仍可能持有共享表的读者或报文。继续清理会有风险，所以进程在这里失败退出。其他返回值会从这个函数直接返回。",
+    "file": "lib/runtime/managed.c",
+    "start": "static void timeout_exit(int rc, struct dppd_flow_store *store)",
+    "end": "_Exit(EXIT_FAILURE);"
+  },
+  {
+    "id": "stats-timeout-event",
+    "title": "找到 worker_timeout 日志的字段",
+    "summary": "把事件枚举转为名称，并写入单调时间、配置修订号和错误码",
+    "symbol": "dppd_production_log()",
+    "detail": "事件名称表示受管进程已进入超时退出分支。日志写入只是一次尝试，输出失败也不会拦住后续的 _Exit。",
+    "file": "lib/observability/production.c",
+    "start": "void dppd_production_log(enum dppd_production_event event, int error, uint64_t revision)",
+    "end": "emit_log(line, length, sizeof(line));"
+  },
+  {
+    "id": "stats-timeout-cleanup",
+    "title": "worker 返回后才走常规清理",
+    "summary": "停止遥测、归还等待包，随后解除引用并释放运行资源",
+    "symbol": "dppd_managed_run()",
+    "detail": "正常停机先关闭管理入口并等待 worker 返回，随后停止遥测、归还等待包和销毁运行资源。超时出口会立即结束进程。",
+    "file": "lib/runtime/managed.c",
+    "start": "int drained = dppd_flow_management_drain(flows);",
+    "end": "if (dppd_runtime_destroy(&runtime) != 0)"
+  },
+  {
+    "id": "stats-scope-spawn",
+    "title": "监护进程先启动监控，再启动业务子进程",
+    "summary": "监控会话就绪后，处理旧控制 socket，再启动业务进程",
+    "symbol": "run()",
+    "detail": "dppd_scope 将业务进程作为 DPPD_SCOPE_BUSINESS 角色管理，记住对应子进程。首次启动和恢复后的再次启动都用循环开头的这几行。",
+    "file": "app/dppd_scope/main.c",
+    "start": "int rc = start_monitor(manager);",
+    "end": "struct actor *business = &manager->actors[DPPD_SCOPE_BUSINESS - 1];"
+  },
+  {
+    "id": "stats-scope-business-mode",
+    "title": "查看监护启动的业务进程用哪份配置",
+    "summary": "dppd_scope 给业务子进程传入 --state-path 和本次监控会话",
+    "symbol": "exec_actor()",
+    "detail": "这里给 dppd 传入 --state-path，进入普通启动路径。9.6 讲的 --flow-state 对应受管启动路径。本节看监护进程怎样处理自己启动的业务子进程异常退出。",
+    "file": "app/dppd_scope/main.c",
+    "start": "char *arguments[] = {executable, lcores, \"--main-lcore=0\", \"--no-huge\", \"--no-pci\", \"-m\", \"64\",",
+    "end": "execv(executable, arguments);"
+  },
+  {
+    "id": "stats-scope-waitpid",
+    "title": "收取业务子进程的退出状态",
+    "summary": "waitpid 使用 WNOHANG，收到 PID 后保存状态并标记任务已结束",
+    "symbol": "pump()",
+    "detail": "子进程还在运行时 waitpid 返回 0，监护进程继续处理其他事件。收到退出状态后，scope-exit 日志记录的是 waitpid 返回的原始状态，下一步再用宏解码。",
+    "file": "app/dppd_scope/main.c",
+    "start": "pid_t ended = waitpid(actor->pid, &actor->status, WNOHANG);",
+    "end": "printf(\"scope-exit role=%u pid=%u status=%d\\n\", i + 1, (unsigned int)actor->pid, actor->status);"
+  },
+  {
+    "id": "stats-scope-exit-result",
+    "title": "按退出结果决定是否恢复重启",
+    "summary": "收到停止请求或正常退出码为 0 时结束，异常退出最多尝试重启 3 次",
+    "symbol": "run()",
+    "detail": "主循环自身出错也会退出。业务子进程非零退出或被信号结束时，前三次可进入恢复，第四次返回 -ELOOP。",
+    "file": "app/dppd_scope/main.c",
+    "start": "if (rc != 0 || stopping)",
+    "end": "rc = -ELOOP;"
+  },
+  {
+    "id": "stats-scope-recover",
+    "title": "有残留就启动清理进程，返回后重新核对记录",
+    "summary": "清理子进程返回后再读保护记录，只有干净时才走后续重启",
+    "symbol": "recover()",
+    "detail": "保护记录中的 count 或 attempt_count 非零时，启动清理子进程并等它返回。这层循环有独立的次数限制，仍有残留时，只在代码允许再次尝试的条件下继续。",
+    "file": "app/dppd_scope/main.c",
+    "start": "for (unsigned int attempt = 0; attempt < 3 && !stopping; ++attempt) {",
+    "end": "bool retry ="
+  },
+  {
+    "id": "stats-scope-restart",
+    "title": "恢复成功后结束旧监控，启动新监控",
+    "summary": "按 recover、stop_monitor、start_monitor 的顺序执行，每一步成功才进入下一步",
+    "symbol": "run()",
+    "detail": "scope-replay 记录新的监控会话已就绪。新业务进程会在下一轮循环才启动。恢复失败或监控启动失败时，循环结束。",
+    "file": "app/dppd_scope/main.c",
+    "start": "rc = recover(manager);",
+    "end": "printf(\"scope-replay epoch=%\" PRIu64 \" snapshot=%s\\n\", manager->epoch, manager->snapshot);"
+  },
+  {
+    "id": "stats-scope-monitor",
+    "title": "等待新监控会话通过检查",
+    "summary": "递增 epoch，创建新的会话路径，等记录上锁且监控 PID 和 ACTIVE 状态匹配",
+    "symbol": "start_monitor()",
+    "detail": "监护进程等新监控真正发布 ACTIVE 后才继续。这样下一次业务启动会绑定新的监控会话。",
+    "file": "app/dppd_scope/main.c",
+    "start": "manager->epoch++;",
+    "end": "record.state == DPPD_MONITOR_ACTIVE && record.pid == (uint32_t)monitor->pid)"
+  },
+  {
+    "id": "stats-scope-control-socket",
+    "title": "下一轮先核对旧控制 socket，再启动业务进程",
+    "summary": "路径不存在可继续，存在时只删除属于本次授权用户的 socket",
+    "symbol": "remove_control()",
+    "detail": "普通文件或所有者不匹配会返回 -ESTALE，本轮不会再调用 spawn。路径处理成功后回到 run 的业务启动分支。",
+    "file": "app/dppd_scope/main.c",
+    "start": "static int remove_control(const struct manager *manager)",
+    "end": "return unlink(manager->control) == 0 ? 0 : -errno;"
+  },
+  {
+    "id": "stats-recovery-open",
+    "title": "先打开并锁住现有保护记录",
+    "summary": "遇到 EBUSY 时继续处理监护事件，在 3 秒期限内重试读取",
+    "symbol": "recovery_state()",
+    "detail": "传入 NULL 表示读取已有文件。文件锁被占用时继续调用 pump；其他打开错误直接交回上层。成功持锁后才能读取版本和记录内容。",
+    "file": "app/dppd_scope/main.c",
+    "start": "uint64_t deadline = now_ms() + 3000;",
+    "end": "} while (rc == 0 && now_ms() < deadline);"
+  },
+  {
+    "id": "stats-recovery-record",
+    "title": "分清端口条目和操作记录",
+    "summary": "count 对应 ports，attempt_count 对应 attempts",
+    "symbol": "dppd_recovery_record",
+    "detail": "ports 记录可能涉及过驱动对象的端口，attempts 记录单次操作及其阶段。一个端口可对应多条操作记录，记录条数也不等于当前残留对象数。",
+    "file": "include/dppd/recovery_guard.h",
+    "start": "struct dppd_recovery_record {",
+    "end": "struct dppd_recovery_attempt attempts[DPPD_RECOVERY_ATTEMPT_LIMIT];"
+  },
+  {
+    "id": "stats-recovery-intent",
+    "title": "在操作前保存一条 INTENT",
+    "summary": "记录操作编号、端口和初始阶段，再写回保护文件",
+    "symbol": "begin_attempt()",
+    "detail": "有可复用的已删除槽位时直接复用，否则才增加 attempt_count。即使之后来不及记录执行结果，恢复流程也能从已保存的 INTENT 知道还有一项需要核对。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "if (slot == next.attempt_count)",
+    "end": "int rc = save(guard, &next);"
+  },
+  {
+    "id": "stats-recovery-dirty",
+    "title": "两个计数都为零，保护记录才算干净",
+    "summary": "读取 revision，count 或 attempt_count 非零就置 dirty",
+    "symbol": "recovery_state()",
+    "detail": "revision 用来对应本轮清理要处理的记录。没能打开有效记录时返回错误，不能按干净处理。",
+    "file": "app/dppd_scope/main.c",
+    "start": "if (rc == 0 && guard->fd >= 0) {",
+    "end": "dppd_recovery_guard_close(guard);"
+  },
+  {
+    "id": "stats-recovery-child",
+    "title": "有待核对记录时启动清理子进程",
+    "summary": "把刚读到的 revision 交给清理子进程，等待期限为 30 秒",
+    "symbol": "recover()",
+    "detail": "记录已干净时直接返回。否则启动清理子进程，等待出错就返回该错误；子进程退出后继续核对保护记录。",
+    "file": "app/dppd_scope/main.c",
+    "start": "int rc = recovery_state(manager, &revision, &dirty);",
+    "end": "rc = recovery_state(manager, &revision, &dirty);"
+  },
+  {
+    "id": "stats-recovery-clear",
+    "title": "清理确认后，把干净状态写回文件",
+    "summary": "推进 revision，清零端口和操作记录，再保存",
+    "symbol": "clear_record()",
+    "detail": "这一步把 count 和 attempt_count 都清为零。监护进程要重新持锁读到这个结果，才能进入业务重启流程。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "next.count = 0;",
+    "end": "int rc = save(guard, &next);"
+  },
+  {
+    "id": "stats-recovery-retry",
+    "title": "复查仍不干净时，再看清理进程的退出状态",
+    "summary": "退出码 75 或被 SIGKILL 终止才有资格重试，本轮最多启动三次清理",
+    "symbol": "recover()",
+    "detail": "复查读到干净记录时返回成功。记录仍不干净且退出状态不可重试时返回 EUCLEAN；清理次数耗尽返回 EAGAIN，收到停止请求时返回 ECANCELED。",
+    "file": "app/dppd_scope/main.c",
+    "start": "int status = manager->actors[DPPD_SCOPE_RECOVERY - 1].status;",
+    "end": "return stopping ? -ECANCELED : -EAGAIN;"
+  },
+  {
+    "id": "stats-recovery-gate",
+    "title": "恢复成功，才接回业务重启流程",
+    "summary": "recover 返回 0 后，停止旧监控并启动新监控",
+    "symbol": "run()",
+    "detail": "恢复出错时不会启动新一轮业务。通过后还要等新监控就绪，下一轮才重新启动 dppd。",
+    "file": "app/dppd_scope/main.c",
+    "start": "rc = recover(manager);",
+    "end": "rc = start_monitor(manager);"
+  },
+  {
+    "id": "stats-cleanup-observe",
+    "title": "先重新观察对象，再打开进度日志",
+    "summary": "根据当前观察结果生成计划，然后读取本轮清理的日志",
+    "symbol": "dppd_recovery_cleanup()",
+    "detail": "清理进程重新启动时也先走这一步。后续用观察结果和旧进度一起判断每条记录，日志不替代本轮观察。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "rc = inventory_record(guard, &monitor, scope, inventory);",
+    "end": "rc = dppd_cleanup_journal_open(&journal, guard, scope);"
+  },
+  {
+    "id": "stats-cleanup-journal-open",
+    "title": "按当前保护记录找到对应的进度日志",
+    "summary": "取保护记录的版本和尝试编号，缺少对应日志时从 PENDING 开始",
+    "symbol": "dppd_cleanup_journal_open()",
+    "detail": "日志有自己的进度序号，但对应一版固定的保护记录。初次打开时各条均为 PENDING；已有文件时继续检查后再加载旧状态。",
+    "file": "lib/control/cleanup_journal.c",
+    "start": "journal->recovery_device = info.st_dev;",
+    "end": "return errno == ENOENT ? save(journal) : -errno;"
+  },
+  {
+    "id": "stats-cleanup-journal-load",
+    "title": "核对记录身份，再读回每条进度",
+    "summary": "检查绑定信息、校验和以及各槽位的尝试编号和状态",
+    "symbol": "dppd_cleanup_journal_open()",
+    "detail": "只有通过检查的旧进度才能续用。记录不匹配或内容不合法时返回错误，不会把那些状态当成本轮的既有进度。",
+    "file": "lib/control/cleanup_journal.c",
+    "start": "if (memcmp(bytes, canonical, 20) != 0 || get_u32_le(bytes + 20) != checksum(bytes) ||",
+    "end": "journal->entries[i].error = error;"
+  },
+  {
+    "id": "stats-cleanup-prior-removed",
+    "title": "读到 REMOVED 仍要对照当前观察",
+    "summary": "已经标记完成的条目，如果仍观察到对应对象，就返回 EUCLEAN",
+    "symbol": "dppd_recovery_cleanup()",
+    "detail": "只在本轮观察也找不到对应对象时跳过该条。进度和实际状态冲突时中止，避免错误确认整轮清理。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "if (journal.entries[i].state == DPPD_CLEANUP_REMOVED) {",
+    "end": "continue;"
+  },
+  {
+    "id": "stats-cleanup-mark-deleting",
+    "title": "先保存 DELETING，再执行删除",
+    "summary": "本轮仍匹配到待清理对象时，写入删除中状态，再进入删除流程",
+    "symbol": "dppd_recovery_cleanup()",
+    "detail": "DELETING 只说明已经开始处理这一条。即使上一轮留下此状态，是否还要删除仍由本轮观察决定。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "if (rc == 0 && entry->reason == DPPD_PLAN_MATCH) {",
+    "end": "&inspections[entry->matched_port].filters[entry->matched_filter]);"
+  },
+  {
+    "id": "stats-cleanup-save",
+    "title": "进度更新要同步到文件和目录",
+    "summary": "写临时文件后同步内容，再替换日志路径并同步目录",
+    "symbol": "save()",
+    "detail": "DELETING、FAILED 和 REMOVED 的更新都走同一保存函数。保存报告失败时，上层停止推进本轮清理。",
+    "file": "lib/control/cleanup_journal.c",
+    "start": "if (fsync(fd) != 0) {",
+    "end": "rc = fsync(directory) == 0 ? 0 : -errno;"
+  },
+  {
+    "id": "stats-cleanup-mark-removed",
+    "title": "实际确认对象已不在，才保存 REMOVED",
+    "summary": "删除失败记录 FAILED，成功后重新观察，确认已处理才记录 REMOVED",
+    "symbol": "dppd_recovery_cleanup()",
+    "detail": "例如上次停在 DELETING，但本轮观察已经找不到该对象，就跳过删除并继续确认。这样能补上已经删除、尚未写入 REMOVED 的记录。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "if (removed != 0) {",
+    "end": "rc = dppd_cleanup_journal_set(&journal, i, DPPD_CLEANUP_REMOVED, 0);"
+  },
+  {
+    "id": "stats-cleanup-final",
+    "title": "整轮核对通过后，才确认保护记录已清理",
+    "summary": "重新观察，确认无待清理对象且所有进度均为 REMOVED，再按本轮版本确认",
+    "symbol": "dppd_recovery_cleanup()",
+    "detail": "单条处理完成还会留下本轮保护记录。通过最后一轮检查后才调用 dppd_recovery_guard_acknowledge，把清理结果交回上一节的重启判断。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "stage = \"final-inventory\";",
+    "end": "rc = dppd_recovery_guard_acknowledge(guard, journal.revision);"
+  },
+  {
+    "id": "stats-inventory-ports",
+    "title": "先确定本轮要查哪些网口",
+    "summary": "从保护记录起步，补上监护已登记但保护记录中没有的网口",
+    "symbol": "inventory_record()",
+    "detail": "即使某个网口还没有操作记录，也纳入盘点。这样能用整个范围的观察结果判断本轮清理是否有足够依据。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "*inventory = guard->record;",
+    "end": "port->identity = *identity;"
+  },
+  {
+    "id": "stats-inventory-observe",
+    "title": "逐个检查网口，确认观察过程有效",
+    "summary": "打开观察，再逐口读取对象，最后核对观察期间的状态",
+    "symbol": "observe()",
+    "detail": "自动清理要求清单里的网口都能读取且仍在。若网口 0 读到空列表，网口 1 却读失败，本轮在生成计划前就返回错误。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "int rc = dppd_recovery_watch_open(&watch, inventory);",
+    "end": "rc = dppd_recovery_watch_check(&watch);"
+  },
+  {
+    "id": "stats-inventory-complete",
+    "title": "汇总盘点完整性",
+    "summary": "观察没有报错，并且每个网口的检查都完整，整个盘点才完整",
+    "symbol": "dppd_recovery_plan_build()",
+    "detail": "这里记的是证据能否支持下一步判断。任意一个网口的检查不完整，都会让 inventory_complete 为假。",
+    "file": "lib/control/recovery_plan.c",
+    "start": "plan->inventory_complete = observation_error == 0;",
+    "end": "plan->inventory_complete &= complete;"
+  },
+  {
+    "id": "stats-inventory-count-matches",
+    "title": "在整个盘点范围统计匹配数",
+    "summary": "按尝试记录中的标识汇总匹配，恰好一条时才保留其位置",
+    "symbol": "locate_token()",
+    "detail": "匹配数为 0 可以表示没有找到对象，也可能是部分网口没有观察结果。下一个步骤会先检查完整性，再解释这个数量。",
+    "file": "lib/control/recovery_plan.c",
+    "start": "++entry->token_matches;",
+    "end": "entry->matched_port = entry->matched_filter = UINT32_MAX;"
+  },
+  {
+    "id": "stats-inventory-absent",
+    "title": "先过完整性检查，再判定对象是否缺失",
+    "summary": "对符合前置条件的待核对记录，盘点不完整时判为 INCOMPLETE，完整且匹配数为 0 时判为 TOKEN_ABSENT",
+    "symbol": "classify()",
+    "detail": "具备完整证据后，零条匹配可以确认对象已不存在。多条匹配或者唯一匹配出现在别的网口，都会给出明确的拒绝原因。",
+    "file": "lib/control/recovery_plan.c",
+    "start": "if (attempt->expected.version != 1)",
+    "end": "return DPPD_PLAN_WRONG_PORT;"
+  },
+  {
+    "id": "stats-inventory-content",
+    "title": "找到唯一对象后，还要比对内容和范围",
+    "summary": "核对预期内容和归属范围，通过后才标记 MATCH",
+    "symbol": "classify()",
+    "detail": "这一步处理已经定位到正确网口的对象。如果内容或归属范围的证据有误，就保留相应原因，让上层停止自动清理。",
+    "file": "lib/control/recovery_plan.c",
+    "start": "const struct dppd_recovery_filter *filter = &inspections[entry->matched_port].filters[entry->matched_filter];",
+    "end": "return DPPD_PLAN_MATCH;"
+  },
+  {
+    "id": "stats-inventory-gate",
+    "title": "按整轮盘点结果决定能否继续",
+    "summary": "盘点完整、逐条结果在允许范围内，而且没有无法关联的对象，才继续清理",
+    "symbol": "observe()",
+    "detail": "代码只接受 MATCH、REMOVED 和 TOKEN_ABSENT。盘点不完整、其他原因或没有对应恢复记录的对象都会返回 EUCLEAN。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "if (!plan->inventory_complete)",
+    "end": "return 0;"
+  },
+  {
+    "id": "stats-recovery-log-stage",
+    "title": "先找 cleanup-stage",
+    "summary": "清理函数在收尾时输出最后进入的阶段和负错误码",
+    "symbol": "dppd_recovery_cleanup()",
+    "detail": "例如 name=inventory 说明初次盘点失败。接着找同一轮的 cleanup-observation 或 cleanup refused，进一步确定卡住的地方。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "fprintf(stderr, \"cleanup-stage name=%s error=%d\\n\", stage, rc);",
+    "end": "return rc;"
+  },
+  {
+    "id": "stats-recovery-log-before-attempt",
+    "title": "定位逐条清理开始前的失败",
+    "summary": "依次检查范围并分配内存、核对监护租约和盘点范围、初次盘点、打开进度日志",
+    "symbol": "dppd_recovery_cleanup()",
+    "detail": "scope 也覆盖内存分配失败。lease 还覆盖租约复查和盘点范围整理。代码在进入初次盘点和打开进度日志前，分别把阶段名切到 inventory 和 journal。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "const char *stage = \"scope\";",
+    "end": "stage = \"journal\";"
+  },
+  {
+    "id": "stats-recovery-log-observation",
+    "title": "查看盘点有没有读完",
+    "summary": "cleanup-observation 给出盘点错误，以及是否观察到链路或流量控制对象变化",
+    "symbol": "observe()",
+    "detail": "逐口读取失败、网口状态不符或最后的观察检查失败，都能输出这一行。观察打开失败会提前返回，可能只有外层的阶段日志。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "int rc = dppd_recovery_watch_open(&watch, inventory);",
+    "end": "watch.tc_changed);"
+  },
+  {
+    "id": "stats-recovery-log-refused",
+    "title": "查看清理计划为什么被拒绝",
+    "summary": "cleanup refused 会标出被拒绝的尝试编号及原因，或给出无法关联的过滤器数量",
+    "symbol": "observe()",
+    "detail": "attempt 是保护记录里的操作编号。unassociated-filters 表示盘点找到了无法对应到记录的过滤器。两种情况都会让本轮停止。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "if (!plan->inventory_complete)",
+    "end": "fprintf(stderr, \"cleanup refused reason=unassociated-filters count=%u\\n\", plan->unassociated_filters);"
+  },
+  {
+    "id": "stats-recovery-log-reason",
+    "title": "把 reason 对回盘点结果",
+    "summary": "日志里的 reason 来自盘点分类，能区分网口不符和对象内容不符",
+    "symbol": "dppd_recovery_plan_reason_name()",
+    "detail": "看到 reason=wrong-port，说明唯一匹配的对象出现在不同网口。content-mismatch 表示读到的对象内容和恢复记录中的预期不一致。",
+    "file": "lib/control/recovery_plan.c",
+    "start": "case DPPD_PLAN_TOKEN_AMBIGUOUS:",
+    "end": "return \"scope-mismatch\";"
+  },
+  {
+    "id": "stats-recovery-log-attempt",
+    "title": "用单条进度看处理到哪里",
+    "summary": "保存 REMOVED 成功后才输出 cleanup-attempt 和进度日志序号",
+    "symbol": "dppd_recovery_cleanup()",
+    "detail": "name=attempt 可能对应复核、写日志、删除或再次盘点。上一轮已写入 REMOVED、本轮确认对象仍然不存在的条目会直接跳过。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "rc = dppd_cleanup_journal_set(&journal, i, DPPD_CLEANUP_REMOVED, 0);",
+    "end": "fflush(stdout);"
+  },
+  {
+    "id": "stats-recovery-log-finish",
+    "title": "区分末尾盘点和写入确认",
+    "summary": "final-inventory 包含最后盘点、进度核对及确认前复核，acknowledge 对应写入恢复确认",
+    "symbol": "dppd_recovery_cleanup()",
+    "detail": "确认成功才输出 cleanup-complete，并带恢复记录版本与进度日志路径。若最终盘点仍有候选对象，程序停在 final-inventory。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "stage = \"final-inventory\";",
+    "end": "printf(\"cleanup-complete revision=%\" PRIu64 \" journal=%s\\n\", guard->record.revision, journal.path);"
+  },
+  {
+    "id": "stats-recovery-log-cli",
+    "title": "外层补上错误文本",
+    "summary": "dppd-recovery 用 managed cleanup refused 汇报命令失败",
+    "symbol": "main()",
+    "detail": "请求版本与当前保护记录不一致时，命令直接得到 ESTALE。此时清理函数还没有调用，只会看到外层的拒绝消息。",
+    "file": "app/dppd_recovery/main.c",
+    "start": "rc = revision != guard.record.revision ? -ESTALE : dppd_recovery_cleanup(&guard, argv[4], &managed_scope);",
+    "end": "fprintf(stderr, \"managed cleanup refused: %s (%d)\\n\", strerror(-rc), rc);"
+  },
+  {
+    "id": "stats-cleanup-retry-errors",
+    "title": "判断清理错误是否允许重试",
+    "summary": "按明确列出的错误码判断，例如 EAGAIN、ETIMEDOUT 和 ENOSPC",
+    "symbol": "dppd_recovery_cleanup_retryable()",
+    "detail": "例如进度文件写入空间不足返回 ENOSPC，会通过这项判断。上节的计划拒绝 EUCLEAN 不在这里，走普通失败分支。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "bool dppd_recovery_cleanup_retryable(int error)",
+    "end": "error == -ENOSPC || error == -EDQUOT || error == -EROFS;"
+  },
+  {
+    "id": "stats-cleanup-retry-exit",
+    "title": "把清理错误转成子进程退出码",
+    "summary": "在命令收尾处，成功对应 0，清理遇到可重试错误对应 75，其余失败对应 EXIT_FAILURE",
+    "symbol": "main()",
+    "detail": "例如清理函数返回 -ETIMEDOUT，日志仍会报原错误。命令收尾时把这一结果转成退出码 75，供监护进程读取。",
+    "file": "app/dppd_recovery/main.c",
+    "start": "return rc == 0 ? EXIT_SUCCESS : clean && dppd_recovery_cleanup_retryable(rc) ? 75 : EXIT_FAILURE;",
+    "end": "return rc == 0 ? EXIT_SUCCESS : clean && dppd_recovery_cleanup_retryable(rc) ? 75 : EXIT_FAILURE;"
+  },
+  {
+    "id": "stats-cleanup-retry-spawn",
+    "title": "启动失败或等待失败时直接返回",
+    "summary": "监护把当前 revision 交给清理子进程，给单次等待设置 30 秒期限",
+    "symbol": "recover()",
+    "detail": "清理进程启动失败或 wait_actor 返回错误时，recover 就在这里返回。只有等到了退出状态，才会重读保护记录。",
+    "file": "app/dppd_scope/main.c",
+    "start": "rc = spawn(manager, DPPD_SCOPE_RECOVERY, revision);",
+    "end": "int status = manager->actors[DPPD_SCOPE_RECOVERY - 1].status;"
+  },
+  {
+    "id": "stats-cleanup-retry-wait",
+    "title": "分清监护等待超时与子进程退出 75",
+    "summary": "wait_actor 在等待期限达到时返回 -ETIMEDOUT，等到子进程退出才返回 0",
+    "symbol": "wait_actor()",
+    "detail": "监护自己等待超时，会在上个节点直接返回。清理程序内部超时并正常退出 75，则已收到了退出状态，可以继续检查保护记录。",
+    "file": "app/dppd_scope/main.c",
+    "start": "static int wait_actor(struct manager *manager, enum dppd_scope_role role, uint64_t deadline)",
+    "end": "return 0;"
+  },
+  {
+    "id": "stats-cleanup-retry-reread",
+    "title": "先用保护记录判断清理是否已经完成",
+    "summary": "收取退出状态后重读记录，记录干净就返回成功，读取错误直接返回",
+    "symbol": "recover()",
+    "detail": "例如已经完成清理确认的子进程在退出前被 SIGKILL，重读发现记录干净，监护会继续恢复流程。保护记录仍有残留时才使用退出状态判断。",
+    "file": "app/dppd_scope/main.c",
+    "start": "int status = manager->actors[DPPD_SCOPE_RECOVERY - 1].status;",
+    "end": "bool retry ="
+  },
+  {
+    "id": "stats-cleanup-retry-status",
+    "title": "记录仍有残留，再解读退出状态",
+    "summary": "正常退出且退出码为 75，或已确认被 SIGKILL 终止，才进入重试判断",
+    "symbol": "recover()",
+    "detail": "status 是 waitpid 存下的原始状态。用 WIFEXITED 和 WEXITSTATUS 读取正常退出码，用 WIFSIGNALED 和 WTERMSIG 读取终止信号。其他退出结果在这里返回 -EUCLEAN。",
+    "file": "app/dppd_scope/main.c",
+    "start": "bool retry =",
+    "end": "return -EUCLEAN;"
+  },
+  {
+    "id": "stats-cleanup-retry-budget",
+    "title": "清理最多尝试三次",
+    "summary": "scope-cleanup-retry 记录刚结束的尝试编号，下一轮仍受次数和停机条件限制",
+    "symbol": "recover()",
+    "detail": "第三次也可能打印 attempt=3。达到上限时返回 -EAGAIN，收到停机请求时返回 -ECANCELED。这个日志本身无法证明又启动了一次清理。",
+    "file": "app/dppd_scope/main.c",
+    "start": "printf(\"scope-cleanup-retry attempt=%u revision=%\" PRIu64 \"\\n\", attempt + 1, revision);",
+    "end": "return stopping ? -ECANCELED : -EAGAIN;"
+  },
+  {
+    "id": "stats-cleanup-lease-close",
+    "title": "清理收尾时主动关掉租约连接",
+    "summary": "清理进程关闭自己的 lease_fd，监护端随后能读到连接关闭",
+    "symbol": "dppd_monitor_client_close()",
+    "detail": "lease_fd 是申请成功后保留的 Unix socket。正常走到收尾时，清理进程主动 close；进程被杀后，系统也会关闭它仍持有的描述符。",
+    "file": "lib/control/monitor_channel.c",
+    "start": "void dppd_monitor_client_close(struct dppd_monitor_client *client)",
+    "end": "close(client->lease_fd);"
+  },
+  {
+    "id": "stats-cleanup-lease-observe",
+    "title": "监护先检查旧的租约连接",
+    "summary": "每轮先检查租约 socket 和清理进程的 pidfd，再处理新申请",
+    "symbol": "dppd_monitor_server_poll()",
+    "detail": "例如旧清理进程被 SIGKILL，监护可以通过 socket 读到 EOF，或通过 pidfd 确认进程已退出，随后调用 release_recovery。无数据时继续检查 pidfd。",
+    "file": "lib/control/monitor_channel.c",
+    "start": "ssize_t size = recv(server->recovery_fd, &byte, 1, MSG_DONTWAIT);",
+    "end": "release_recovery(server);"
+  },
+  {
+    "id": "stats-cleanup-lease-release",
+    "title": "释放旧租约并清空持有者",
+    "summary": "关闭服务端保存的连接、保护记录文件和 pidfd，再重置租约字段",
+    "symbol": "release_recovery()",
+    "detail": "释放后 recovery_fd、recovery_guard 和 recovery_pidfd 都回到 -1，持有者 PID 与版本归零。清理进度仍由独立的进度文件保存。",
+    "file": "lib/control/monitor_channel.c",
+    "start": "static void release_recovery(struct dppd_monitor_server *server)",
+    "end": "server->recovery_revision = 0;"
+  },
+  {
+    "id": "stats-cleanup-lease-request",
+    "title": "下一次清理重新提交申请",
+    "summary": "新的清理进程用已打开的保护记录和当前 revision 发送 RECOVERY_ACQUIRE",
+    "symbol": "dppd_monitor_recovery_open()",
+    "detail": "申请成功才记录本次持有的版本并进入 recovering 状态，随后再核对会话。",
+    "file": "lib/control/monitor_channel.c",
+    "start": "rc = exchange_request(record, RECOVERY_ACQUIRE, guard->fd, revision, &client->lease_fd);",
+    "end": "client->recovery_revision = revision;"
+  },
+  {
+    "id": "stats-cleanup-lease-exclusive",
+    "title": "等业务退出，也等旧租约空出来",
+    "summary": "旧业务必须已确认退出，监护也必须没有存续的清理租约",
+    "symbol": "authorize()",
+    "detail": "在这里，exited 等于 1 表示业务 pidfd 确认已退出，recovery_fd 小于 0 表示没有清理进程持有租约。任一条件未满足，授权返回 -EBUSY。",
+    "file": "lib/control/monitor_channel.c",
+    "start": "if (type == RECOVERY_ACQUIRE && (exited != 1 || server->recovery_fd >= 0))",
+    "end": "return -EBUSY;"
+  },
+  {
+    "id": "stats-cleanup-lease-record",
+    "title": "核对保护记录与监护会话",
+    "summary": "监护继续检查清理所用记录的会话、版本和网口身份",
+    "symbol": "authorize()",
+    "detail": "前面已经核对锁住的保护记录与请求的 revision。这里又把它和监护启动时的基准、会话及登记网口做对照，核对通过才保存此次清理版本。",
+    "file": "lib/control/monitor_channel.c",
+    "start": "if (!dppd_recovery_record_requires_monitor(&recovery) || recovery.revision <= record->baseline_revision ||",
+    "end": "server->recovery_revision = recovery.revision;"
+  },
+  {
+    "id": "stats-cleanup-lease-grant",
+    "title": "把新租约交给这次申请的进程",
+    "summary": "确认申请进程仍存活并发回回应后，监护保存连接和新持有者",
+    "symbol": "dppd_monitor_server_poll()",
+    "detail": "服务端记录 lease socket、保护记录文件、pidfd 和 PID。它们会在下一次轮询中用于判断这份租约是否还有效。",
+    "file": "lib/control/monitor_channel.c",
+    "start": "if (allowed == 0 && type == RECOVERY_ACQUIRE) {",
+    "end": "fd = guard_fd = -1;"
+  },
+  {
+    "id": "stats-cleanup-preflight-delete",
+    "title": "写完 DELETING 后再复核一次",
+    "summary": "清理先保存删除进度，随后只有 preflight 返回 0 才调用删除函数",
+    "symbol": "dppd_recovery_cleanup()",
+    "detail": "例如刚写完 DELETING，租约连接就失效。这次复核返回错误，清理停在 attempt 阶段，记录保留 DELETING，删除函数还没有执行。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "rc = dppd_cleanup_journal_set(&journal, i, DPPD_CLEANUP_DELETING, 0);",
+    "end": "rc = saved != 0 ? saved : removed;"
+  },
+  {
+    "id": "stats-cleanup-preflight-steps",
+    "title": "按顺序通过四项复核",
+    "summary": "依次复核受管作用域、监护租约、进度日志和原保护记录的 CRC 字段",
+    "symbol": "preflight()",
+    "detail": "任何一步出错，都跳过后面的检查并返回该错误。最后从原保护记录重读已保存的 CRC 字段，与打开进度日志时记下的值比较。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "static int preflight(struct dppd_recovery_guard *guard, struct dppd_recovery_scope *scope,",
+    "end": "return rc;"
+  },
+  {
+    "id": "stats-cleanup-preflight-client",
+    "title": "检查会话和旧租约，再发送 RECOVERY_CHECK",
+    "summary": "清理进程确认监护会话仍有效，租约连接正常，再带着本次版本请求复核",
+    "symbol": "dppd_monitor_client_check()",
+    "detail": "监护会话文件应仍处于活跃状态，内容应与申请时一致。租约连接异常时返回错误，连接正常时还需得到监护对 RECOVERY_CHECK 的新回复。",
+    "file": "lib/control/monitor_channel.c",
+    "start": "rc = dppd_monitor_read(client->path, &record, &locked);",
+    "end": "return client->error = rc;"
+  },
+  {
+    "id": "stats-cleanup-preflight-server",
+    "title": "监护核对实际持有者和记录版本",
+    "summary": "原业务仍须处于已退出状态，复核必须来自仍存活的租约持有进程",
+    "symbol": "authorize()",
+    "detail": "监护用连接凭据拿到请求者 PID，再核对租约保存的 PID 和版本。随后读取持锁的保护记录，确认它的版本与监护会话仍匹配。",
+    "file": "lib/control/monitor_channel.c",
+    "start": "if (type == RECOVERY_CHECK) {",
+    "end": "return 0;"
+  },
+  {
+    "id": "stats-cleanup-preflight-journal",
+    "title": "确认磁盘上的进度仍与内存一致",
+    "summary": "先检查文件身份，再重读文件，逐字节比较磁盘内容与内存编码",
+    "symbol": "dppd_cleanup_journal_check()",
+    "detail": "例如路径指向的文件已被替换，unchanged 会返回错误。文件还在但内容对不上时会返回 -EBADMSG，此次清理停止。",
+    "file": "lib/control/cleanup_journal.c",
+    "start": "int dppd_cleanup_journal_check(struct dppd_cleanup_journal *journal)",
+    "end": "return 0;"
+  },
+  {
+    "id": "stats-cleanup-preflight-removed",
+    "title": "写入 REMOVED 前仍要复核",
+    "summary": "删除后重新盘点，确认目标已经消失，再复核后更新这条进度",
+    "symbol": "dppd_recovery_cleanup()",
+    "detail": "如果复核没通过，清理不会写入 REMOVED。下次是否需要继续删除，由新的盘点结果决定。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "if (rc == 0 && plan->entries[i].token_matches != 0)",
+    "end": "rc = dppd_cleanup_journal_set(&journal, i, DPPD_CLEANUP_REMOVED, 0);"
+  },
+  {
+    "id": "stats-cleanup-preflight-final",
+    "title": "确认整轮清理前做最后一次复核",
+    "summary": "最后盘点和逐条进度检查通过后，再复核一次才更新原保护记录",
+    "symbol": "dppd_recovery_cleanup()",
+    "detail": "条目都已写成 REMOVED 时，仍须通过最后的 preflight 才进入 acknowledge。复核失败就停在 final-inventory，原保护记录保留。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "for (uint32_t i = 0; rc == 0 && i < journal.count; ++i)",
+    "end": "rc = dppd_recovery_guard_acknowledge(guard, journal.revision);"
+  },
+  {
+    "id": "stats-cleanup-delete-target",
+    "title": "从盘点中选出要删除的过滤器",
+    "summary": "从计划取出匹配的网口和过滤器下标，使用本轮盘点里的对象",
+    "symbol": "dppd_recovery_cleanup()",
+    "detail": "匹配条目通过删除前复核后，程序把网口和过滤器一起传给删除函数。删除函数失败时，清理尝试把该条进度写成 FAILED。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "int removed = dppd_recovery_delete_filter(scope, &inventory->ports[entry->matched_port],",
+    "end": "rc = saved != 0 ? saved : removed;"
+  },
+  {
+    "id": "stats-cleanup-delete-request",
+    "title": "构造需要内核确认的删除请求",
+    "summary": "用 RTM_DELTFILTER 指定删除操作，设置 NLM_F_ACK 请求内核回复",
+    "symbol": "dppd_recovery_delete_filter()",
+    "detail": "请求带着网口 ifindex 和过滤器的 handle、parent 等定位信息，还附上类型和 chain。",
+    "file": "lib/control/recovery_delete.c",
+    "start": ".nlmsg_type = RTM_DELTFILTER,",
+    "end": "struct sockaddr_nl kernel = {.nl_family = AF_NETLINK};"
+  },
+  {
+    "id": "stats-cleanup-delete-send",
+    "title": "发出请求后等待内核回复",
+    "summary": "先等套接字可写并发送完整请求，再等它可读，两个等待共用两秒截止时间",
+    "symbol": "dppd_recovery_delete_filter()",
+    "detail": "sendto 返回请求的字节数后，程序进入收取内核回复的阶段。等待或发送出错时，返回相应错误。",
+    "file": "lib/control/recovery_delete.c",
+    "start": "rc = dppd_recovery_wait_ready(fd, POLLOUT, started + 2000, -EIO);",
+    "end": "rc = dppd_recovery_wait_ready(fd, POLLIN, started + 2000, -EIO);"
+  },
+  {
+    "id": "stats-cleanup-delete-ack",
+    "title": "确认收到本次操作对应的内核回复",
+    "summary": "核对发送方、长度、消息类型和序号，格式不符返回 -EBADMSG",
+    "symbol": "dppd_recovery_delete_filter()",
+    "detail": "此处使用 NLMSG_ERROR 承载操作结果。通过外层格式核对后，再读取回复内的请求类型、序号和结果。",
+    "file": "lib/control/recovery_delete.c",
+    "start": "ssize_t size = recvmsg(fd, &message, MSG_DONTWAIT);",
+    "end": "rc = -EBADMSG;"
+  },
+  {
+    "id": "stats-cleanup-delete-result",
+    "title": "用回复中的 error 判断这次删除是否成功",
+    "summary": "确认回复对应 RTM_DELTFILTER 后，error 为 0 表示成功，负值是内核返回的错误",
+    "symbol": "dppd_recovery_delete_filter()",
+    "detail": "前一步的 NLMSG_ERROR 是回复类型。这里读取里面的 error 字段作为操作结果，接着把它交回清理流程。",
+    "file": "lib/control/recovery_delete.c",
+    "start": "const struct nlmsgerr *error = NLMSG_DATA(header);",
+    "end": "return rc;"
+  },
+  {
+    "id": "stats-cleanup-delete-observe",
+    "title": "删除成功后重新找这条记录的标识",
+    "summary": "再次盘点并重建计划，检查本条记录的 token 匹配数是否为 0",
+    "symbol": "dppd_recovery_cleanup()",
+    "detail": "例如内核已回成功，但新盘点仍找到同一标识，或者盘点本身失败。这两种情况都跳过 REMOVED 写入，磁盘进度留在 DELETING。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "if (removed != 0) {",
+    "end": "rc = -EUCLEAN;"
+  },
+  {
+    "id": "stats-cleanup-delete-removed",
+    "title": "复核通过后写下单条清理结果",
+    "summary": "当前盘点确认没有匹配对象且复核通过，才把这一条进度写成 REMOVED",
+    "symbol": "dppd_recovery_cleanup()",
+    "detail": "写盘成功才打印 cleanup-attempt result=removed。整轮清理还有最终盘点和保护记录确认。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "rc = dppd_cleanup_journal_set(&journal, i, DPPD_CLEANUP_REMOVED, 0);",
+    "end": "guard->record.attempts[i].id, journal.sequence);"
+  },
+  {
+    "id": "stats-cleanup-ack-final",
+    "title": "同时核对盘点结果和整份进度",
+    "summary": "最终盘点要通过、候选要归零、每条日志都要是 REMOVED，最后再复核",
+    "symbol": "dppd_recovery_cleanup()",
+    "detail": "全部通过后才把进度日志绑定的 revision 交给 acknowledge，以确认这一版保护记录。",
+    "file": "lib/control/recovery_cleanup.c",
+    "start": "stage = \"final-inventory\";",
+    "end": "rc = dppd_recovery_guard_acknowledge(guard, journal.revision);"
+  },
+  {
+    "id": "stats-cleanup-ack-revision",
+    "title": "确认保护记录仍是进度日志对应的版本",
+    "summary": "要求已有持锁描述符、工具打开的恢复模式、精确的 revision 和有待清除的记录",
+    "symbol": "dppd_recovery_guard_acknowledge()",
+    "detail": "例如清理进度对应 revision 41，当前记录已经是 revision 42 时返回 -ESTALE，跳过清除。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "int dppd_recovery_guard_acknowledge(struct dppd_recovery_guard *guard, uint64_t revision)",
+    "end": "return clear_record(guard);"
+  },
+  {
+    "id": "stats-cleanup-ack-clear",
+    "title": "构造清理后的下一版保护记录",
+    "summary": "从原记录复制 next，递增 revision，清零网口和尝试计数，清掉旧会话",
+    "symbol": "clear_record()",
+    "detail": "保存成功后才清掉内存中的 monitor_bound。原结构的其他字段沿用旧值，例如最近一次尝试的序号。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "static int clear_record(struct dppd_recovery_guard *guard)",
+    "end": "return rc;"
+  },
+  {
+    "id": "stats-cleanup-ack-save",
+    "title": "在持锁的原文件上写盘并同步",
+    "summary": "校验文件身份后在原 fd 上完整写入，fsync 成功才更新内存中的记录",
+    "symbol": "save()",
+    "detail": "原文件与它的锁保留在同一个 inode 上。写入或同步失败会返回错误并将本次打开的保护记录标为 faulted。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "int rc = same_file(guard);",
+    "end": "guard->faulted = true;"
+  },
+  {
+    "id": "stats-cleanup-ack-reread",
+    "title": "外层重读保护记录，读取两个持久化计数",
+    "summary": "清理进程退出后重新加锁读取，count 和 attempt_count 均为零才判为干净",
+    "symbol": "recovery_state()",
+    "detail": "recover 会在解读清理进程的退出状态前调用此函数，读到干净记录就结束本轮清理。",
+    "file": "app/dppd_scope/main.c",
+    "start": "if (rc == 0 && guard->fd >= 0) {",
+    "end": "*dirty = guard->record.count != 0 || guard->record.attempt_count != 0;"
+  },
+  {
+    "id": "stats-cleanup-ack-monitor",
+    "title": "清理成功后先换监护会话",
+    "summary": "先停旧监护，再启动新监护，新会话就绪后才打印 scope-replay",
+    "symbol": "run()",
+    "detail": "清理或监护切换中的任一步失败都会阻止进入下一个业务启动循环。",
+    "file": "app/dppd_scope/main.c",
+    "start": "rc = recover(manager);",
+    "end": "printf(\"scope-replay epoch=%\" PRIu64 \" snapshot=%s\\n\", manager->epoch, manager->snapshot);"
+  },
+  {
+    "id": "stats-cleanup-ack-business",
+    "title": "下一轮循环实际启动新业务",
+    "summary": "继续运行时，先处理旧控制 socket，再调用 spawn 启动业务",
+    "symbol": "run()",
+    "detail": "清理完成时看到的 scope-replay 表明新监护已经就绪。真正拉起业务的调用在这里。",
+    "file": "app/dppd_scope/main.c",
+    "start": "while (rc == 0 && !stopping) {",
+    "end": "rc = spawn(manager, DPPD_SCOPE_BUSINESS, 0);"
+  }
+]

@@ -224,8 +224,8 @@ int dppd_packet_parse_headers(const uint8_t *data, uint32_t available_len, uint3
 }
 
 /**
- * 解析报文头，将协议、地址、端口等字段写入 packet
- * 基础解析成功后补充隧道信息，返回基础解析状态
+ * 先把外层协议、地址和端口写入 packet，再补充 packet->tunnel
+ * 返回外层解析状态
  */
 int dppd_packet_parse_buffer(const uint8_t *data, uint32_t available_len, uint32_t packet_len,
     struct dppd_packet *packet)
