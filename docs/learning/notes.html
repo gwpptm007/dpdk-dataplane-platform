@@ -5011,6 +5011,10 @@ daemon 重新启动 → 读取原状态文件 → 恢复已保存的规则和 DO
 <ul>
 <li><a href="#managed-release--受管实例的发布与切换">受管实例的发布与切换</a><ul>
 <li><a href="#managed-release--141-发布目录怎样让-daemon-和网关使用同一套程序">14.1 发布目录怎样让 daemon 和网关使用同一套程序</a></li>
+<li><a href="#managed-release--142-切换前怎样用候选版本检查现有配置">14.2 切换前怎样用候选版本检查现有配置</a></li>
+<li><a href="#managed-release--143-怎样确认停下的是本次部署管理的旧进程">14.3 怎样确认停下的是本次部署管理的旧进程</a></li>
+<li><a href="#managed-release--144-旧进程退出后怎样确认管理-socket-可以清理">14.4 旧进程退出后，怎样确认管理 socket 可以清理</a></li>
+<li><a href="#managed-release--145-候选进程怎样登记身份并通过就绪检查">14.5 候选进程怎样登记身份并通过就绪检查</a></li>
 </ul>
 </li>
 </ul>
@@ -5031,16 +5035,89 @@ daemon 重新启动 → 读取原状态文件 → 恢复已保存的规则和 DO
 └─ run/control.sock            daemon 的本地管理入口
 </code></pre>
 <ol>
-<li><strong>先让 B 自己证明就绪。</strong> 停止旧进程后，部署器从 <code>releases/B/bin/dppd</code> 启动候选 daemon，并传入实例的 <code>var/flow.state</code> 和 <code>run/control.sock</code>。<code>start_process()</code> 直接用 <code>releases/B/bin/dppctl ready</code> 测候选。此时 <code>current</code> 还指着 <code>A</code>。 <a href="sources/scripts__m5_deploy.py.html#L436">从候选目录启动 daemon</a> · <a href="sources/scripts__m5_deploy.py.html#L195">指定版本的 CLI</a> · <a href="sources/scripts__m5_deploy.py.html#L245">等待候选就绪并登记管理 socket</a></li>
-<li><strong>B 就绪后切换 <code>current</code>。</strong> <code>upgrade()</code> 先记下 <code>candidate_ready</code>，再调用 <code>select()</code>。<code>select()</code> 创建指向 <code>releases/B</code> 的临时链接，用 <code>os.replace()</code> 替换 <code>current</code>，同步目录，再保存 <code>current.json</code>。链接和版本记录是分开写的，升级事务记录供中断后恢复。 <a href="sources/scripts__m5_deploy.py.html#L343">升级的提交顺序</a> · <a href="sources/scripts__m5_deploy.py.html#L315">替换链接并保存版本</a></li>
+<li><strong>先让 B 自己证明就绪。</strong> 停止旧进程后，部署器从 <code>releases/B/bin/dppd</code> 启动候选 daemon，并传入实例的 <code>var/flow.state</code> 和 <code>run/control.sock</code>。<code>start_process()</code> 直接用 <code>releases/B/bin/dppctl ready</code> 测候选。此时 <code>current</code> 还指着 <code>A</code>。 <a href="sources/scripts__m5_deploy.py.html#L441">从候选目录启动 daemon</a> · <a href="sources/scripts__m5_deploy.py.html#L195">指定版本的 CLI</a> · <a href="sources/scripts__m5_deploy.py.html#L247">等待候选就绪并登记管理 socket</a></li>
+<li><strong>B 就绪后切换 <code>current</code>。</strong> <code>upgrade()</code> 先记下 <code>candidate_ready</code>，再调用 <code>select()</code>。<code>select()</code> 创建指向 <code>releases/B</code> 的临时链接，用 <code>os.replace()</code> 替换 <code>current</code>，同步目录，再保存 <code>current.json</code>。链接和版本记录是分开写的，升级事务记录供中断后恢复。 <a href="sources/scripts__m5_deploy.py.html#L348">升级的提交顺序</a> · <a href="sources/scripts__m5_deploy.py.html#L320">替换链接并保存版本</a></li>
 <li><strong>网关下一次调用使用 B 的 CLI。</strong> 部署时给网关传入 <code>--dppctl &lt;实例目录&gt;/current/bin/dppctl</code>。<code>Backend.execute()</code> 每次启动子进程时都用这个路径，链接切到 <code>B</code> 后，下一次启动就会读到 B 的 CLI。网关要加载 <code>B</code> 的 <code>dppd-api.py</code>，由外部服务守护器重启。 <a href="sources/app__dppd-api__main.py.html#L864">把 CLI 路径交给 Backend</a> · <a href="sources/app__dppd-api__main.py.html#L387">每次请求启动 CLI</a></li>
 </ol>
 <pre><code class="language-text">旧 A 退出 → 候选 B 启动 → 用 B 自己的 dppctl 检查 ready
   → 记录 candidate_ready → current 从 A 切到 B
   → 网关下一次调用 current/bin/dppctl → B 的 dppctl
 </code></pre>
-<p>这段切换里，候选 daemon 已启动、<code>current</code> 尚未更新的窗口仍可能让网关请求失败。当前发布目录可以通过 <code>current</code> 和 <code>current.json</code> 查看，daemon 的实际启动版本则记录在 <code>run/process.json</code>。 <a href="sources/scripts__m5_deploy.py.html#L200">实际运行版本与当前版本的状态查询</a> · <a href="sources/scripts__m5_deploy.py.html#L349">候选就绪后再切换</a></p>
-<p>下一节回到候选启动之前，沿 <code>Deployment.preflight()</code> 看为什么先复制 <code>flow.state</code>，再用候选版本的程序检查恢复。 <a href="sources/scripts__m5_deploy.py.html#L212">候选版本的恢复检查</a></p></div></article>
+<p>这段切换里，候选 daemon 已启动、<code>current</code> 尚未更新的窗口仍可能让网关请求失败。当前发布目录可以通过 <code>current</code> 和 <code>current.json</code> 查看，daemon 的实际启动版本则记录在 <code>run/process.json</code>。 <a href="sources/scripts__m5_deploy.py.html#L200">实际运行版本与当前版本的状态查询</a> · <a href="sources/scripts__m5_deploy.py.html#L354">候选就绪后再切换</a></p>
+<p>候选 B 启动前，部署器先检查它能否恢复当前策略。 <a href="#managed-release--142-切换前怎样用候选版本检查现有配置">14.2 切换前怎样用候选版本检查现有配置</a></p>
+<h2 id="managed-release--142-切换前怎样用候选版本检查现有配置">14.2 切换前怎样用候选版本检查现有配置</h2>
+<p>沿用 A 升级到 B 的例子。部署器需要提前知道 B 能否读懂实例的 <code>var/flow.state</code>，并用它重建软件规则。<code>Deployment.preflight()</code> 先确认候选发布目录可用、状态文件是独立的普通文件，再把当前内容复制到 <code>run/.preflight-*/flow.state</code>。 <a href="sources/scripts__m5_deploy.py.html#L151">候选发布目录校验</a> · <a href="sources/scripts__m5_deploy.py.html#L212">创建并写入临时副本</a></p>
+<pre><code class="language-text">实例的 var/flow.state
+  → 复制到 run/.preflight-*/flow.state
+  → releases/B/bin/dppd-flow-state restore-check &lt;副本&gt;
+  → B 加载配置 → 打开并重建软件规则 → 关闭并清理
+</code></pre>
+<p><code>check</code> 读取并校验状态文件。<code>restore-check</code> 还会用 <code>dppd_flow_store_open()</code> 重建软件对象，再用 <code>dppd_flow_store_close()</code> 清理。打开时会锁定传入的路径，恢复过程中还可能把副本里的 <code>PENDING</code> 回执写成已取消。把工具指向临时副本，锁和这些写入都落在临时目录。工具成功时退出码为 <code>0</code>，输出 <code>restored=true</code> 和 <code>hardware_acceptance=not_run</code>。 <a href="sources/app__dppd-flow-state__main.c.html#L61">两种检查的入口</a> · <a href="sources/lib__control__flow_store.c.html#L480">打开并锁定指定文件</a> · <a href="sources/lib__control__flow_store.c.html#L547">启动时可能写回回执</a></p>
+<table>
+<thead>
+<tr>
+<th>检查时机</th>
+<th>用一次具体变化来看</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A 还在运行</td>
+<td>假设第一次读到配置版本 <code>42</code>。如果 B 恢复检查失败，异常发生在 <code>stop_process()</code> 之前，A 继续运行</td>
+</tr>
+<tr>
+<td>A 正常退出后</td>
+<td>假设 A 退出时又把配置保存到 <code>43</code>。部署器重新复制并检查 <code>43</code>。通过后才启动 B，失败则进入恢复旧版本的分支</td>
+</tr>
+</tbody>
+</table>
+<p><code>subprocess.run(..., check=True)</code> 会把检查程序的非零退出码变成异常，超时也会使预检失败。现有单测让检查程序分别返回成功和失败，并核对原策略文件的内容。集成用例还验证了候选检查失败时，查询到的 daemon 仍是原进程。 <a href="sources/scripts__m5_deploy.py.html#L221">执行候选恢复检查</a> · <a href="sources/scripts__m5_deploy.py.html#L346">两次预检和失败分支</a> · <a href="sources/tests__unit__test_m5_release.py.html#L191">原文件内容检查</a> · <a href="sources/tests__integration__m5_release.py.html#L190">原进程身份检查</a></p>
+<p>第一次预检通过后，<code>upgrade()</code> 调用 <code>stop_process()</code>。 <a href="#managed-release--143-怎样确认停下的是本次部署管理的旧进程">14.3 怎样确认停下的是本次部署管理的旧进程</a></p>
+<h2 id="managed-release--143-怎样确认停下的是本次部署管理的旧进程">14.3 怎样确认停下的是本次部署管理的旧进程</h2>
+<p>还是 A 升级到 B。14.2 确认 B 能用当前配置，这里要把 A 正常停下来。<code>stop_process()</code> 先取消尚未完成的启动交接，再从实例目录 <code>run/process.json</code> 读取 A 的版本、进程身份和 <code>attempt</code>。没有旧进程记录时，直接检查并清理入口。 <a href="sources/scripts__m5_deploy.py.html#L350">调用停止函数</a> · <a href="sources/scripts__m5_deploy.py.html#L282">读取旧进程记录</a></p>
+<pre><code class="language-text">旧进程 A 仍在运行
+  → 用 A 的 dppctl 查 flow-status，确认现在可以停
+  → 打开 pidfd，核对进程身份，再发 SIGTERM
+  → 在 self.timeout 内等 A 退出
+  → 额外等最多 3 秒，确认本次 attempt 的退出码是 0
+  → 检查旧管理入口能否清理，随后才回到 upgrade()
+</code></pre>
+<ol>
+<li><strong>能不能停？</strong> <code>flow-status</code> 必须执行成功，且 <code>dirty=no</code>、<code>residual=no</code>、<code>isolated=no</code>、<code>jobs=0</code>。例如规则已保存，但 <code>jobs=1</code> 表示还有未领取的任务，部署器会在发信号前拒绝停止。 <a href="sources/scripts__m5_deploy.py.html#L291">检查旧实例的策略状态</a> · <a href="sources/tests__unit__test_m5_release.py.html#L287">对应单测</a></li>
+<li><strong>信号发给谁？</strong> 假设 A 的 PID 是 <code>2301</code>。如果 A 已退出，系统把 <code>2301</code> 分给另一进程，进程开始时刻不同，<code>alive(record)</code> 的身份比对就会失败。<code>terminate_owned()</code> 先通过 PID 打开 <code>pidfd</code>，再查身份，最后用这个指向具体进程的描述符发送 <code>SIGTERM</code>。即使身份检查后 PID 被复用，已打开的描述符仍指向原来的进程对象。 <a href="sources/scripts__m5_deploy.py.html#L74">组装并比较进程身份</a> · <a href="sources/scripts__m5_deploy.py.html#L91">通过 pidfd 发信号</a> · <a href="sources/tests__unit__test_m5_release.py.html#L304">PID 复用用例</a></li>
+<li><strong>退出算成功吗？</strong> 如果 A 到了 <code>self.timeout</code> 还活着，停止函数抛出超时。A 退出后，升级仍需核对监督进程写入的 <code>run/exit.json</code>：例如本次 <code>attempt=a1</code>，上一轮的 <code>a0</code> 即使退出码是 <code>0</code> 也不能通过。等不到 <code>a1</code>，或 <code>a1</code> 的退出码非零，都会中断正常升级路径。 <a href="sources/scripts__m5_deploy.py.html#L297">等待进程退出</a> · <a href="sources/scripts__m5_deploy.py.html#L302">核对退出回执</a> · <a href="sources/scripts__m5_deploy.py.html#L458">监督进程写回执</a></li>
+</ol>
+<p>核对完退出回执，<code>stop_process()</code> 还要清理旧的管理入口。 <a href="#managed-release--144-旧进程退出后怎样确认管理-socket-可以清理">14.4 旧进程退出后，怎样确认管理 socket 可以清理</a></p>
+<h2 id="managed-release--144-旧进程退出后怎样确认管理-socket-可以清理">14.4 旧进程退出后，怎样确认管理 socket 可以清理</h2>
+<p>还是 A 升级到 B。A 已经退出，但 <code>run/control.sock</code> 这个文件仍可能留在磁盘上。部署器在停止 A 的尾部和启动 B 的开头都调用 <code>cleanup_dead()</code>，处理同一个路径。 <a href="sources/scripts__m5_deploy.py.html#L314">停止后清理</a> · <a href="sources/scripts__m5_deploy.py.html#L247">启动前检查</a> · <a href="sources/scripts__m5_deploy.py.html#L224">查看 <code>cleanup_dead()</code></a></p>
+<pre><code class="language-text">记录中的进程已退出
+  → 路径不存在，且不是悬空符号链接：跳过清理
+  → 路径仍在：用 lstat 核对它是登记过的 socket
+      → connect 返回 ConnectionRefusedError：删除路径并同步目录
+      → connect 成功或报其他错误：保留路径并报错
+</code></pre>
+<ol>
+<li><strong>怎么知道是原来的 socket？</strong> A 就绪时，部署器把这个 socket 的设备号和 inode 写进 <code>run/process.json</code>。清理时用 <code>lstat()</code> 检查路径上的文件本身，比较文件类型、设备号和 inode。普通文件、符号链接或换了 inode 的同名 socket 都会被拒绝。 <a href="sources/scripts__m5_deploy.py.html#L268">就绪后登记 socket</a> · <a href="sources/scripts__m5_deploy.py.html#L230">清理前核对文件</a></li>
+<li><strong>登记对上了，为什么还要连一次？</strong> 前一步核对的是文件，<code>connect()</code> 检查当下还有没有进程在监听。同一个 socket 即使设备号和 inode 都对得上，只要连接成功，部署器就报错并保留入口。代码仅把 <code>ConnectionRefusedError</code> 当作可以继续删除的结果，超时等其他错误会直接向外传。 <a href="sources/scripts__m5_deploy.py.html#L236">连接探测</a> · <a href="sources/tests__unit__test_m5_release.py.html#L310">验证仍在监听的入口会保留</a></li>
+</ol>
+<p>清理通过后，B 可以接着启动。 <a href="#managed-release--145-候选进程怎样登记身份并通过就绪检查">14.5 候选进程怎样登记身份并通过就绪检查</a></p>
+<h2 id="managed-release--145-候选进程怎样登记身份并通过就绪检查">14.5 候选进程怎样登记身份并通过就绪检查</h2>
+<p>A 已退出，B 已通过第二次预检，<code>upgrade()</code> 调用 <code>start_process(B)</code>。这段代码要确认本次拉起的是哪个进程，以及 B 能不能通过管理 socket 响应请求。 <a href="sources/scripts__m5_deploy.py.html#L354">调用位置</a> · <a href="sources/scripts__m5_deploy.py.html#L247">启动入口</a></p>
+<pre><code class="language-text">部署器 start_process(B)
+  → 生成本次启动编号 b1，写入 launch.json
+  → supervise() 拉起启动脚本 worker()
+      → 加锁，确认 launch.json 仍允许 b1 启动
+      → 把自身身份写入 process.json
+      → execv 加载 B 的 dppd，沿用刚登记的 PID
+  → 部署器读到 b1 的进程记录，确认进程存活
+  → 用 B 的 dppctl 查 ready，成功后登记 socket 的设备号和 inode
+</code></pre>
+<ol>
+<li><strong><code>launch.json</code> 记录要启动什么。</strong> 这次尝试用 <code>b1</code> 简写，实际是 <code>uuid.uuid4().hex</code>。部署器把版本 B、<code>b1</code> 和 <code>enabled=True</code> 写到文件里，再把 B 和 <code>b1</code> 交给监督进程。监督进程启动脚本 <code>worker()</code>，它负责启动程序，数据面收发包从 <code>dppd</code> 自身的 worker 入口开始。 <a href="sources/scripts__m5_deploy.py.html#L252">写入启动意图</a> · <a href="sources/scripts__m5_deploy.py.html#L458">监督进程启动子进程</a></li>
+<li><strong><code>process.json</code> 记录已经登记的进程。</strong> <code>worker()</code> 拿着 <code>launch.lock</code> 核对三个字段。若 <code>b1</code> 已被取消或替换，直接报错，现有进程记录保留。核对通过后，它把自己的身份写入 <code>process.json</code>，再用 <code>execv</code> 在同一 PID 内执行 B 的 <code>dppd</code>。交接锁覆盖登记到执行这两步，<code>execv</code> 成功时 <code>CLOEXEC</code> 关闭锁描述符。 <a href="sources/scripts__m5_deploy.py.html#L448">核对并登记</a> · <a href="sources/scripts__m5_deploy.py.html#L455">执行候选程序</a> · <a href="sources/tests__unit__test_m5_release.py.html#L265">旧启动被取消的测试</a></li>
+<li><strong><code>ready</code> 检查 B 能否响应管理请求。</strong> 部署器读到同一个 <code>b1</code> 且进程还活着，才调用 B 自带的 <code>dppctl ready</code>。旧的 <code>b0</code> 记录会被跳过。命令成功后，还要确认管理路径确实是 socket，并保存设备号和 inode。<code>start_process()</code> 返回后，<code>upgrade()</code> 才记录 <code>candidate_ready</code>，再切换 <code>current</code>。 <a href="sources/scripts__m5_deploy.py.html#L262">等待本次启动就绪</a> · <a href="sources/scripts__m5_deploy.py.html#L355">就绪后切换</a></li>
+</ol>
+<p>如果进程已经就绪，部署命令却在切换过程中被中断，下一次 <code>recover()</code> 会检查当前进程，然后决定完成切换或恢复旧版本。 <a href="sources/scripts__m5_deploy.py.html#L386">中断恢复入口</a></p></div></article>
 <article class="note" id="mbuf" hidden><details class="contents"><summary>本篇目录</summary><div class="toc">
 <ul>
 <li><a href="#mbuf--mbuf-从内存池到收发再回到所属池">mbuf 从内存池到收发，再回到所属池</a><ul>

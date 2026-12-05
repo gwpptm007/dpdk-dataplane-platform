@@ -1,9 +1,13 @@
 {
-  "updated_at": "2026-12-01",
+  "updated_at": "2026-12-05",
   "material_sync": {
-    "updated_at": "2026-12-01",
-    "description": "从 daemon 重启后的查询接到发布目录、候选就绪和 current 切换",
+    "updated_at": "2026-12-05",
+    "description": "对照候选启动编号、子进程登记与 execv，以及部署器的就绪检查",
     "topics": [
+      {"title": "候选进程怎样登记身份并通过就绪检查", "href": "managed-release.md#145-候选进程怎样登记身份并通过就绪检查"},
+      {"title": "旧进程退出后，怎样确认管理 socket 可以清理", "href": "managed-release.md#144-旧进程退出后怎样确认管理-socket-可以清理"},
+      {"title": "怎样确认停下的是本次部署管理的旧进程", "href": "managed-release.md#143-怎样确认停下的是本次部署管理的旧进程"},
+      {"title": "切换前怎样用候选版本检查现有配置", "href": "managed-release.md#142-切换前怎样用候选版本检查现有配置"},
       {"title": "发布目录怎样让 daemon 和网关使用同一套程序", "href": "managed-release.md#141-发布目录怎样让-daemon-和网关使用同一套程序"},
       {"title": "daemon 重启后，网关怎样重新查到原回执", "href": "managed-health.md#1312-daemon-重启后网关怎样重新查到原回执"},
       {"title": "凭据文件怎样加载和轮换", "href": "managed-health.md#1311-凭据文件怎样加载和轮换"},
@@ -112,28 +116,28 @@
     ]
   },
   "basis": "按实际源码走读与本次对话确认，已读过不等于已熟练掌握",
-  "summary": "第 14 章从发布目录开始，已走读候选 daemon 启动和通过自身 CLI 检查就绪后切换 current",
+  "summary": "第 14 章已走读旧进程停止与入口清理，当前读到候选进程登记和就绪检查",
   "current": {
-    "title": "14.1 发布目录怎样让 daemon 和网关使用同一套程序",
-    "description": "已对照候选版本的 daemon、CLI、固定实例文件和网关下一次启动 CLI 的路径。尚未确认掌握",
-    "section": "14.1",
+    "title": "14.5 候选进程怎样登记身份并通过就绪检查",
+    "description": "已对照启动编号怎样传给子进程、先登记身份再 execv，以及如何确认本次进程就绪。尚未确认掌握",
+    "section": "14.5",
     "file": "scripts/m5_deploy.py",
-    "fn": "Deployment.select",
-    "review_href": "managed-release.md#141-发布目录怎样让-daemon-和网关使用同一套程序",
-    "review_label": "回顾候选就绪和切换 current 的顺序"
+    "fn": "Deployment.start_process",
+    "review_href": "managed-release.md#145-候选进程怎样登记身份并通过就绪检查",
+    "review_label": "回顾候选进程的启动交接"
   },
   "next": {
-    "title": "14.2 切换前怎样用候选版本检查现有配置",
-    "description": "从 Deployment.preflight 复制 flow.state 开始，追踪候选版本怎样在私有副本上跑恢复检查",
-    "link_label": "查看检查前复制配置的位置",
+    "title": "14.6 升级中断后，怎样决定继续切换还是恢复旧版本",
+    "description": "从 Deployment.recover 读取升级记录开始，看候选 B 正在运行且就绪时怎样完成切换，其他情况怎样恢复 A",
+    "link_label": "查看中断后的恢复入口",
     "file": "scripts/m5_deploy.py",
-    "fn": "Deployment.preflight",
-    "caller_fn": "Deployment.preflight",
-    "caller_anchor": "copy.write_bytes(self.state.read_bytes())",
-    "caller_label": "定位候选版本恢复检查的私有副本",
-    "note": "沿用 A 切到 B 的例子，回到候选启动前的配置检查"
+    "fn": "Deployment.recover",
+    "caller_fn": "Deployment.recover",
+    "caller_anchor": "if alive(running) and running[\"release\"] == record[\"target\"] and self.cli(record[\"target\"], \"ready\").returncode == 0:",
+    "caller_label": "定位恢复时判断候选是否已就绪的分支",
+    "note": "候选已启动而升级尚未收尾时，接着看 recover 怎样接手"
   },
-  "recent_flow": "指定发布目录启动候选 daemon → 使用同目录的 dppctl ready 检查\n候选就绪 → 替换 current 链接并记录当前版本 → 网关下一次调用取到新 CLI",
+  "recent_flow": "部署器写入启动编号 b1 → 监督进程启动 worker → worker 核对 b1 并登记身份 → execv 加载 B\n部署器查到 b1 正在运行 → 用 B 的 dppctl 检查 ready → 登记 socket → 回到升级流程",
   "sections": {
     "1.1": {"status": "主流程已走读", "detail": "RX burst、process_batch、发送数量和 mbuf 释放归属"},
     "1.2": {"status": "已结合代码走读", "detail": "mbuf 连续与跨段读取、以太网偏移、IPv4 头长、分片及端口解析"},
@@ -237,10 +241,18 @@
     "13.10": {"status": "已走读 TCP 和 TLS", "detail": "已对照证书与私钥配对、非回环监听检查、TLS 握手及后续 Bearer 认证。尚未确认掌握"},
     "13.11": {"status": "已走读凭据文件和轮换", "detail": "已对照文件检查、摘要匹配和保持同一客户端编号的轮换。尚未确认掌握"},
     "13.12": {"status": "已走读 daemon 重启后的查询", "detail": "已对照网关仍运行、连接失败、重启恢复和原回执查询。尚未确认掌握"},
-    "14.1": {"status": "已走读发布目录和 current 切换", "detail": "已对照候选程序启动与就绪、固定实例路径及网关调用配套 CLI。尚未确认掌握"}
+    "14.1": {"status": "已走读发布目录和 current 切换", "detail": "已对照候选程序启动与就绪、固定实例路径及网关调用配套 CLI。尚未确认掌握"},
+    "14.2": {"status": "已走读候选版本的恢复检查", "detail": "已对照检查使用的文件副本、软件重建，以及停旧进程前后的两次检查。尚未确认掌握"},
+    "14.3": {"status": "已走读旧进程的停止和退出确认", "detail": "已区分停止条件、进程身份与同一次启动的退出回执。尚未确认掌握"},
+    "14.4": {"status": "已走读旧管理 socket 的清理", "detail": "已对照登记信息、文件身份、连接探测与删除路径。尚未确认掌握"},
+    "14.5": {"status": "已走读候选进程启动和就绪检查", "detail": "已对照 launch.json、process.json、execv 和 ready 检查的先后。尚未确认掌握"}
   },
   "language_topics": ["函数指针与回调", "void *context 与对象地址", "结构体内容复制", "二级指针删除链表节点", "原子发布与读者安全点", "计数器引用管理"],
   "follow_up": [
+    {"title": "对照同一个启动编号怎样走到 ready", "detail": "用 b1 对照启动意图、进程身份和候选就绪检查", "href": "managed-release.md#145-候选进程怎样登记身份并通过就绪检查"},
+    {"title": "对照旧 socket 从登记到删除", "detail": "比较文件身份不符、仍有监听者和连接被拒绝三种结果", "href": "managed-release.md#144-旧进程退出后怎样确认管理-socket-可以清理"},
+    {"title": "对照旧进程从可停到正常退出", "detail": "核对 PID 复用与旧退出回执怎样被识别", "href": "managed-release.md#143-怎样确认停下的是本次部署管理的旧进程"},
+    {"title": "对照候选启动前的两次恢复检查", "detail": "用旧进程退出前后的配置版本核对临时副本与恢复路径", "href": "managed-release.md#142-切换前怎样用候选版本检查现有配置"},
     {"title": "对照从发布 A 切换到 B 的顺序", "detail": "看启动候选、用对应 CLI 检查就绪和切换 current 怎样衔接", "href": "managed-release.md#141-发布目录怎样让-daemon-和网关使用同一套程序"},
     {"title": "对照两级连接和重启后的查询", "detail": "比较 HTTP 监听地址、daemon 管理 socket、凭据绑定和原回执", "href": "managed-health.md#1312-daemon-重启后网关怎样重新查到原回执"},
     {"title": "对照日志堵塞时的应答与关停", "detail": "查看应答后尝试入队、日志丢弃，以及请求线程和审计线程不同的等待边界", "href": "managed-health.md#135-审计日志写不出去为什么健康查询还能响应"},

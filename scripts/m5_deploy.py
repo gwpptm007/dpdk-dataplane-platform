@@ -72,7 +72,7 @@ def checked_root(path):
 
 
 def identity(pid):
-    """同时核对启动批次和进程开始时刻，PID 被复用也不会误杀别的进程"""
+    """读取 PID、进程开始时刻、UID 和系统启动 ID，进程已退出时返回 None"""
     try:
         entry = Path(f"/proc/{pid}")
         fields = (entry / "stat").read_text().rsplit(")", 1)[1].split()
@@ -89,7 +89,7 @@ def alive(record):
 
 
 def terminate_owned(record):
-    """用 pidfd 固定进程对象，核对身份之后发生 PID 复用也不会把信号发错"""
+    """打开 pidfd 后核对身份，通过描述符发 SIGTERM，避免 PID 复用时发错"""
     try:
         descriptor = os.pidfd_open(record["identity"]["pid"], 0)
     except ProcessLookupError:
@@ -213,7 +213,7 @@ class Deployment:
         directory = self.release(release_id)
         if self.state.is_symlink() or not self.state.is_file() or self.state.stat().st_nlink != 1:
             raise ValueError("策略文件必须是独立普通文件")
-        # 候选程序只恢复一份私有副本，不能在预检时改动线上策略或抢占线上文件锁
+        # 复制当前策略 → 在临时目录试恢复，原文件继续由线上 daemon 使用
         with tempfile.TemporaryDirectory(prefix=".preflight-", dir=self.root / "run") as scratch:
             copy = Path(scratch) / "flow.state"
             copy.write_bytes(self.state.read_bytes())
@@ -222,7 +222,9 @@ class Deployment:
                            capture_output=True, text=True, timeout=self.timeout, check=True)
 
     def cleanup_dead(self):
+        """清理已退出实例留下的管理 socket，校验失败时保留入口"""
         record = read(self.root / "run/process.json")
+        # 旧进程已退出 → 核对 socket 的设备号和 inode → 探测是否还有监听者
         if alive(record):
             raise ValueError("受管进程仍在运行，不能清理入口")
         if self.socket.exists() or self.socket.is_symlink():
@@ -230,7 +232,7 @@ class Deployment:
             if (record is None or not stat.S_ISSOCK(metadata.st_mode) or
                     record.get("socket") != {"device": metadata.st_dev, "inode": metadata.st_ino}):
                 raise ValueError("入口不是已退出受管进程的 socket，拒绝删除")
-            # 即使路径和 inode 一致，也不删除仍有进程监听的入口
+            # 只有 connect 返回 ConnectionRefusedError 才继续删除
             with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
                 client.settimeout(1)
                 try:
@@ -243,13 +245,14 @@ class Deployment:
             sync_directory(self.socket.parent)
 
     def start_process(self, release_id):
+        """启动候选版本，确认本次进程就绪后登记管理 socket"""
         self.cancel_launch()
         self.release(release_id)
         self.cleanup_dead()
         attempt = uuid.uuid4().hex
         with private_lock(self.root / "run/launch.lock", blocking=True):
             save(self.root / "run/launch.json", {"attempt": attempt, "release": release_id, "enabled": True})
-        # 启动器先保存自己的身份再 exec，控制程序崩溃也不会留下没有身份记录的 daemon
+        # 写入启动编号 → 监督进程拉起 worker → worker 先登记身份再 execv
         launch = [sys.executable, str(Path(__file__).resolve()), "_supervise", str(self.root), release_id, attempt]
         with (self.root / "run/daemon.log").open("ab") as log:
             child = subprocess.Popen(launch, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
@@ -277,6 +280,7 @@ class Deployment:
         raise TimeoutError("候选 daemon 未在期限内 ready")
 
     def stop_process(self, require_clean=True):
+        """停止旧实例，常规升级还要求策略状态可停且本次启动正常退出"""
         self.cancel_launch()
         record = read(self.root / "run/process.json")
         if record is None:
@@ -288,7 +292,7 @@ class Deployment:
                 fields = dict(re.findall(r"([a-z-]+)=([^\s]+)", result.stdout))
                 if result.returncode or any(fields.get(name) != "no" for name in ("dirty", "residual", "isolated")) or fields.get("jobs") != "0":
                     raise ValueError("策略未持久化、存在残留或未领取任务，先处理后再升级")
-            # 发信号前再次核对身份，只有本目录记录的进程可以被停止
+            # 状态检查通过 → 核对原进程身份并发 SIGTERM → 等原进程退出
             terminate_owned(record)
             deadline = time.monotonic() + self.timeout
             while alive(record) and time.monotonic() < deadline:
@@ -296,6 +300,7 @@ class Deployment:
             if alive(record):
                 raise TimeoutError("旧 daemon 未正常退出，保留当前版本且不启动第二个写入者")
         if require_clean:
+            # 进程已退出 → 找到同一 attempt 的回执 → 确认退出码为 0
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline:
                 receipt = read(self.root / "run/exit.json")
@@ -434,6 +439,7 @@ def initialize(path, source, arguments):
 
 
 def worker(root, release_id, attempt):
+    """核对启动意图，登记自身身份，再用 execv 切换为 dppd"""
     deploy = Deployment(root)
     directory = deploy.release(release_id)
     arguments = [item.replace("{root}", str(deploy.root)).replace("{release}", str(directory))
@@ -445,12 +451,12 @@ def worker(root, release_id, attempt):
             raise ValueError("启动意图已经取消或被新事务替换，拒绝迟到的子进程")
         record = {"identity": identity(os.getpid()), "release": release_id, "attempt": attempt}
         save(deploy.root / "run/process.json", record)
-        # 锁描述符带 CLOEXEC，身份登记与 exec 之间不会被另一个恢复命令插入
+        # 登记后继续持有交接锁，execv 成功时由 CLOEXEC 关闭锁描述符
         os.execv(executable, [executable, *arguments, "--flow-state", str(deploy.state), "--control-socket", str(deploy.socket)])
 
 
 def supervise(root, release_id, attempt):
-    # 独立守护者记录实际退出码，后续命令无需猜测进程消失是否代表正常退出
+    # 等子进程退出，只给当前 attempt 写回执
     child = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_worker", root, release_id, attempt])
     returncode = child.wait()
     with private_lock(Path(root) / "run/launch.lock", blocking=True):

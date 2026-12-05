@@ -20,7 +20,7 @@
 
 「受管实例的健康与就绪」沿 13.1～13.12 对照数据面就绪、网关审计和连接管理，再看监听方式、TLS、凭据轮换与 daemon 重启后的回执查询。
 
-「受管实例的发布与切换」从 14.1 查看候选 daemon 和同版 CLI 从哪里启动、`current` 何时切换，以及运行中的网关怎样找到配套 CLI。
+「受管实例的发布与切换」覆盖 14.1 同版 CLI、14.2 恢复预检、14.3 停止旧进程、14.4 清理旧管理 socket，以及 14.5 候选进程的登记和就绪检查。
 
 架构分区参考仓库内 `docs/architecture_analysis/` 的 `three_subsystems_architecture.md` 和 `project_deep_analysis.md`。面板中的具体调用顺序和条件按工作区源码定位。
 

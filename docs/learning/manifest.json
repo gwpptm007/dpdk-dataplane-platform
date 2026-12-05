@@ -1270,27 +1270,27 @@
     },
     {
       "file": "scripts/m5_deploy.py",
-      "fn": "Deployment.select",
-      "line": 315,
-      "endLine": 325,
-      "code": "    def select(self, release_id, previous):\n        # 先切换网关下次调用的 CLI 路径，再记录当前和上一版本\n        current = self.root / \"current\"\n        if current.exists() or current.is_symlink():\n            if not current.is_symlink() or re.fullmatch(r\"releases/[0-9a-f]{64}\", os.readlink(current)) is None:\n                raise ValueError(\"current 不是部署器管理的版本链接，拒绝覆盖\")\n        temporary = self.root / (\".current-\" + uuid.uuid4().hex)\n        temporary.symlink_to(\"releases/\" + release_id, target_is_directory=True)\n        os.replace(temporary, self.root / \"current\")\n        sync_directory(self.root)\n        save(self.root / \"current.json\", {\"release\": release_id, \"previous\": previous})",
-      "sourceHref": "sources/scripts__m5_deploy.py.html#L315"
+      "fn": "Deployment.start_process",
+      "line": 247,
+      "endLine": 280,
+      "code": "    def start_process(self, release_id):\n        \"\"\"启动候选版本，确认本次进程就绪后登记管理 socket\"\"\"\n        self.cancel_launch()\n        self.release(release_id)\n        self.cleanup_dead()\n        attempt = uuid.uuid4().hex\n        with private_lock(self.root / \"run/launch.lock\", blocking=True):\n            save(self.root / \"run/launch.json\", {\"attempt\": attempt, \"release\": release_id, \"enabled\": True})\n        # 写入启动编号 → 监督进程拉起 worker → worker 先登记身份再 execv\n        launch = [sys.executable, str(Path(__file__).resolve()), \"_supervise\", str(self.root), release_id, attempt]\n        with (self.root / \"run/daemon.log\").open(\"ab\") as log:\n            child = subprocess.Popen(launch, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,\n                                     start_new_session=True, close_fds=True)\n        self.supervisors.append(child)\n        deadline = time.monotonic() + self.timeout\n        while time.monotonic() < deadline:\n            record = read(self.root / \"run/process.json\")\n            if record is not None and record.get(\"attempt\") == attempt:\n                if not alive(record):\n                    raise RuntimeError(\"候选 daemon 启动后退出\")\n                try:\n                    if self.cli(release_id, \"ready\", timeout=1).returncode == 0:\n                        metadata = self.socket.lstat()\n                        if not stat.S_ISSOCK(metadata.st_mode):\n                            raise ValueError(\"实际管理入口不是 socket\")\n                        record[\"socket\"] = {\"device\": metadata.st_dev, \"inode\": metadata.st_ino}\n                        save(self.root / \"run/process.json\", record)\n                        return\n                except (OSError, subprocess.SubprocessError):\n                    pass\n            if child.poll() is not None:\n                raise RuntimeError(\"受管启动器提前退出\")\n            time.sleep(0.03)\n        raise TimeoutError(\"候选 daemon 未在期限内 ready\")",
+      "sourceHref": "sources/scripts__m5_deploy.py.html#L247"
     },
     {
       "file": "scripts/m5_deploy.py",
-      "fn": "Deployment.preflight",
-      "line": 212,
-      "endLine": 222,
-      "code": "    def preflight(self, release_id):\n        directory = self.release(release_id)\n        if self.state.is_symlink() or not self.state.is_file() or self.state.stat().st_nlink != 1:\n            raise ValueError(\"策略文件必须是独立普通文件\")\n        # 候选程序只恢复一份私有副本，不能在预检时改动线上策略或抢占线上文件锁\n        with tempfile.TemporaryDirectory(prefix=\".preflight-\", dir=self.root / \"run\") as scratch:\n            copy = Path(scratch) / \"flow.state\"\n            copy.write_bytes(self.state.read_bytes())\n            copy.chmod(0o600)\n            subprocess.run([str(directory / \"bin/dppd-flow-state\"), \"restore-check\", str(copy)],\n                           capture_output=True, text=True, timeout=self.timeout, check=True)",
-      "sourceHref": "sources/scripts__m5_deploy.py.html#L212"
+      "fn": "Deployment.recover",
+      "line": 386,
+      "endLine": 411,
+      "code": "    def recover(self):\n        self.cancel_launch()\n        record = read(self.root / \"transaction.json\")\n        if record is None or record[\"phase\"] in (\"committed\", \"rolled_back\", \"failed\"):\n            current = read(self.root / \"current.json\", {}).get(\"release\")\n            if current is None:\n                raise ValueError(\"尚无已提交版本，先指定版本 start\")\n            actual = self.status()\n            if actual[\"running\"]:\n                if actual[\"process\"][\"release\"] != current:\n                    raise ValueError(\"实际运行版本与当前版本不一致，保留进程等待核对\")\n                if not actual[\"ready\"]:\n                    raise RuntimeError(\"当前进程仍在运行但未就绪，先修复持久化或残留，不能用重启代替恢复\")\n                return actual\n            self.stop_process(require_clean=False)\n            self.preflight(current)\n            self.start_process(current)\n            return self.status()\n        running = read(self.root / \"run/process.json\")\n        # 已经 ready 的候选可完成原事务，其余情况恢复原版本，所有步骤均可再次执行\n        if alive(running) and running[\"release\"] == record[\"target\"] and self.cli(record[\"target\"], \"ready\").returncode == 0:\n            self.select(record[\"target\"], record[\"old\"])\n            self.transaction(record, \"committed\")\n        else:\n            self.restore_old(record)\n        return self.status()",
+      "sourceHref": "sources/scripts__m5_deploy.py.html#L386"
     },
     {
       "file": "scripts/m5_deploy.py",
-      "fn": "Deployment.preflight",
-      "line": 219,
-      "endLine": 219,
-      "code": "            copy.write_bytes(self.state.read_bytes())",
-      "sourceHref": "sources/scripts__m5_deploy.py.html#L219"
+      "fn": "Deployment.recover",
+      "line": 406,
+      "endLine": 406,
+      "code": "        if alive(running) and running[\"release\"] == record[\"target\"] and self.cli(record[\"target\"], \"ready\").returncode == 0:",
+      "sourceHref": "sources/scripts__m5_deploy.py.html#L406"
     }
   ],
   "source_files": [
@@ -1300,6 +1300,7 @@
     "app/dppctl/main.c",
     "app/dppctl/transfer_cli.c",
     "app/dppd-api/main.py",
+    "app/dppd-flow-state/main.c",
     "app/dppd/main.c",
     "app/dppd_monitor/main.c",
     "app/dppd_recovery/main.c",
@@ -1377,6 +1378,7 @@
     "scripts/m5_release.py",
     "scripts/verify_m3_hardware.py",
     "tests/integration/m5_northbound.py",
+    "tests/integration/m5_release.py",
     "tests/integration/m5_requests.py",
     "tests/integration/managed_nd.py",
     "tests/unit/test_flow_configuration.c",
@@ -1384,6 +1386,7 @@
     "tests/unit/test_flow_management.c",
     "tests/unit/test_flow_request.c",
     "tests/unit/test_flow_shared_count.c",
+    "tests/unit/test_m5_release.py",
     "tests/unit/test_northbound.py"
   ]
 }

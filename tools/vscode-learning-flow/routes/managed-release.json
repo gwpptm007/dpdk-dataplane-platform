@@ -88,5 +88,285 @@
     "file": "app/dppd-api/main.py",
     "start": "command = [self.program, \"--json\", \"--socket\", self.control_socket, *arguments]",
     "end": "stderr=subprocess.PIPE, close_fds=True)"
+  },
+  {
+    "id": "managed-release-preflight-copy",
+    "title": "把当前策略复制到临时目录",
+    "summary": "用 B 发布目录中的程序检查副本",
+    "symbol": "Deployment.preflight()",
+    "detail": "核对发布目录和状态文件后，复制 var/flow.state 到实例 run 目录下的私有临时目录，再由 B 的 dppd-flow-state 对副本执行 restore-check。",
+    "file": "scripts/m5_deploy.py",
+    "start": "def preflight(self, release_id):",
+    "end": "capture_output=True, text=True, timeout=self.timeout, check=True)"
+  },
+  {
+    "id": "managed-release-preflight-tool",
+    "title": "加载后试恢复软件配置",
+    "summary": "restore-check 还会打开并关闭软件实例",
+    "symbol": "main()",
+    "detail": "CLI 先加载并校验文件。restore-check 在软件模式继续验证规则重建和清理，其他模式返回 ENOTSUP。",
+    "file": "app/dppd-flow-state/main.c",
+    "start": "else if (argc == 3 && (strcmp(argv[1], \"check\") == 0 || strcmp(argv[1], \"restore-check\") == 0)) {",
+    "end": "rc = -EUCLEAN;"
+  },
+  {
+    "id": "managed-release-preflight-lock",
+    "title": "锁随副本路径创建",
+    "summary": "打开流程按传入的路径加锁并读取",
+    "symbol": "dppd_flow_store_open()",
+    "detail": "预检传的是临时路径。打开配置使用该路径对应的锁，生产实例继续持有原路径的锁。",
+    "file": "lib/control/flow_store.c",
+    "start": "int guard = dppd_flow_state_lock(canonical);",
+    "end": "rc = dppd_flow_state_load(canonical, &state);"
+  },
+  {
+    "id": "managed-release-preflight-replay",
+    "title": "恢复也可能写回回执",
+    "summary": "未完成回执的写入落在临时副本",
+    "symbol": "dppd_flow_store_open()",
+    "detail": "实际恢复可能把 PENDING 回执记为取消，并写回传入的状态文件。用临时副本把这类修改留在预检目录。",
+    "file": "lib/control/flow_store.c",
+    "start": "if (rc == 0 && state->requests != NULL) {",
+    "end": "rc = dppd_flow_state_write(s->path, s->guard, s->state);"
+  },
+  {
+    "id": "managed-release-preflight-before-stop",
+    "title": "先检查，再考虑停止 A",
+    "summary": "B 读不懂当前配置时，升级在停机前结束",
+    "symbol": "Deployment.upgrade()",
+    "detail": "第一次预检发生在 stop_process 之前。检查失败直接向外报错，原进程继续服务。",
+    "file": "scripts/m5_deploy.py",
+    "start": "if old == target and self.status()[\"ready\"]:",
+    "end": "self.transaction(record, \"prepared\")"
+  },
+  {
+    "id": "managed-release-preflight-after-stop",
+    "title": "A 正常退出后再核对一次",
+    "summary": "候选 B 读取 A 最后保存的配置",
+    "symbol": "Deployment.upgrade()",
+    "detail": "如果 A 停止时把 42 补写成 43，第二次预检就使用 43 的副本。通过后才启动 B，失败则走原版本恢复。",
+    "file": "scripts/m5_deploy.py",
+    "start": "self.stop_process()",
+    "end": "self.start_process(target)"
+  },
+  {
+    "id": "managed-release-preflight-test",
+    "title": "对照成功和检查程序退出失败",
+    "summary": "原策略文件在两种情况下内容相同",
+    "symbol": "test_restore_preflight_does_not_touch_declared_state()",
+    "detail": "现有发布单测让一个检查程序通过，另一个返回失败，分别核对源策略的字节内容。",
+    "file": "tests/unit/test_m5_release.py",
+    "start": "def test_restore_preflight_does_not_touch_declared_state(self):",
+    "end": "self.instance.preflight(identity)"
+  },
+  {
+    "id": "managed-release-stop-record",
+    "title": "从实例目录读出旧进程记录",
+    "summary": "停止未完成的启动交接，再确定要处理的实例",
+    "symbol": "Deployment.stop_process()",
+    "detail": "候选 B 第一次预检通过后，部署器读 run/process.json。记录包含旧版本、进程身份和本次启动的 attempt。没有记录时直接检查并清理管理入口。",
+    "file": "scripts/m5_deploy.py",
+    "start": "def stop_process(self, require_clean=True):",
+    "end": "if alive(record):"
+  },
+  {
+    "id": "managed-release-stop-status",
+    "title": "问旧实例当前能不能停",
+    "summary": "CLI 返回正常，且检查项全部通过，才继续发信号",
+    "symbol": "Deployment.stop_process()",
+    "detail": "查的是旧版本的 flow-status。dirty、residual 和 isolated 都应是 no，jobs 应是 0。有未领取任务时拒绝停机。",
+    "file": "scripts/m5_deploy.py",
+    "start": "result = self.cli(record[\"release\"], \"flow-status\")",
+    "end": "raise ValueError(\"策略未持久化、存在残留或未领取任务，先处理后再升级\")"
+  },
+  {
+    "id": "managed-release-stop-identity",
+    "title": "按四项信息比对进程身份",
+    "summary": "PID 相同，进程开始时刻不同，也会被认出是另一进程",
+    "symbol": "alive() → identity()",
+    "detail": "当前进程的 PID、开始时刻、UID 和系统启动 ID 要和 run/process.json 完全一致。假设 PID 2301 被系统分给新进程，开始时刻就能区分这两个进程。",
+    "file": "scripts/m5_deploy.py",
+    "start": "def identity(pid):",
+    "end": "return record is not None and identity(record[\"identity\"][\"pid\"]) == record[\"identity\"]"
+  },
+  {
+    "id": "managed-release-stop-pidfd",
+    "title": "通过 pidfd 向原进程发信号",
+    "summary": "先打开描述符、再查身份，最后用描述符发送 SIGTERM",
+    "symbol": "terminate_owned()",
+    "detail": "pidfd 指向打开时的进程对象。核对身份后即使 PID 被复用，已打开的描述符仍指向原对象。退出该函数时关闭描述符。",
+    "file": "scripts/m5_deploy.py",
+    "start": "def terminate_owned(record):",
+    "end": "os.close(descriptor)"
+  },
+  {
+    "id": "managed-release-stop-wait",
+    "title": "在部署超时时间内等旧进程退出",
+    "summary": "轮询原进程身份，旧实例超时未退出时切换中断",
+    "symbol": "Deployment.stop_process()",
+    "detail": "发出 SIGTERM 后最多等 self.timeout。原进程还活着时抛出超时异常，阻止正常升级路径启动候选进程。",
+    "file": "scripts/m5_deploy.py",
+    "start": "terminate_owned(record)",
+    "end": "raise TimeoutError(\"旧 daemon 未正常退出，保留当前版本且不启动第二个写入者\")"
+  },
+  {
+    "id": "managed-release-stop-supervise",
+    "title": "监督进程记录本次启动的退出码",
+    "summary": "等待子进程退出后，只为当前 attempt 写入回执",
+    "symbol": "supervise()",
+    "detail": "监督进程从 child.wait() 得到退出码，拿到 launch.lock 后再核对 process.json。启动编号已更新时，旧监督进程不写 exit.json。",
+    "file": "scripts/m5_deploy.py",
+    "start": "def supervise(root, release_id, attempt):",
+    "end": "save(Path(root) / \"run/exit.json\", {\"attempt\": attempt, \"returncode\": returncode})"
+  },
+  {
+    "id": "managed-release-stop-receipt",
+    "title": "确认退出回执属于 A 的这一次启动",
+    "summary": "最多再等 3 秒，只有同一 attempt 且退出码为 0 才通过",
+    "symbol": "Deployment.stop_process()",
+    "detail": "假设 A 本次的 attempt 是 a1。exit.json 中属于 a0 的退出码即使是 0 也会被跳过。匹配 a1 但退出码非零时，立即中断正常升级。",
+    "file": "scripts/m5_deploy.py",
+    "start": "receipt = read(self.root / \"run/exit.json\")",
+    "end": "raise RuntimeError(\"缺少正常退出回执，使用 recover 核对持久策略后恢复\")"
+  },
+  {
+    "id": "managed-release-stop-reuse-test",
+    "title": "对照同一个 PID 被复用的测试",
+    "summary": "记录里的开始时刻不一致，发信号函数没有被调用",
+    "symbol": "test_reused_pid_identity_never_receives_signal()",
+    "detail": "测试保留当前 PID，刻意写入不同的 start，然后调用 terminate_owned 并确认没有调用 pidfd_send_signal。",
+    "file": "tests/unit/test_m5_release.py",
+    "start": "def test_reused_pid_identity_never_receives_signal(self):",
+    "end": "terminate.assert_not_called()"
+  },
+  {
+    "id": "managed-release-socket-register",
+    "title": "实例就绪时登记管理 socket 的身份",
+    "summary": "把设备号和 inode 写入本次启动的 process.json",
+    "symbol": "Deployment.start_process()",
+    "detail": "配套 CLI 报告就绪且路径上的文件确实是 socket 时，把设备号和 inode 写入进程记录，供下次清理时核对。",
+    "file": "scripts/m5_deploy.py",
+    "start": "if self.cli(release_id, \"ready\", timeout=1).returncode == 0:",
+    "end": "save(self.root / \"run/process.json\", record)"
+  },
+  {
+    "id": "managed-release-socket-dead",
+    "title": "先确认登记的进程已退出",
+    "summary": "旧进程仍运行时直接报错，入口不存在时跳过清理",
+    "symbol": "Deployment.cleanup_dead()",
+    "detail": "停止旧进程后和候选启动前都走这个检查。路径存在或是悬空符号链接时，再检查路径上的文件类型和身份。",
+    "file": "scripts/m5_deploy.py",
+    "start": "def cleanup_dead(self):",
+    "end": "if self.socket.exists() or self.socket.is_symlink():"
+  },
+  {
+    "id": "managed-release-socket-identity",
+    "title": "确认这是登记过的 socket 文件",
+    "summary": "lstat 检查路径上的文件本身，再核对设备号和 inode",
+    "symbol": "Deployment.cleanup_dead()",
+    "detail": "设备号和 inode 需要与进程记录匹配。普通文件、符号链接和被换成不同 inode 的同名 socket 都会保留并报错。",
+    "file": "scripts/m5_deploy.py",
+    "start": "if self.socket.exists() or self.socket.is_symlink():",
+    "end": "raise ValueError(\"入口不是已退出受管进程的 socket，拒绝删除\")"
+  },
+  {
+    "id": "managed-release-socket-probe",
+    "title": "连接一次，检查还有没有监听者",
+    "summary": "连接成功就保留入口，只有连接被拒绝才往下走",
+    "symbol": "Deployment.cleanup_dead()",
+    "detail": "连接成功说明仍有进程监听。ConnectionRefusedError 表示此次连接被拒绝，允许继续删除。连接超时等其他错误会向外传。",
+    "file": "scripts/m5_deploy.py",
+    "start": "with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:",
+    "end": "raise ValueError(\"入口仍被某个进程监听，拒绝删除\")"
+  },
+  {
+    "id": "managed-release-socket-unlink",
+    "title": "删除旧 socket 路径并同步目录",
+    "summary": "通过检查后，才为下一次启动让出相同的路径",
+    "symbol": "Deployment.cleanup_dead()",
+    "detail": "unlink 删除 run/control.sock 这个目录项，sync_directory 将变更同步到父目录。run/process.json 仍由后续启动流程更新。",
+    "file": "scripts/m5_deploy.py",
+    "start": "self.socket.unlink()",
+    "end": "sync_directory(self.socket.parent)"
+  },
+  {
+    "id": "managed-release-socket-live-test",
+    "title": "对照 inode 相同但 socket 仍在监听的测试",
+    "summary": "文件身份对得上时，连接探测仍然会拦住删除",
+    "symbol": "test_live_socket_is_never_removed_even_with_recorded_inode()",
+    "detail": "测试先在该路径建立监听，再把记录里的进程开始时刻改成旧值，同时保存监听 socket 的真实设备号和 inode。清理报错后，测试确认路径仍存在。",
+    "file": "tests/unit/test_m5_release.py",
+    "start": "def test_live_socket_is_never_removed_even_with_recorded_inode(self):",
+    "end": "self.assertTrue(self.instance.socket.exists())"
+  },
+  {
+    "id": "managed-release-launch-intent",
+    "title": "部署器为 B 创建本次启动编号",
+    "summary": "先写 launch.json，再把同一个编号传给监督进程",
+    "symbol": "Deployment.start_process()",
+    "detail": "用 b1 表示这次生成的 attempt。部署器把 b1、版本 B 和 enabled=True 写入启动意图，随后把 B 和 b1 交给 _supervise。",
+    "file": "scripts/m5_deploy.py",
+    "start": "attempt = uuid.uuid4().hex",
+    "end": "self.supervisors.append(child)"
+  },
+  {
+    "id": "managed-release-launch-supervisor",
+    "title": "监督进程拉起负责启动的 worker",
+    "summary": "_supervise 把版本和启动编号继续交给 _worker",
+    "symbol": "supervise()",
+    "detail": "监督进程启动脚本的 _worker 并等待它退出。这个 worker 是启动器，它接下来在自身进程内执行 dppd。",
+    "file": "scripts/m5_deploy.py",
+    "start": "def supervise(root, release_id, attempt):",
+    "end": "returncode = child.wait()"
+  },
+  {
+    "id": "managed-release-launch-verify-intent",
+    "title": "子进程拿到交接锁后核对启动意图",
+    "summary": "编号、版本和 enabled 都要匹配才继续",
+    "symbol": "worker()",
+    "detail": "如果 b1 已被取消，或者 launch.json 里变成 b2，迟到的 b1 进程直接报错，现有身份记录保留。",
+    "file": "scripts/m5_deploy.py",
+    "start": "with private_lock(deploy.root / \"run/launch.lock\", blocking=True):",
+    "end": "raise ValueError(\"启动意图已经取消或被新事务替换，拒绝迟到的子进程\")"
+  },
+  {
+    "id": "managed-release-launch-exec",
+    "title": "用同一个 PID 从启动脚本切到 dppd",
+    "summary": "写下自身身份后执行 execv，B 沿用刚登记的 PID",
+    "symbol": "worker()",
+    "detail": "process.json 保存子进程身份、候选版本和同一个 attempt。登记和 execv 处于同一把启动交接锁内。execv 成功时 CLOEXEC 关闭锁描述符。",
+    "file": "scripts/m5_deploy.py",
+    "start": "record = {\"identity\": identity(os.getpid()), \"release\": release_id, \"attempt\": attempt}",
+    "end": "os.execv(executable, [executable, *arguments, \"--flow-state\", str(deploy.state), \"--control-socket\", str(deploy.socket)])"
+  },
+  {
+    "id": "managed-release-launch-match-record",
+    "title": "部署器等到本次进程记录才检查就绪",
+    "summary": "旧编号会被跳过，匹配后还要确认进程活着",
+    "symbol": "Deployment.start_process()",
+    "detail": "例如当前是 b1，process.json 里的 b0 不会触发 ready。读到 b1 且进程存活后，才用此发布目录下的 dppctl 检查。",
+    "file": "scripts/m5_deploy.py",
+    "start": "self.supervisors.append(child)",
+    "end": "if self.cli(release_id, \"ready\", timeout=1).returncode == 0:"
+  },
+  {
+    "id": "managed-release-launch-switch",
+    "title": "候选就绪后回到升级流程",
+    "summary": "先记录 candidate_ready，再切换 current",
+    "symbol": "Deployment.upgrade()",
+    "detail": "start_process 返回后，部署器记录候选已就绪，再切换 current，最后把升级记录标记为 committed。",
+    "file": "scripts/m5_deploy.py",
+    "start": "self.start_process(target)",
+    "end": "self.transaction(record, \"committed\")"
+  },
+  {
+    "id": "managed-release-launch-late-test",
+    "title": "观察被取消的启动迟到时会怎样",
+    "summary": "迟到的 worker 以错误退出，现有 process.json 保留",
+    "symbol": "test_late_worker_cannot_overwrite_identity_after_launch_cancel()",
+    "detail": "测试先写入当前进程记录，再取消 late-attempt 后实际调用 _worker，验证它既没覆盖身份记录，也没创建管理 socket。",
+    "file": "tests/unit/test_m5_release.py",
+    "start": "def test_late_worker_cannot_overwrite_identity_after_launch_cancel(self):",
+    "end": "self.assertFalse(self.instance.socket.exists())"
   }
 ]

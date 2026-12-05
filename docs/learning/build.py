@@ -155,6 +155,7 @@ evidence.extend([current_ref,next_ref,caller_ref])
 # Source links shared by the notes stay available after the current section changes.
 files.update({
     "app/dppd-api/main.py",
+    "app/dppd-flow-state/main.c",
     "app/dppctl/json.c",
     "app/dppctl/config_cli.c",
     "app/dppctl/conntrack_cli.c",
@@ -221,6 +222,7 @@ files.update({
     "lib/runtime/runtime.c",
     "tests/integration/managed_nd.py",
     "tests/integration/m5_northbound.py",
+    "tests/integration/m5_release.py",
     "tests/integration/m5_requests.py",
     "tests/unit/test_flow_contract.c",
     "tests/unit/test_flow_configuration.c",
@@ -228,6 +230,7 @@ files.update({
     "tests/unit/test_flow_request.c",
     "tests/unit/test_flow_shared_count.c",
     "tests/unit/test_northbound.py",
+    "tests/unit/test_m5_release.py",
 })
 # Source copies allow actual line anchors to work in an ordinary local browser
 (OUT/"sources").mkdir(exist_ok=True)
@@ -331,7 +334,11 @@ note_cards=[("4.1","连接跟踪怎样认出 UDP 回包","conntrack.md#41-连接
             ("13.10","TCP 监听怎样启用 TLS","managed-health.md#1310-tcp-监听怎样启用-tls"),
             ("13.11","凭据文件怎样加载和轮换","managed-health.md#1311-凭据文件怎样加载和轮换"),
             ("13.12","daemon 重启后，网关怎样重新查到原回执","managed-health.md#1312-daemon-重启后网关怎样重新查到原回执"),
-            ("14.1","发布目录怎样让 daemon 和网关使用同一套程序","managed-release.md#141-发布目录怎样让-daemon-和网关使用同一套程序")]
+            ("14.1","发布目录怎样让 daemon 和网关使用同一套程序","managed-release.md#141-发布目录怎样让-daemon-和网关使用同一套程序"),
+            ("14.2","切换前怎样用候选版本检查现有配置","managed-release.md#142-切换前怎样用候选版本检查现有配置"),
+            ("14.3","怎样确认停下的是本次部署管理的旧进程","managed-release.md#143-怎样确认停下的是本次部署管理的旧进程"),
+            ("14.4","旧进程退出后，怎样确认管理 socket 可以清理","managed-release.md#144-旧进程退出后怎样确认管理-socket-可以清理"),
+            ("14.5","候选进程怎样登记身份并通过就绪检查","managed-release.md#145-候选进程怎样登记身份并通过就绪检查")]
 for id,title,href in [(id,title,rel(path,OUT)) for id,title,path in allpages]+note_cards:
     status=progress["sections"][id]
     cards+='<a class="card entry" href="'+H(note_href(href))+'"><h2>'+H(id+" "+title)+'</h2><p class="study-status">'+H(status["status"])+'</p><p>'+H(status["detail"])+'</p></a>'

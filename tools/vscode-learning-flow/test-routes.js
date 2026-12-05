@@ -86,6 +86,18 @@ assert.ok(managedHealth.related.includes(managedRelease.id));
 const releasePhase = managedRelease.phases.find(phase => phase.title.startsWith("14.1 "));
 assert.deepEqual(releasePhase.steps, ["instance-paths", "directory", "upgrade-order", "daemon-exec", "probe-cli",
     "probe-ready", "select", "gateway-config", "gateway-cli"].map(step => `managed-release-${step}`));
+const preflightPhase = managedRelease.phases.find(phase => phase.title.startsWith("14.2 "));
+assert.deepEqual(preflightPhase.steps, ["preflight-copy", "preflight-tool", "preflight-lock", "preflight-replay",
+    "preflight-before-stop", "preflight-after-stop", "preflight-test"].map(step => `managed-release-${step}`));
+const stopPhase = managedRelease.phases.find(phase => phase.title.startsWith("14.3 "));
+assert.deepEqual(stopPhase.steps, ["stop-record", "stop-status", "stop-identity", "stop-pidfd", "stop-wait",
+    "stop-supervise", "stop-receipt", "stop-reuse-test"].map(step => `managed-release-${step}`));
+const cleanupPhase = managedRelease.phases.find(phase => phase.title.startsWith("14.4 "));
+assert.deepEqual(cleanupPhase.steps, ["socket-register", "socket-dead", "socket-identity", "socket-probe",
+    "socket-unlink", "socket-live-test"].map(step => `managed-release-${step}`));
+const launchPhase = managedRelease.phases.find(phase => phase.title.startsWith("14.5 "));
+assert.deepEqual(launchPhase.steps, ["launch-intent", "launch-supervisor", "launch-verify-intent", "launch-exec",
+    "launch-match-record", "socket-register", "launch-switch", "launch-late-test"].map(step => `managed-release-${step}`));
 
 const step = { file: "example.c", start: "a", end: "b" };
 assert.deepEqual(locateSource(" a\r\n  b\r\n", step), { start: 0, end: 1, endColumn: 3 });

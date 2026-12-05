@@ -67,7 +67,7 @@ int main(int argc, char **argv)
         struct dppd_flow_state *state = NULL;
         rc = dppd_flow_state_load(argv[2], &state);
         if (rc == 0 && strcmp(argv[1], "restore-check") == 0) {
-            /** 工具没有独立硬件清空证明，只允许恢复进程退出即消失的软件实际对象 */
+            /** restore-check 打开并关闭软件配置，验证实际重建和清理 */
             if (state->config.mode != DPPD_FLOW_STATE_SOFTWARE)
                 rc = -ENOTSUP;
             else {

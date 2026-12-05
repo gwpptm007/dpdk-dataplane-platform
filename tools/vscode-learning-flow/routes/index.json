@@ -786,6 +786,30 @@
         "lead": "从实例路径跟到候选 daemon 的就绪检查、current 切换和网关调用",
         "steps": ["managed-release-instance-paths", "managed-release-directory", "managed-release-upgrade-order", "managed-release-daemon-exec", "managed-release-probe-cli", "managed-release-probe-ready", "managed-release-select", "managed-release-gateway-config", "managed-release-gateway-cli"],
         "handover": "14.2 切换前怎样用候选版本检查现有配置"
+      },
+      {
+        "title": "14.2 切换前怎样用候选版本检查现有配置",
+        "lead": "沿临时副本、候选工具实际恢复和两次预检检查现有策略可否继续使用",
+        "steps": ["managed-release-preflight-copy", "managed-release-preflight-tool", "managed-release-preflight-lock", "managed-release-preflight-replay", "managed-release-preflight-before-stop", "managed-release-preflight-after-stop", "managed-release-preflight-test"],
+        "handover": "14.3 怎样确认停下的是本次部署管理的旧进程"
+      },
+      {
+        "title": "14.3 怎样确认停下的是本次部署管理的旧进程",
+        "lead": "从旧进程记录读到 SIGTERM、退出等待和本次启动的回执",
+        "steps": ["managed-release-stop-record", "managed-release-stop-status", "managed-release-stop-identity", "managed-release-stop-pidfd", "managed-release-stop-wait", "managed-release-stop-supervise", "managed-release-stop-receipt", "managed-release-stop-reuse-test"],
+        "handover": "14.4 旧进程退出后，怎样确认管理 socket 可以清理"
+      },
+      {
+        "title": "14.4 旧进程退出后，怎样确认管理 socket 可以清理",
+        "lead": "从就绪时登记 socket，跟到停机后的文件核验、连接探测和删除条件",
+        "steps": ["managed-release-socket-register", "managed-release-socket-dead", "managed-release-socket-identity", "managed-release-socket-probe", "managed-release-socket-unlink", "managed-release-socket-live-test"],
+        "handover": "14.5 候选进程怎样登记身份并通过就绪检查"
+      },
+      {
+        "title": "14.5 候选进程怎样登记身份并通过就绪检查",
+        "lead": "跟着同一个启动编号，从写入启动意图读到 execv、ready 和版本切换",
+        "steps": ["managed-release-launch-intent", "managed-release-launch-supervisor", "managed-release-launch-verify-intent", "managed-release-launch-exec", "managed-release-launch-match-record", "managed-release-socket-register", "managed-release-launch-switch", "managed-release-launch-late-test"],
+        "handover": "14.6 升级中断后，怎样决定继续切换还是恢复旧版本"
       }
     ],
     "related": ["managed-health", "durable-request"]

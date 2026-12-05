@@ -299,7 +299,7 @@
       "passed": true
     },
     {
-      "name": "Anchor exists: #L315",
+      "name": "Anchor exists: #L247",
       "passed": true
     },
     {
@@ -307,7 +307,7 @@
       "passed": true
     },
     {
-      "name": "Anchor exists: #L219",
+      "name": "Anchor exists: #L406",
       "passed": true
     },
     {
@@ -315,7 +315,7 @@
       "passed": true
     },
     {
-      "name": "Anchor exists: #L219",
+      "name": "Anchor exists: #L406",
       "passed": true
     },
     {
@@ -323,7 +323,23 @@
       "passed": true
     },
     {
-      "name": "Anchor exists: #L212",
+      "name": "Anchor exists: #L386",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
       "passed": true
     },
     {
@@ -788,6 +804,38 @@
     },
     {
       "name": "Link exists: docs\\learning\\startup\\index.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
+      "passed": true
+    },
+    {
+      "name": "Link exists: docs\\learning\\notes.html",
       "passed": true
     },
     {
