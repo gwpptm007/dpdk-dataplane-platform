@@ -5562,47 +5562,47 @@ daemon 重新启动 → 读取原状态文件 → 恢复已保存的规则和 DO
   → 验证 DROP 时，8 帧均被 worker 收到后，出口在接收窗口内没有帧
   → 本组通过才累加报告计数
 </code></pre>
-<p>DROP 这条路径同时看入口和出口。如果出口接收超时，入口计数却没有增长，测试会在等待 RX 增量时失败。完整 TAP 预期是 72 个收到的包，其中 8 个转发、64 个丢弃，计数来自通过检查的各组报文。 <a href="sources/tests__integration__m5_release.py.html#L103">入口与出口的检查</a> · <a href="sources/tests__integration__m5_release.py.html#L117">计数写入报告</a> · <a href="sources/scripts__verify_m5_production.py.html#L173">联合验收核对预期计数</a></p>
+<p>DROP 这条路径同时看入口和出口。如果出口接收超时，入口计数却没有增长，测试会在等待 RX 增量时失败。完整 TAP 预期是 72 个收到的包，其中 8 个转发、64 个丢弃，计数来自通过检查的各组报文。 <a href="sources/tests__integration__m5_release.py.html#L103">入口与出口的检查</a> · <a href="sources/tests__integration__m5_release.py.html#L117">计数写入报告</a> · <a href="sources/scripts__verify_m5_production.py.html#L162">联合验收核对预期计数</a></p>
 <p>TAP 测试会把结果写入报告。接下来看看联合验收怎样核对这份报告。 <a href="#managed-release--1416-联合验收怎样核对发布测试报告">14.16 联合验收怎样核对发布测试报告</a></p>
 <h2 id="managed-release--1416-联合验收怎样核对发布测试报告">14.16 联合验收怎样核对发布测试报告</h2>
-<p><code>validate_profile()</code> 把这一套构建的 <code>source</code>、<code>binary_sha256</code> 和各项原始报告交给 <code>validate_feature()</code>。看发布报告时，<code>kind</code> 是 <code>release</code>，范围应是 <code>M5_software_release_lifecycle</code>。 <a href="sources/scripts__verify_m5_production.py.html#L282">调用位置</a> · <a href="sources/scripts__verify_m5_production.py.html#L161">查看 <code>validate_feature()</code></a></p>
+<p><code>validate_profile()</code> 把这一套构建的 <code>source</code>、<code>binary_sha256</code> 和各项原始报告交给 <code>validate_feature()</code>。看发布报告时，<code>kind</code> 是 <code>release</code>，范围应是 <code>M5_software_release_lifecycle</code>。 <a href="sources/scripts__verify_m5_production.py.html#L271">调用位置</a> · <a href="sources/scripts__verify_m5_production.py.html#L150">查看 <code>validate_feature()</code></a></p>
 <pre><code class="language-text">先核对报告成功、源码和范围 → 确认步骤和顺序 → 核对正式程序的摘要
   → 对照普通/TAP 模式检查报文结果 → 确认发布和故障注入的证据范围
 </code></pre>
 <ul>
-<li><code>source_sha256</code> 在这份报告里是本轮代码的逐文件摘要。<code>steps</code> 要与预期列表完全相同。程序摘要按名称比对，例如 <code>dppctl</code> 的摘要必须与这套构建的对应值一致。 <a href="sources/scripts__verify_m5_production.py.html#L126">报告与源码核对</a> · <a href="sources/scripts__verify_m5_production.py.html#L163">步骤和二进制检查</a></li>
-<li>普通发布报告在 <code>tap=False</code> 时检查相关报文字段没有出现。TAP 报告要实报 <code>received=72</code>、<code>forwarded=8</code>、<code>dropped=64</code>。发布检查还要求报告注明健康版本来自同一批二进制、预检与启动失败由测试注入，并要求两个包摘要字段符合 SHA-256 格式。 <a href="sources/scripts__verify_m5_production.py.html#L173">报文条件</a> · <a href="sources/scripts__verify_m5_production.py.html#L181">发布证据范围</a> · <a href="sources/tests__unit__test_m5_production_acceptance.py.html#L236">篡改范围字段的单测</a></li>
+<li><code>source_sha256</code> 在这份报告里是本轮代码的逐文件摘要。<code>steps</code> 要与预期列表完全相同。程序摘要按名称比对，例如 <code>dppctl</code> 的摘要必须与这套构建的对应值一致。 <a href="sources/scripts__verify_m5_production.py.html#L125">报告与源码核对</a> · <a href="sources/scripts__verify_m5_production.py.html#L152">步骤和二进制检查</a></li>
+<li>普通发布报告在 <code>tap=False</code> 时检查相关报文字段没有出现。TAP 报告要实报 <code>received=72</code>、<code>forwarded=8</code>、<code>dropped=64</code>。发布检查还要求报告注明健康版本来自同一批二进制、预检与启动失败由测试注入，并要求两个包摘要字段符合 SHA-256 格式。 <a href="sources/scripts__verify_m5_production.py.html#L162">报文条件</a> · <a href="sources/scripts__verify_m5_production.py.html#L170">发布证据范围</a> · <a href="sources/tests__unit__test_m5_production_acceptance.py.html#L253">篡改范围字段的单测</a></li>
 </ul>
 <p>上面验的是单份报告。联合验收还要确认它和同一套构建的其他报告对得上。 <a href="#managed-release--1417-普通和-tap-发布报告怎样对应到同一套构建">14.17 普通和 TAP 发布报告怎样对应到同一套构建</a></p>
 <h2 id="managed-release--1417-普通和-tap-发布报告怎样对应到同一套构建">14.17 普通和 TAP 发布报告怎样对应到同一套构建</h2>
-<p>项目有四个构建组合，两种 DPDK 版本各有一个 <code>debugoptimized</code> 构建和一个启用 AddressSanitizer、UndefinedBehaviorSanitizer 的 <code>debug</code> 构建。<code>complete_software()</code> 先核对四份普通构建报告，再处理各功能的 TAP 报告。 <a href="sources/scripts__verify_m5_production.py.html#L27">构建矩阵</a> · <a href="sources/scripts__verify_m5_production.py.html#L349">联合校验入口</a></p>
+<p>项目有四个构建组合，两种 DPDK 版本各有一个 <code>debugoptimized</code> 构建和一个启用 AddressSanitizer、UndefinedBehaviorSanitizer 的 <code>debug</code> 构建。<code>complete_software()</code> 先核对四份普通构建报告，再处理各功能的 TAP 报告。 <a href="sources/scripts__verify_m5_production.py.html#L28">构建矩阵</a> · <a href="sources/scripts__verify_m5_production.py.html#L337">联合校验入口</a></p>
 <ol>
-<li><strong>先找唯一对应的构建。</strong> 用 TAP 报告中 <code>dppd</code>、<code>dppctl</code>、<code>dppd-flow-state</code> 的三个摘要，在四份普通构建报告里找唯一匹配项。找到后再用 <code>validate_feature(..., True)</code> 核对 TAP 报告。 <a href="sources/scripts__verify_m5_production.py.html#L362">按程序摘要匹配</a></li>
-<li><strong>发布测试还要核对同一个包。</strong> 对同一套构建，TAP 发布报告的 <code>package_sha256</code>、<code>release_source_sha256</code> 都要与普通发布报告相同。例如三个程序的摘要都相同，但 TAP 测试换成了改过说明文档的包，包摘要对不上，联合验收仍会报错。 <a href="sources/scripts__verify_m5_production.py.html#L367">两份报告的包摘要检查</a> · <a href="sources/tests__unit__test_m5_production_acceptance.py.html#L255">换包被拒绝的单测</a></li>
-<li><strong>每个组合都要覆盖一次。</strong> 程序用 <code>covered</code> 记录已匹配的构建组合。同一个组合重复、或四个里少了一个，验收都会失败。 <a href="sources/scripts__verify_m5_production.py.html#L371">检查覆盖情况</a></li>
+<li><strong>先找唯一对应的构建。</strong> 用 TAP 报告中 <code>dppd</code>、<code>dppctl</code>、<code>dppd-flow-state</code> 的三个摘要，在四份普通构建报告里找唯一匹配项。找到后再用 <code>validate_feature(..., True)</code> 核对 TAP 报告。 <a href="sources/scripts__verify_m5_production.py.html#L350">按程序摘要匹配</a></li>
+<li><strong>发布测试还要核对同一个包。</strong> 对同一套构建，TAP 发布报告的 <code>package_sha256</code>、<code>release_source_sha256</code> 都要与普通发布报告相同。例如三个程序的摘要都相同，但 TAP 测试换成了改过说明文档的包，包摘要对不上，联合验收仍会报错。 <a href="sources/scripts__verify_m5_production.py.html#L355">两份报告的包摘要检查</a> · <a href="sources/tests__unit__test_m5_production_acceptance.py.html#L272">换包被拒绝的单测</a></li>
+<li><strong>每个组合都要覆盖一次。</strong> 程序用 <code>covered</code> 记录已匹配的构建组合。同一个组合重复、或四个里少了一个，验收都会失败。 <a href="sources/scripts__verify_m5_production.py.html#L359">检查覆盖情况</a></li>
 </ol>
 <p>普通和 TAP 对上以后，再核对 14.10 里的复现报告。 <a href="#managed-release--1418-复现报告怎样与正式发布输入对齐">14.18 复现报告怎样与正式发布输入对齐</a></p>
 <h2 id="managed-release--1418-复现报告怎样与正式发布输入对齐">14.18 复现报告怎样与正式发布输入对齐</h2>
-<p><code>complete_software()</code> 对照两类源码记录。复现报告的 <code>code_source_sha256</code> 要与本轮代码逐文件摘要相同。它的 <code>source_sha256</code> 是整个源码归档的摘要，要与四份普通发布报告中的 <code>release_source_sha256</code> 都相同。这里沿用了 14.12 的区别，完整归档还包含发布所用的文档。 <a href="sources/scripts__verify_m5_production.py.html#L376">核对两类源码摘要</a></p>
+<p><code>complete_software()</code> 对照两类源码记录。复现报告的 <code>code_source_sha256</code> 要与本轮代码逐文件摘要相同。它的 <code>source_sha256</code> 是整个源码归档的摘要，要与四份普通发布报告中的 <code>release_source_sha256</code> 都相同。这里沿用了 14.12 的区别，完整归档还包含发布所用的文档。 <a href="sources/scripts__verify_m5_production.py.html#L364">核对两类源码摘要</a></p>
 <pre><code class="language-text">复现报告 code_source_sha256 → 对本轮代码逐文件核对
 复现报告 source_sha256      → 对四份发布报告的 release_source_sha256 核对
 复现报告 builds[0] 与 [1]  → 三个正式程序名称齐全，摘要逐一相同
 </code></pre>
-<p>如果只改 README，逐文件代码摘要可以相同，但旧复现报告的归档摘要与重新打包的发布报告对不上，仍会被拒绝。复现报告还须记录参考配置 <code>DPDK 21.11.9</code>、严格 <code>debugoptimized</code>、<code>b_sanitize=none</code>，以及编译器、链接器、架构和 Meson。 <a href="sources/scripts__verify_m5_production.py.html#L384">两组程序与构建信息检查</a> · <a href="sources/tests__unit__test_m5_production_acceptance.py.html#L268">源码包或程序摘要变化的单测</a></p>
+<p>如果只改 README，逐文件代码摘要可以相同，但旧复现报告的归档摘要与重新打包的发布报告对不上，仍会被拒绝。复现报告还须记录参考配置 <code>DPDK 21.11.9</code>、严格 <code>debugoptimized</code>、<code>b_sanitize=none</code>，以及编译器、链接器、架构和 Meson。 <a href="sources/scripts__verify_m5_production.py.html#L372">两组程序与构建信息检查</a> · <a href="sources/tests__unit__test_m5_production_acceptance.py.html#L285">源码包或程序摘要变化的单测</a></p>
 <p>这些报告对齐之后，还要核对四份性能报告。先读单份报告里的数值怎么复算。 <a href="#managed-release--1419-性能报告的五轮样本怎样复算">14.19 性能报告的五轮样本怎样复算</a></p>
 <h2 id="managed-release--1419-性能报告的五轮样本怎样复算">14.19 性能报告的五轮样本怎样复算</h2>
-<p><code>validate_benchmark()</code> 先核对报告对应本轮源码、使用参考构建，再确认规模为 4,096 或 16,384 条规则，恰好有五轮 <code>runs</code>。每轮的计时和吞吐值须是有限的正数，路径和配置也要符合这一类报告的约定。 <a href="sources/scripts__verify_m5_production.py.html#L295">检查构建、规模和轮数</a></p>
+<p><code>validate_benchmark()</code> 先核对报告对应本轮源码、使用参考构建，再确认规模为 4,096 或 16,384 条规则，恰好有五轮 <code>runs</code>。每轮的计时和吞吐值须是有限的正数，路径和配置也要符合这一类报告的约定。 <a href="sources/scripts__verify_m5_production.py.html#L283">检查构建、规模和轮数</a></p>
 <pre><code class="language-text">五轮 runs → 校验每轮测试场景和数值
   → 按场景、按指标分别取中位数 → 比对报告里的汇总字段
   → 按固定阈值算出通过结果 → 与报告中的门槛结果核对
 </code></pre>
 <ul>
-<li><strong>异步队列报告。</strong> 校验每轮的批量、队列数、队列深度和提交窗口，再分别取 <code>install_ns</code> 和 <code>completion_p99_ns</code> 的中位数。例如五轮完成 P99 分别是 60、70、65、80、90 ms，排序后中位数是 70 ms。报告若写成 60 ms，会在核对汇总字段时被拒绝。 <a href="sources/scripts__verify_m5_production.py.html#L312">队列样本与中位数</a></li>
-<li><strong>控制面报告。</strong> 每轮都包含内存驱动单条、内存驱动批量 64、软件路径单条三种场景。代码按同一场景在五轮中的位置分别取中位数，也复算残留清理和快照重放耗时。 <a href="sources/scripts__verify_m5_production.py.html#L323">控制面样本和复算</a> · <a href="sources/tests__unit__test_m5_production_acceptance.py.html#L280">修改原始或汇总数据的单测</a></li>
+<li><strong>异步队列报告。</strong> 校验每轮的批量、队列数、队列深度和提交窗口，再分别取 <code>install_ns</code> 和 <code>completion_p99_ns</code> 的中位数。例如五轮完成 P99 分别是 60、70、65、80、90 ms，排序后中位数是 70 ms。报告若写成 60 ms，会在核对汇总字段时被拒绝。 <a href="sources/scripts__verify_m5_production.py.html#L300">队列样本与中位数</a></li>
+<li><strong>控制面报告。</strong> 每轮都包含内存驱动单条、内存驱动批量 64、软件路径单条三种场景。代码按同一场景在五轮中的位置分别取中位数，也复算残留清理和快照重放耗时。 <a href="sources/scripts__verify_m5_production.py.html#L311">控制面样本和复算</a> · <a href="sources/tests__unit__test_m5_production_acceptance.py.html#L297">修改原始或汇总数据的单测</a></li>
 </ul>
 <p>单份报告复算通过后，才与其他规模的报告一起汇总。 <a href="#managed-release--1420-四份性能报告怎样合成八项门槛结果">14.20 四份性能报告怎样合成八项门槛结果</a></p>
 <h2 id="managed-release--1420-四份性能报告怎样合成八项门槛结果">14.20 四份性能报告怎样合成八项门槛结果</h2>
-<p>M5 联合验收先逐份调用 <code>validate_benchmark()</code>，再把四份报告交给 <code>verify_m4.complete_software()</code>。M4 验收按「控制面或异步队列 × 4,096 或 16,384 条规则」核对四个位置。任一个位置缺失或重复都会报错。它同时检查固定契约摘要、五轮重复和参考 CPU 集合。 <a href="sources/scripts__verify_m5_production.py.html#L396">M5 调用位置</a> · <a href="sources/scripts__verify_m4.py.html#L61">M4 汇总</a></p>
+<p>M5 联合验收先逐份调用 <code>validate_benchmark()</code>，再把四份报告交给 <code>verify_m4.complete_software()</code>。M4 验收按「控制面或异步队列 × 4,096 或 16,384 条规则」核对四个位置。任一个位置缺失或重复都会报错。它同时检查固定契约摘要、五轮重复和参考 CPU 集合。 <a href="sources/scripts__verify_m5_production.py.html#L384">M5 调用位置</a> · <a href="sources/scripts__verify_m4.py.html#L51">M4 汇总</a></p>
 <table>
 <thead>
 <tr>
@@ -5654,37 +5654,37 @@ daemon 重新启动 → 读取原状态文件 → 恢复已保存的规则和 DO
 </tr>
 </tbody>
 </table>
-<p>控制面一共有七个不同的指标键，由 <code>evaluate_gates()</code> 比较。异步队列 4,096 提供第八项。异步队列 16,384 的五轮样本也要校验，固定契约只为 4,096 队列设置了完成 P99 阈值，所以 16,384 队列报告的 <code>performance_gates</code> 是空字典。最后汇总的键必须和契约的八个键完全相同，值也都为真。 <a href="sources/docs__m4_acceptance_contract.json.html#L26">固定性能契约</a> · <a href="sources/scripts__benchmark_m4.py.html#L32">控制面指标判定</a> · <a href="sources/scripts__verify_m4.py.html#L74">队列与最终结果</a> · <a href="sources/tests__unit__test_m5_production_acceptance.py.html#L151">八项结果单测</a></p>
+<p>控制面一共有七个不同的指标键，由 <code>evaluate_gates()</code> 比较。异步队列 4,096 提供第八项。异步队列 16,384 的五轮样本也要校验，固定契约只为 4,096 队列设置了完成 P99 阈值，所以 16,384 队列报告的 <code>performance_gates</code> 是空字典。最后汇总的键必须和契约的八个键完全相同，值也都为真。 <a href="sources/docs__m4_acceptance_contract.json.html#L26">固定性能契约</a> · <a href="sources/scripts__benchmark_m4.py.html#L32">控制面指标判定</a> · <a href="sources/scripts__verify_m4.py.html#L64">队列与最终结果</a> · <a href="sources/tests__unit__test_m5_production_acceptance.py.html#L154">八项结果单测</a></p>
 <p>拿到这八项结果后，<code>main()</code> 还要写出软件验收结论。 <a href="#managed-release--1421-软件验收报告怎样写出最终结论">14.21 软件验收报告怎样写出最终结论</a></p>
 <h2 id="managed-release--1421-软件验收报告怎样写出最终结论">14.21 软件验收报告怎样写出最终结论</h2>
-<p><code>--complete-software</code> 是汇总模式。<code>main()</code> 先写入初始 <code>report.json</code>，把 <code>success</code> 和两个完成标记置为 <code>False</code>。加载输入时，解析每个报告，拒绝重复路径和报告引用自身，并保存路径与文件摘要，便于回查使用了哪些证据。 <a href="sources/scripts__verify_m5_production.py.html#L479">初始报告</a> · <a href="sources/scripts__verify_m5_production.py.html#L488">记录输入证据</a></p>
+<p><code>--complete-software</code> 是汇总模式。<code>main()</code> 先写入初始 <code>report.json</code>，把 <code>success</code> 和两个完成标记置为 <code>False</code>。加载输入时，解析每个报告，拒绝重复路径和报告引用自身，并保存路径与文件摘要，便于回查使用了哪些证据。 <a href="sources/scripts__verify_m5_production.py.html#L467">初始报告</a> · <a href="sources/scripts__verify_m5_production.py.html#L476">记录输入证据</a></p>
 <pre><code class="language-text">初始 report.json → 核对冻结契约、收集输入 → complete_software()
   → 保存八项门槛结果与四个构建组合 → 再核对本轮源码
   → 全部通过：软件完成标记和 success 为 True，退出码 0
   → 任一步失败：保存 error，软件完成标记和 success 为 False，退出码 1
 </code></pre>
-<p>联合软件验收通过时，<code>complete_m5_software_validation=True</code>、<code>complete_m5_validation=False</code>、<code>hardware_acceptance="not_run"</code>。例如门槛全通过后，若最后重算的源码摘要变了，异常分支仍会把软件通过标记清回 <code>False</code>，最后写入失败报告。 <a href="sources/scripts__verify_m5_production.py.html#L500">汇总与通过标记</a> · <a href="sources/scripts__verify_m5_production.py.html#L519">最后核对并写报告</a> · <a href="sources/tests__unit__test_m5_production_acceptance.py.html#L322">命令行报告单测</a></p>
+<p>联合软件验收通过时，<code>complete_m5_software_validation=True</code>、<code>complete_m5_validation=False</code>、<code>hardware_acceptance="not_run"</code>。例如门槛全通过后，若最后重算的源码摘要变了，异常分支仍会把软件通过标记清回 <code>False</code>，最后写入失败报告。 <a href="sources/scripts__verify_m5_production.py.html#L488">汇总与通过标记</a> · <a href="sources/scripts__verify_m5_production.py.html#L507">最后核对并写报告</a> · <a href="sources/tests__unit__test_m5_production_acceptance.py.html#L339">命令行报告单测</a></p>
 <p>联合入口的四份单套构建报告，都从这里开始生成。 <a href="#managed-release--1422-单套构建怎样生成联合验收的输入报告">14.22 单套构建怎样生成联合验收的输入报告</a></p>
 <h2 id="managed-release--1422-单套构建怎样生成联合验收的输入报告">14.22 单套构建怎样生成联合验收的输入报告</h2>
-<p><code>run_profile()</code> 从现有构建目录里的 <code>meson-info.json</code> 读取源码路径，核对它是否指向本项目。通过后按顺序运行五个顶层步骤。每步先移除该步骤的旧报告，再执行命令、保存日志和退出码。遇到失败就停在当前步骤。 <a href="sources/scripts__verify_m5_production.py.html#L420">检查源码目录</a> · <a href="sources/scripts__verify_m5_production.py.html#L431">逐条执行命令</a></p>
+<p><code>run_profile()</code> 从现有构建目录里的 <code>meson-info.json</code> 读取源码路径，核对它是否指向本项目。通过后按顺序运行五个顶层步骤。每步先移除该步骤的旧报告，再执行命令、保存日志和退出码。遇到失败就停在当前步骤。 <a href="sources/scripts__verify_m5_production.py.html#L408">检查源码目录</a> · <a href="sources/scripts__verify_m5_production.py.html#L419">逐条执行命令</a></p>
 <pre><code class="language-text">compile → baseline → northbound → observability → release
               └─ M4 回归、全新进程重启、正式 daemon、持久请求
 </code></pre>
-<p><code>compile</code> 成功后就读取本次的构建选项、DPDK 版本、程序摘要和 Meson 注册的测试名称。<code>baseline</code> 是 <code>scripts/verify_m5.py</code> 的入口，它还会执行四个子步骤。因此顶层只有五个命令，最后读入的 <code>evidence</code> 却有 11 份子报告，包括基线进一步产生的 M4、M3、M2 等证据。 <a href="sources/scripts__verify_m5_production.py.html#L437">记录当前构建身份</a> · <a href="sources/scripts__verify_m5.py.html#L32">基线里的四步</a> · <a href="sources/scripts__verify_m5_production.py.html#L85">子报告位置 <code>CHILD_PATHS</code></a></p>
+<p><code>compile</code> 成功后就读取本次的构建选项、DPDK 版本、程序摘要和 Meson 注册的测试名称。<code>baseline</code> 是 <code>scripts/verify_m5.py</code> 的入口，它还会执行四个子步骤。因此顶层只有五个命令，最后读入的 <code>evidence</code> 却有 11 份子报告，包括基线进一步产生的 M4、M3、M2 等证据。 <a href="sources/scripts__verify_m5_production.py.html#L425">记录当前构建身份</a> · <a href="sources/scripts__verify_m5.py.html#L32">基线里的四步</a> · <a href="sources/scripts__verify_m5_production.py.html#L84">子报告位置 <code>CHILD_PATHS</code></a></p>
 <p>命令都返回成功后，脚本还要对照测试清单和日志。 <a href="#managed-release--1423-怎样确认单测没少跑并检查-sanitizer-日志">14.23 怎样确认单测没少跑并检查 sanitizer 日志</a></p>
 <h2 id="managed-release--1423-怎样确认单测没少跑并检查-sanitizer-日志">14.23 怎样确认单测没少跑并检查 sanitizer 日志</h2>
-<p>Meson 的 <code>intro-tests.json</code> 提供注册名称，<code>testlog.json</code> 提供每个测试的实际结果。脚本保存原始测试日志的摘要，并把名称、状态、退出码、标准输出和错误输出写入报告。 <a href="sources/scripts__verify_m5_production.py.html#L444">读取清单和测试记录</a></p>
+<p>Meson 的 <code>intro-tests.json</code> 提供注册名称，<code>testlog.json</code> 提供每个测试的实际结果。脚本保存原始测试日志的摘要，并把名称、状态、退出码、标准输出和错误输出写入报告。 <a href="sources/scripts__verify_m5_production.py.html#L432">读取清单和测试记录</a></p>
 <ul>
-<li><strong>先核对每条结果，再核对整份清单。</strong> 每条须是 <code>OK</code> 且退出码为整数 <code>0</code>。例如 Meson 写成 <code>dppd:规则重放测试</code>，代码取最后一个冒号后的名称，再和注册清单比较。条数相同但有一个名字重复，也会被拒绝。 <a href="sources/scripts__verify_m5_production.py.html#L205">单测名称与结果</a></li>
-<li><strong>检查退出码之外的证据。</strong> 外层测试即使返回 <code>0</code>，输出里出现 <code>OK (skipped=1)</code> 或 sanitizer 错误标记也会失败。除了各测试的输出，脚本还扫描报告目录下的 <code>.log</code> 并保存扫描过的日志摘要。 <a href="sources/scripts__verify_m5_production.py.html#L212">输出检查</a> · <a href="sources/scripts__verify_m5_production.py.html#L453">扫描阶段日志</a> · <a href="sources/tests__unit__test_m5_production_acceptance.py.html#L199">跳过与 sanitizer 的单测</a></li>
+<li><strong>先核对每条结果，再核对整份清单。</strong> 每条须是 <code>OK</code> 且退出码为整数 <code>0</code>。例如 Meson 写成 <code>dppd:规则重放测试</code>，代码取最后一个冒号后的名称，再和注册清单比较。条数相同但有一个名字重复，也会被拒绝。 <a href="sources/scripts__verify_m5_production.py.html#L194">单测名称与结果</a></li>
+<li><strong>检查退出码之外的证据。</strong> 外层测试即使返回 <code>0</code>，输出里出现 <code>OK (skipped=1)</code> 或 sanitizer 错误标记也会失败。除了各测试的输出，脚本还扫描报告目录下的 <code>.log</code> 并保存扫描过的日志摘要。 <a href="sources/scripts__verify_m5_production.py.html#L201">输出检查</a> · <a href="sources/scripts__verify_m5_production.py.html#L441">扫描阶段日志</a> · <a href="sources/tests__unit__test_m5_production_acceptance.py.html#L202">跳过与 sanitizer 的单测</a></li>
 </ul>
 <p>测试本身通过之后，还要查它们用的源码和程序是否属于这一次运行。 <a href="#managed-release--1424-验收怎样核对运行前后的源码和程序">14.24 验收怎样核对运行前后的源码和程序</a></p>
 <h2 id="managed-release--1424-验收怎样核对运行前后的源码和程序">14.24 验收怎样核对运行前后的源码和程序</h2>
-<p>源码摘要在验收入口就记录下来。程序摘要在 <code>compile</code> 成功后记录，后面的测试都应使用这批程序。<code>run_profile()</code> 结束前重新算一遍源码与程序摘要，交给 <code>validate_profile()</code> 核对。比如测试全部显示成功，但期间把 <code>dppd</code> 换成了另一个文件，前后摘要就对不上，单套报告会失败。 <a href="sources/scripts__verify_m5_production.py.html#L479">入口记录源码</a> · <a href="sources/scripts__verify_m5_production.py.html#L437">记录构建后的产物</a> · <a href="sources/scripts__verify_m5_production.py.html#L459">最后复查</a></p>
+<p>源码摘要在验收入口就记录下来。程序摘要在 <code>compile</code> 成功后记录，后面的测试都应使用这批程序。<code>run_profile()</code> 结束前重新算一遍源码与程序摘要，交给 <code>validate_profile()</code> 核对。比如测试全部显示成功，但期间把 <code>dppd</code> 换成了另一个文件，前后摘要就对不上，单套报告会失败。 <a href="sources/scripts__verify_m5_production.py.html#L467">入口记录源码</a> · <a href="sources/scripts__verify_m5_production.py.html#L425">记录构建后的产物</a> · <a href="sources/scripts__verify_m5_production.py.html#L447">最后复查</a></p>
 <pre><code class="language-text">入口记录源码 → 编译后记录产物 → 执行测试并收集报告
   → 重算源码和产物摘要 → 核对子报告是否来自同一轮
 </code></pre>
-<p>验收器还要确认子报告齐全，并按各自的范围检查。例如重启子报告要引用本轮的 <code>test_m5_flow_restart</code>，<code>before</code> 和 <code>after</code> 两个阶段都得成功，持久状态文件的摘要相同。发布等功能子报告则用前面学过的 <code>validate_feature()</code> 核对。 <a href="sources/scripts__verify_m5_production.py.html#L235">核对前后摘要与子报告</a> · <a href="sources/scripts__verify_m5_production.py.html#L272">重启子报告</a> · <a href="sources/tests__unit__test_m5_production_acceptance.py.html#L171">换程序或状态文件的单测</a></p>
+<p>验收器还要确认子报告齐全，并按各自的范围检查。例如重启子报告要引用本轮的 <code>test_m5_flow_restart</code>，<code>before</code> 和 <code>after</code> 两个阶段都得成功，持久状态文件的摘要相同。发布等功能子报告则用前面学过的 <code>validate_feature()</code> 核对。 <a href="sources/scripts__verify_m5_production.py.html#L224">核对前后摘要与子报告</a> · <a href="sources/scripts__verify_m5_production.py.html#L261">重启子报告</a> · <a href="sources/tests__unit__test_m5_production_acceptance.py.html#L174">换程序或状态文件的单测</a></p>
 <p>接下来从重启子报告往里读，看两个全新进程怎样保存和恢复规则。 <a href="#managed-release--1425-重启测试怎样用两个全新进程验证规则恢复">14.25 重启测试怎样用两个全新进程验证规则恢复</a></p>
 <h2 id="managed-release--1425-重启测试怎样用两个全新进程验证规则恢复">14.25 重启测试怎样用两个全新进程验证规则恢复</h2>
 <p><code>m5_flow_restart.py</code> 连续调用两次同一个测试可执行文件。每次启动都是一个新 EAL 进程，并使用不同的 <code>--file-prefix</code>。两次调用共用同一个临时状态文件，C 程序用 net_ring 网口把报文交给正式 worker。 <a href="sources/tests__integration__m5_flow_restart.py.html#L41">Python 启动两轮</a> · <a href="sources/tests__integration__m5_flow_restart.c.html#L152">C 测试入口</a></p>
@@ -7451,7 +7451,7 @@ print bytes
 <li><code>test_full_batch</code> 直接复用一个批次传入 34 个包。实际 worker 每批能收到多少包仍由 <a href="notes.html#performance--161-批量收包能省下多少次调用">收包上限和到包节奏</a> 决定。</li>
 </ul>
 <h3 id="count-debug--在-linux-环境复核">在 Linux 环境复核</h3>
-<p>以下命令供装有项目依赖的 Linux 环境使用，本次没有执行。使用新的构建目录，保留 <code>assert</code>，因为用例中部分初始化和查询也在断言内。<a href="sources/tests__unit__meson.build.html#L189">Meson 注册项</a> 里的可执行目标和测试名称不同。</p>
+<p>以下命令供装有项目依赖的 Linux 环境使用，本次没有执行。使用新的构建目录，保留 <code>assert</code>，因为用例中部分初始化和查询也在断言内。<a href="sources/tests__unit__meson.build.html#L192">Meson 注册项</a> 里的可执行目标和测试名称不同。</p>
 <pre><code class="language-sh">meson setup build-count -Dtests=true --buildtype=debug -Db_ndebug=false
 meson compile -C build-count test_software_count_batch
 meson test -C build-count --no-rebuild --print-errorlogs 'batched rule counters and protected version lifetime'
@@ -7625,7 +7625,7 @@ DV 分支       flow_dv_query → COUNT → flow_dv_query_count
 <p><strong>17 和 29 只属于这个单测。</strong> <a href="sources/tests__unit__test_flow_contract.c.html#L309">counters</a> 故意预填两个非零值，检查错误时是否误写输出。实际控制层在 <a href="sources/lib__control__control.c.html#L1703">查询前清零 result</a>。调用失败时，结构里的零不能当成一次成功读数。</p>
 <h2 id="flow-query--185-用-gdb-核对六次-count-查询">18.5 用 GDB 核对六次 COUNT 查询</h2>
 <h3 id="flow-query--这次运行的代码到哪一层">这次运行的代码到哪一层</h3>
-<p><a href="sources/tests__unit__meson.build.html#L108">Meson 的链接参数</a> 将 <code>rte_flow_query</code> 转给 <a href="sources/tests__unit__test_flow_contract.c.html#L155">__wrap_rte_flow_query</a>。项目里的 <code>dppd_flow_query_count</code> 仍然照常运行。包装函数<a href="sources/tests__unit__test_flow_contract.c.html#L170">检查 reset 和初值</a>，填回预定数据，再返回指定状态。</p>
+<p><a href="sources/tests__unit__meson.build.html#L111">Meson 的链接参数</a> 将 <code>rte_flow_query</code> 转给 <a href="sources/tests__unit__test_flow_contract.c.html#L155">__wrap_rte_flow_query</a>。项目里的 <code>dppd_flow_query_count</code> 仍然照常运行。包装函数<a href="sources/tests__unit__test_flow_contract.c.html#L170">检查 reset 和初值</a>，填回预定数据，再返回指定状态。</p>
 <pre><code class="language-text">counters → dppd_flow_query_count → __wrap_rte_flow_query
     ↑                ↑                      │
     └─ 检查最终输出   └─ 检查返回码与有效位 ←─┘
@@ -8093,7 +8093,7 @@ dppd_control_transfer(&amp;control, &amp;spec, true, &amp;graph, results, messag
 <p>原测试结果来自本次修改前保留的源文件。复跑命令使用工作区当前版本。两份错误实现都只在临时目录里生成。</p>
 <h3 id="transfer-review--验证范围">验证范围</h3>
 <p><a href="sources/docs__learning__labs__transfer_compat.h.html#L34">Windows 兼容代码</a> 在临时目录里读写真实文件并检查文件身份。<a href="sources/docs__learning__labs__run_transfer.py.html#L21">实验准备阶段</a> 选取项目拓扑解析和端口查找代码，使用模拟 QSBR，跳过 Linux 设备发现。真实驱动、网卡转发、QSBR 回收、Linux 目录刷盘和符号链接保护仍待原生环境验证。</p>
-<p>在配好项目依赖的 Linux 环境中，可按 <a href="sources/tests__unit__meson.build.html#L170">Meson 注册项</a> 复核同一组断言。本次没有运行下面的原生命令。</p>
+<p>在配好项目依赖的 Linux 环境中，可按 <a href="sources/tests__unit__meson.build.html#L173">Meson 注册项</a> 复核同一组断言。本次没有运行下面的原生命令。</p>
 <pre><code class="language-sh">meson setup build-transfer -Dtests=true --buildtype=debug -Db_ndebug=false
 meson compile -C build-transfer test_transfer
 meson test -C build-transfer --no-rebuild --print-errorlogs 'simulated transfer templates and control lifecycle'
@@ -9240,7 +9240,7 @@ object attempt=2 kind=shared-count domain=ingress shared-id=0 shared-generation=
 </tr>
 </tbody>
 </table>
-<p><strong>验证范围</strong>　实验使用项目事务与恢复日志代码、单测模拟驱动和 <a href="sources/docs__learning__labs__shared_retry_compat.h.html#L1">Windows 文件兼容层</a>。没有启动 Linux 守护进程或真实网卡。Linux 下使用已启用测试的构建目录，可以运行 <a href="sources/tests__unit__meson.build.html#L479">Meson 注册的完整单测</a>。</p>
+<p><strong>验证范围</strong>　实验使用项目事务与恢复日志代码、单测模拟驱动和 <a href="sources/docs__learning__labs__shared_retry_compat.h.html#L1">Windows 文件兼容层</a>。没有启动 Linux 守护进程或真实网卡。Linux 下使用已启用测试的构建目录，可以运行 <a href="sources/tests__unit__meson.build.html#L482">Meson 注册的完整单测</a>。</p>
 <pre><code class="language-sh">meson test -C build 'shared COUNT durable backend lifecycle' --print-errorlogs
 </code></pre>
 <p><strong>下一阶段</strong>　<a href="notes.html#shared-faults--251-同一个驱动错误为什么有两种返回值">25.1 同一个驱动错误为什么有两种返回值</a> 接着读<a href="sources/tests__unit__test_shared_recovery_backend.c.html#L297">同文件的 faults()</a>。<a href="sources/tests__unit__test_shared_recovery_backend.c.html#L310">模式 2 和 3</a> 都让驱动报 <code>-ENOSPC</code>，只有一次留下句柄。</p></div></article>

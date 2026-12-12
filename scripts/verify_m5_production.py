@@ -13,7 +13,8 @@ import subprocess
 import sys
 
 import verify_m4
-from verify_m2 import run_command, source_digest
+from verify_m2 import command_steps, require_success, run_command, source_digest, validate_m2_steps
+from verify_m3 import M3_STEPS
 
 
 PROFILE_SCOPE = "M5_current_environment_software_production_profile"
@@ -40,8 +41,6 @@ FEATURE_TESTS = (
     "M5 reproducible package and managed deployment safety",
     "M5 production acceptance evidence boundaries",
 )
-M2_STEPS = ("compile", "unit", "software_traffic", "ipv4_traffic", "ipv4_routing", "acl_traffic",
-            "conntrack_nat", "dnat_traffic", "ipv6_traffic", "nat66_traffic", "nd6_traffic", "tunnel_traffic")
 STEPS = {
     "daemon": (
         "durable_create_and_exclusive_writer",
@@ -125,22 +124,12 @@ def no_skips(value):
 
 def matching(report, source, scope=None, hardware=True):
     """核对报告的成功状态、源码与验收范围，并检查跳过项"""
-    require(isinstance(report, dict) and report.get("success") is True and "error" not in report,
-            "报告缺失、失败或仍带错误")
-    require(report.get("source_sha256") == source, "证据与本轮源码不同")
+    require_success(report, source)
     if scope is not None:
         require(report.get("scope") == scope, "报告范围不正确")
     if hardware:
         require(report.get("hardware_acceptance") == "not_run", "软件证据不能冒充物理硬件验收")
     no_skips(report)
-
-
-def command_steps(report, expected):
-    steps = report.get("steps")
-    require(isinstance(steps, list) and len(steps) == len(expected), "命令步骤缺失或重复")
-    for step, name in zip(steps, expected):
-        require(isinstance(step, dict) and step.get("name") == name and type(step.get("returncode")) is int and
-                step["returncode"] == 0 and "error" not in step, "命令步骤顺序或退出状态异常")
 
 
 def strict_options(options):
@@ -261,7 +250,7 @@ def validate_profile(report, source):
                 "基线测试数量或 DPDK 版本不同")
     m3 = evidence["m3"]
     matching(m3, source, "virtual_control_and_software_regression")
-    command_steps(m3, ("inventory", "regression", "transfer_process", "shared_recovery", "device_events", "transfer_simulation"))
+    command_steps(m3, M3_STEPS)
     require(m3.get("complete_m3_validation") is False and m3.get("tap_requested") is False, "M3 软件范围错误")
     validate_m2(evidence["m2"], source, False)
     worker = evidence["m4_worker"]
@@ -286,8 +275,7 @@ def validate_profile(report, source):
 
 def validate_m2(report, source, tap):
     matching(report, source, hardware=False)
-    require(report.get("tap_requested") is tap and report.get("complete_m2_validation") is tap, "M2 TAP 验收范围不正确")
-    command_steps(report, M2_STEPS if tap else M2_STEPS[:4])
+    validate_m2_steps(report, tap)
     versions = [entry.get("version") for entry in report.get("dpdk", []) if entry.get("name") == "libdpdk"]
     require(len(versions) == 1 and versions[0] in ("21.11.9", "24.11.8"), "M2 未记录支持的 DPDK 版本")
 

@@ -268,6 +268,9 @@ python3 tests/integration/rule_inspect.py --build-dir build
 sudo python3 tests/integration/rule_status.py --build-dir build --tap
 ```
 
+前两条命令已纳入 [M3 统一验收](../../docs/m3_acceptance.md)，日志分别为 `rule_status.log` 和
+`rule_inspect.log`。第三条命令单独验证 TAP 的规则生命周期，M3 的 `--tap` 只扩展 M2 回归。
+
 `rule_inspect.py` 在独立的 net_ring 进程中验证位置和普通 COUNT 的联合查询。包括未配置、零命中、旧版本和 12 轮并发更新与查询，标准输出为 JSON 测试记录。
 
 当前管理协议 v34。普通用户场景使用独立 ring 端口，验证 2/4 条规则的只读状态、prefer

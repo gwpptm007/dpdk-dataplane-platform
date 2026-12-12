@@ -13,6 +13,38 @@ import sys
 import time
 
 
+WORKER_TESTS = ("software_traffic", "ipv4_traffic")
+TAP_TESTS = ("ipv4_routing", "acl_traffic", "conntrack_nat", "dnat_traffic", "ipv6_traffic",
+             "nat66_traffic", "nd6_traffic", "tunnel_traffic")
+M2_CORE_STEPS = ("compile", "unit") + WORKER_TESTS
+M2_STEPS = M2_CORE_STEPS + TAP_TESTS
+
+
+def require_success(report, source):
+    """子报告必须成功，且来自本轮源码。"""
+    if not isinstance(report, dict) or report.get("success") is not True or "error" in report:
+        raise ValueError("报告缺失、失败或仍带错误")
+    if report.get("source_sha256") != source:
+        raise ValueError("证据与本轮源码不同")
+
+
+def command_steps(report, expected):
+    """按执行顺序核对每一步。JSON 的 false 和 0.0 都不是进程退出码。"""
+    steps = report.get("steps")
+    if not isinstance(steps, list) or len(steps) != len(expected):
+        raise ValueError("命令步骤缺失或重复")
+    for step, name in zip(steps, expected):
+        if (not isinstance(step, dict) or step.get("name") != name or "error" in step or
+                type(step.get("returncode")) is not int or step["returncode"] != 0):
+            raise ValueError(f"验收步骤 {name} 顺序或退出状态异常")
+
+
+def validate_m2_steps(report, tap):
+    if report.get("tap_requested") is not tap or report.get("complete_m2_validation") is not tap:
+        raise ValueError("M2 TAP 验收范围不正确")
+    command_steps(report, M2_STEPS if tap else M2_CORE_STEPS)
+
+
 def source_digest(root):
     result = {}
     for directory in ("app", "include", "lib", "tests", "scripts"):
@@ -55,29 +87,35 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     build = args.build_dir.resolve()
-    if args.tap and (not hasattr(os, "geteuid") or os.geteuid() != 0):
-        parser.error("--tap 必须以 root 运行，不能跳过后仍报告完整验收成功")
-    if not (build / "meson-info/intro-buildoptions.json").is_file():
-        parser.error("请先配置开启 tests 的 Meson 构建目录")
     destination = args.report_dir.resolve() if args.report_dir else build / "m2-acceptance"
     destination.mkdir(parents=True, exist_ok=True)
     report_path = destination / "report.json"
     report = {"started_utc": datetime.now(timezone.utc).isoformat(), "build": str(build),
               "tap_requested": args.tap, "complete_m2_validation": False,
-              "source_sha256": source_digest(root), "steps": [], "success": False}
-    options = json.loads((build / "meson-info/intro-buildoptions.json").read_text())
+              "steps": [], "success": False}
+    # 预检失败或中途退出时，报告目录也只代表本轮运行。
+    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    if args.tap and (not hasattr(os, "geteuid") or os.geteuid() != 0):
+        parser.error("--tap 必须以 root 运行，不能跳过后仍报告完整验收成功")
+    info = build / "meson-info"
+    if not (info / "intro-buildoptions.json").is_file() or not (info / "meson-info.json").is_file():
+        parser.error("请先配置开启 tests 的 Meson 构建目录")
+    metadata = json.loads((info / "meson-info.json").read_text(encoding="utf-8"))
+    if Path(metadata["directories"]["source"]).resolve() != root:
+        parser.error("构建目录对应另一份源码，不能为当前工作区验收")
+    options = json.loads((info / "intro-buildoptions.json").read_text(encoding="utf-8"))
     for required in ("tests", "werror"):
         if not any(option["name"] == required and option["value"] is True for option in options):
             parser.error(f"完整验收要求构建选项 {required}=true")
     commands = [("compile", ["meson", "compile", "-C", str(build)], 180),
                 ("unit", ["meson", "test", "-C", str(build), "--print-errorlogs"], 180)]
-    for name in ("software_traffic", "ipv4_traffic"):
+    for name in WORKER_TESTS:
         commands.append((name, [sys.executable, f"tests/integration/{name}.py", "--build-dir", str(build)], 180))
     if args.tap:
-        for name in ("ipv4_routing", "acl_traffic", "conntrack_nat", "dnat_traffic", "ipv6_traffic",
-                     "nat66_traffic", "nd6_traffic", "tunnel_traffic"):
+        for name in TAP_TESTS:
             commands.append((name, [sys.executable, f"tests/integration/{name}.py", "--build-dir", str(build)], 300))
-    report["dpdk"] = [dependency for dependency in json.loads((build / "meson-info/intro-dependencies.json").read_text())
+    report["source_sha256"] = source_digest(root)
+    report["dpdk"] = [dependency for dependency in json.loads((info / "intro-dependencies.json").read_text(encoding="utf-8"))
                       if dependency.get("name") == "libdpdk"]
     try:
         for name, command, timeout in commands:

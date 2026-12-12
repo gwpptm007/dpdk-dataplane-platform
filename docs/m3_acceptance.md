@@ -55,9 +55,13 @@ ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
   python3 scripts/verify_m3.py --build-dir build-asan
 ```
 
-统一入口只读盘点、调用 M2 回归入口执行全量单测与软件验收，再运行 M3 正式进程
-拒绝、共享恢复保护、正式设备事件隔离和独立功能模拟。`--tap` 只在脚本新建的私有网络命名空间使用自己的 TAP，不修改实体设备。
-没有 `--tap` 只执行核心软件回归，报告不会标记完整 M2 TAP 验收通过。
+统一入口按顺序执行八步。先只读盘点，再调用 M2 执行全量单测与软件验收，然后验证正式进程拒绝、
+共享恢复保护、设备事件隔离、`rule-status` 兼容性和 `rule-inspect` 同版本查询，最后运行独立功能模拟。
+两项[规则查询](../tests/integration/README.md#规则安装状态)均使用 net_ring。当前 M5 单配置验收要求
+这八步全部通过，下文历史记录中的六步报告仅对应当时的源码。
+
+`--tap` 将 M2 的四步核心回归扩展为十二步，在私有网络命名空间中创建 TAP，不修改实体设备。
+未指定时，报告不会标记完整 M2 TAP 验收通过。
 
 构建目录的 `m3-acceptance/` 保存日志和 JSON；`success=true` 只表示所列虚拟范围通过。
 `hardware_acceptance=not_run` 和 `complete_m3_validation=false` 始终保留，M3 实机验收

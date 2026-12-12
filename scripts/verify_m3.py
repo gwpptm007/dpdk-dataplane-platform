@@ -10,7 +10,17 @@ import subprocess
 import sys
 import time
 
-from verify_m2 import run_command, source_digest
+from verify_m2 import require_success, run_command, source_digest, validate_m2_steps
+
+
+PROCESS_TESTS = {
+    "transfer_process": "m3_transfer",
+    "shared_recovery": "m3_shared_recovery",
+    "device_events": "m3_device_events",
+    "rule_status": "rule_status",
+    "rule_inspect": "rule_inspect",
+}
+M3_STEPS = ("inventory", "regression", *PROCESS_TESTS, "transfer_simulation")
 
 
 def main():
@@ -37,15 +47,11 @@ def main():
     # 复用已有验收门禁，包含全量 M3 单测；不复制一套容易遗漏跳过或源码变化检查的流程
     # 回归子入口已经逐步计时并清理自己的进程组，外层再限时会先杀掉负责清理的父进程
     commands = [("inventory", [sys.executable, "scripts/inspect_m3_environment.py"], 60),
-                ("regression", command, None),
-                ("transfer_process", [sys.executable, "tests/integration/m3_transfer.py",
-                                      "--build-dir", str(build)], 180),
-                ("shared_recovery", [sys.executable, "tests/integration/m3_shared_recovery.py",
-                                     "--build-dir", str(build)], 180),
-                ("device_events", [sys.executable, "tests/integration/m3_device_events.py",
-                                   "--build-dir", str(build)], 180),
-                ("transfer_simulation", [sys.executable, "scripts/simulate_m3.py", "demo",
-                                         "--build-dir", str(build)], 180)]
+                ("regression", command, None)]
+    for name, script in PROCESS_TESTS.items():
+        commands.append((name, [sys.executable, f"tests/integration/{script}.py", "--build-dir", str(build)], 180))
+    commands.append(("transfer_simulation", [sys.executable, "scripts/simulate_m3.py", "demo",
+                                           "--build-dir", str(build)], 180))
     try:
         if args.tap and (not hasattr(os, "geteuid") or os.geteuid() != 0):
             raise RuntimeError("--tap 必须以 root 运行")
@@ -74,9 +80,8 @@ def main():
             if name == "regression":
                 # 子报告还必须和本轮源码一致，旧成功报告不能补充为当前结果
                 result = json.loads((regression / "report.json").read_text())
-                if (not result["success"] or result["source_sha256"] != report["source_sha256"] or
-                        result["tap_requested"] != args.tap or result["complete_m2_validation"] != args.tap):
-                    raise RuntimeError("软件回归报告没有通过或源码版本不一致")
+                require_success(result, report["source_sha256"])
+                validate_m2_steps(result, args.tap)
                 report["software_regression"] = {"report": str(regression / "report.json"),
                                                  "complete_m2_validation": result["complete_m2_validation"]}
             print(f"PASS {name} {step['seconds']}s", flush=True)

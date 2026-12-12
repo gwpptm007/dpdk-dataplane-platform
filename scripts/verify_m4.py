@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 from benchmark_m4 import evaluate_gates
-from verify_m2 import run_command, source_digest
+from verify_m2 import require_success, run_command, source_digest, validate_m2_steps
 
 
 CONTRACT_SHA256 = "39504708d1d46102a4bf655fed56d5da41db0bafffe7a64ea7bac7d82a383aef"
@@ -30,16 +30,11 @@ FEATURE_TESTS = (
 )
 
 
-def matching(report, source):
-    if report.get("success") is not True or report.get("source_sha256") != source:
-        raise ValueError("证据未通过或与本轮源码不同")
-
-
 def complete_software(source, contract, profiles, tap, benchmarks):
     """逐项核对完整证据，单个功能成功不能提升为整个 M4 已完成"""
     modern = sanitizer = reference = False
     for profile in profiles:
-        matching(profile, source)
+        require_success(profile, source)
         options = profile["build_options"]
         if (profile.get("scope") != SCOPE or profile.get("hardware_acceptance") != "not_run" or
                 options.get("tests") is not True or options.get("werror") is not True or
@@ -51,17 +46,12 @@ def complete_software(source, contract, profiles, tap, benchmarks):
                       options.get("b_sanitize") == "none")
     if not (modern and sanitizer and reference):
         raise ValueError("需要参考 21.11、原生 24.11 与 ASan/UBSan 三套同源证据")
-    matching(tap, source)
-    expected_tap = ["compile", "unit", "software_traffic", "ipv4_traffic", "ipv4_routing", "acl_traffic",
-                    "conntrack_nat", "dnat_traffic", "ipv6_traffic", "nat66_traffic", "nd6_traffic", "tunnel_traffic"]
-    if (tap.get("tap_requested") is not True or tap.get("complete_m2_validation") is not True or
-            [step["name"] for step in tap["steps"]] != expected_tap or
-            any(step.get("returncode") != 0 or "error" in step for step in tap["steps"])):
-        raise ValueError("缺少完整十二步 TAP 回归")
+    require_success(tap, source)
+    validate_m2_steps(tap, tap=True)
     # 按路径和规模核对四份报告 → 汇总并检查八项冻结门槛
     passed, kinds = {}, set()
     for benchmark in benchmarks:
-        matching(benchmark, source)
+        require_success(benchmark, source)
         if (benchmark.get("contract_sha256") != CONTRACT_SHA256 or benchmark.get("repetitions") != 5 or
                 len(benchmark.get("runs", [])) != 5 or benchmark.get("cpu_affinity") != [0, 1, 2, 3]):
             raise ValueError("性能证据改变了固定契约、参考 CPU 或五轮样本")
@@ -140,7 +130,7 @@ def main():
             report["steps"].append({"name": name, "command": command, "returncode": rc})
             if rc != 0:
                 raise ValueError(f"{name} 未通过")
-            matching(load(path), report["source_sha256"])
+            require_success(load(path), report["source_sha256"])
         tests = [json.loads(line) for line in (build / "meson-logs/testlog.json").read_text().splitlines()]
         if not tests or any(test["result"] != "OK" or test["returncode"] != 0 for test in tests):
             raise ValueError("单测存在失败或跳过")

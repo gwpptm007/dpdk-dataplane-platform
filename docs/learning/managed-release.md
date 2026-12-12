@@ -273,37 +273,37 @@ release.tar → 整包 SHA-256 与 --sha256 一致
   → 本组通过才累加报告计数
 ```
 
-DROP 这条路径同时看入口和出口。如果出口接收超时，入口计数却没有增长，测试会在等待 RX 增量时失败。完整 TAP 预期是 72 个收到的包，其中 8 个转发、64 个丢弃，计数来自通过检查的各组报文。 [入口与出口的检查](../../tests/integration/m5_release.py#L103) · [计数写入报告](../../tests/integration/m5_release.py#L117) · [联合验收核对预期计数](../../scripts/verify_m5_production.py#L173)
+DROP 这条路径同时看入口和出口。如果出口接收超时，入口计数却没有增长，测试会在等待 RX 增量时失败。完整 TAP 预期是 72 个收到的包，其中 8 个转发、64 个丢弃，计数来自通过检查的各组报文。 [入口与出口的检查](../../tests/integration/m5_release.py#L103) · [计数写入报告](../../tests/integration/m5_release.py#L117) · [联合验收核对预期计数](../../scripts/verify_m5_production.py#L162)
 
 TAP 测试会把结果写入报告。接下来看看联合验收怎样核对这份报告。 [14.16 联合验收怎样核对发布测试报告](#1416-联合验收怎样核对发布测试报告)
 
 ## 14.16 联合验收怎样核对发布测试报告
 
-`validate_profile()` 把这一套构建的 `source`、`binary_sha256` 和各项原始报告交给 `validate_feature()`。看发布报告时，`kind` 是 `release`，范围应是 `M5_software_release_lifecycle`。 [调用位置](../../scripts/verify_m5_production.py#L282) · [查看 `validate_feature()`](../../scripts/verify_m5_production.py#L161)
+`validate_profile()` 把这一套构建的 `source`、`binary_sha256` 和各项原始报告交给 `validate_feature()`。看发布报告时，`kind` 是 `release`，范围应是 `M5_software_release_lifecycle`。 [调用位置](../../scripts/verify_m5_production.py#L271) · [查看 `validate_feature()`](../../scripts/verify_m5_production.py#L150)
 
 ```text
 先核对报告成功、源码和范围 → 确认步骤和顺序 → 核对正式程序的摘要
   → 对照普通/TAP 模式检查报文结果 → 确认发布和故障注入的证据范围
 ```
 
-- `source_sha256` 在这份报告里是本轮代码的逐文件摘要。`steps` 要与预期列表完全相同。程序摘要按名称比对，例如 `dppctl` 的摘要必须与这套构建的对应值一致。 [报告与源码核对](../../scripts/verify_m5_production.py#L126) · [步骤和二进制检查](../../scripts/verify_m5_production.py#L163)
-- 普通发布报告在 `tap=False` 时检查相关报文字段没有出现。TAP 报告要实报 `received=72`、`forwarded=8`、`dropped=64`。发布检查还要求报告注明健康版本来自同一批二进制、预检与启动失败由测试注入，并要求两个包摘要字段符合 SHA-256 格式。 [报文条件](../../scripts/verify_m5_production.py#L173) · [发布证据范围](../../scripts/verify_m5_production.py#L181) · [篡改范围字段的单测](../../tests/unit/test_m5_production_acceptance.py#L236)
+- `source_sha256` 在这份报告里是本轮代码的逐文件摘要。`steps` 要与预期列表完全相同。程序摘要按名称比对，例如 `dppctl` 的摘要必须与这套构建的对应值一致。 [报告与源码核对](../../scripts/verify_m5_production.py#L125) · [步骤和二进制检查](../../scripts/verify_m5_production.py#L152)
+- 普通发布报告在 `tap=False` 时检查相关报文字段没有出现。TAP 报告要实报 `received=72`、`forwarded=8`、`dropped=64`。发布检查还要求报告注明健康版本来自同一批二进制、预检与启动失败由测试注入，并要求两个包摘要字段符合 SHA-256 格式。 [报文条件](../../scripts/verify_m5_production.py#L162) · [发布证据范围](../../scripts/verify_m5_production.py#L170) · [篡改范围字段的单测](../../tests/unit/test_m5_production_acceptance.py#L253)
 
 上面验的是单份报告。联合验收还要确认它和同一套构建的其他报告对得上。 [14.17 普通和 TAP 发布报告怎样对应到同一套构建](#1417-普通和-tap-发布报告怎样对应到同一套构建)
 
 ## 14.17 普通和 TAP 发布报告怎样对应到同一套构建
 
-项目有四个构建组合，两种 DPDK 版本各有一个 `debugoptimized` 构建和一个启用 AddressSanitizer、UndefinedBehaviorSanitizer 的 `debug` 构建。`complete_software()` 先核对四份普通构建报告，再处理各功能的 TAP 报告。 [构建矩阵](../../scripts/verify_m5_production.py#L27) · [联合校验入口](../../scripts/verify_m5_production.py#L349)
+项目有四个构建组合，两种 DPDK 版本各有一个 `debugoptimized` 构建和一个启用 AddressSanitizer、UndefinedBehaviorSanitizer 的 `debug` 构建。`complete_software()` 先核对四份普通构建报告，再处理各功能的 TAP 报告。 [构建矩阵](../../scripts/verify_m5_production.py#L28) · [联合校验入口](../../scripts/verify_m5_production.py#L337)
 
-1. **先找唯一对应的构建。** 用 TAP 报告中 `dppd`、`dppctl`、`dppd-flow-state` 的三个摘要，在四份普通构建报告里找唯一匹配项。找到后再用 `validate_feature(..., True)` 核对 TAP 报告。 [按程序摘要匹配](../../scripts/verify_m5_production.py#L362)
-2. **发布测试还要核对同一个包。** 对同一套构建，TAP 发布报告的 `package_sha256`、`release_source_sha256` 都要与普通发布报告相同。例如三个程序的摘要都相同，但 TAP 测试换成了改过说明文档的包，包摘要对不上，联合验收仍会报错。 [两份报告的包摘要检查](../../scripts/verify_m5_production.py#L367) · [换包被拒绝的单测](../../tests/unit/test_m5_production_acceptance.py#L255)
-3. **每个组合都要覆盖一次。** 程序用 `covered` 记录已匹配的构建组合。同一个组合重复、或四个里少了一个，验收都会失败。 [检查覆盖情况](../../scripts/verify_m5_production.py#L371)
+1. **先找唯一对应的构建。** 用 TAP 报告中 `dppd`、`dppctl`、`dppd-flow-state` 的三个摘要，在四份普通构建报告里找唯一匹配项。找到后再用 `validate_feature(..., True)` 核对 TAP 报告。 [按程序摘要匹配](../../scripts/verify_m5_production.py#L350)
+2. **发布测试还要核对同一个包。** 对同一套构建，TAP 发布报告的 `package_sha256`、`release_source_sha256` 都要与普通发布报告相同。例如三个程序的摘要都相同，但 TAP 测试换成了改过说明文档的包，包摘要对不上，联合验收仍会报错。 [两份报告的包摘要检查](../../scripts/verify_m5_production.py#L355) · [换包被拒绝的单测](../../tests/unit/test_m5_production_acceptance.py#L272)
+3. **每个组合都要覆盖一次。** 程序用 `covered` 记录已匹配的构建组合。同一个组合重复、或四个里少了一个，验收都会失败。 [检查覆盖情况](../../scripts/verify_m5_production.py#L359)
 
 普通和 TAP 对上以后，再核对 14.10 里的复现报告。 [14.18 复现报告怎样与正式发布输入对齐](#1418-复现报告怎样与正式发布输入对齐)
 
 ## 14.18 复现报告怎样与正式发布输入对齐
 
-`complete_software()` 对照两类源码记录。复现报告的 `code_source_sha256` 要与本轮代码逐文件摘要相同。它的 `source_sha256` 是整个源码归档的摘要，要与四份普通发布报告中的 `release_source_sha256` 都相同。这里沿用了 14.12 的区别，完整归档还包含发布所用的文档。 [核对两类源码摘要](../../scripts/verify_m5_production.py#L376)
+`complete_software()` 对照两类源码记录。复现报告的 `code_source_sha256` 要与本轮代码逐文件摘要相同。它的 `source_sha256` 是整个源码归档的摘要，要与四份普通发布报告中的 `release_source_sha256` 都相同。这里沿用了 14.12 的区别，完整归档还包含发布所用的文档。 [核对两类源码摘要](../../scripts/verify_m5_production.py#L364)
 
 ```text
 复现报告 code_source_sha256 → 对本轮代码逐文件核对
@@ -311,13 +311,13 @@ TAP 测试会把结果写入报告。接下来看看联合验收怎样核对这�
 复现报告 builds[0] 与 [1]  → 三个正式程序名称齐全，摘要逐一相同
 ```
 
-如果只改 README，逐文件代码摘要可以相同，但旧复现报告的归档摘要与重新打包的发布报告对不上，仍会被拒绝。复现报告还须记录参考配置 `DPDK 21.11.9`、严格 `debugoptimized`、`b_sanitize=none`，以及编译器、链接器、架构和 Meson。 [两组程序与构建信息检查](../../scripts/verify_m5_production.py#L384) · [源码包或程序摘要变化的单测](../../tests/unit/test_m5_production_acceptance.py#L268)
+如果只改 README，逐文件代码摘要可以相同，但旧复现报告的归档摘要与重新打包的发布报告对不上，仍会被拒绝。复现报告还须记录参考配置 `DPDK 21.11.9`、严格 `debugoptimized`、`b_sanitize=none`，以及编译器、链接器、架构和 Meson。 [两组程序与构建信息检查](../../scripts/verify_m5_production.py#L372) · [源码包或程序摘要变化的单测](../../tests/unit/test_m5_production_acceptance.py#L285)
 
 这些报告对齐之后，还要核对四份性能报告。先读单份报告里的数值怎么复算。 [14.19 性能报告的五轮样本怎样复算](#1419-性能报告的五轮样本怎样复算)
 
 ## 14.19 性能报告的五轮样本怎样复算
 
-`validate_benchmark()` 先核对报告对应本轮源码、使用参考构建，再确认规模为 4,096 或 16,384 条规则，恰好有五轮 `runs`。每轮的计时和吞吐值须是有限的正数，路径和配置也要符合这一类报告的约定。 [检查构建、规模和轮数](../../scripts/verify_m5_production.py#L295)
+`validate_benchmark()` 先核对报告对应本轮源码、使用参考构建，再确认规模为 4,096 或 16,384 条规则，恰好有五轮 `runs`。每轮的计时和吞吐值须是有限的正数，路径和配置也要符合这一类报告的约定。 [检查构建、规模和轮数](../../scripts/verify_m5_production.py#L283)
 
 ```text
 五轮 runs → 校验每轮测试场景和数值
@@ -325,14 +325,14 @@ TAP 测试会把结果写入报告。接下来看看联合验收怎样核对这�
   → 按固定阈值算出通过结果 → 与报告中的门槛结果核对
 ```
 
-- **异步队列报告。** 校验每轮的批量、队列数、队列深度和提交窗口，再分别取 `install_ns` 和 `completion_p99_ns` 的中位数。例如五轮完成 P99 分别是 60、70、65、80、90 ms，排序后中位数是 70 ms。报告若写成 60 ms，会在核对汇总字段时被拒绝。 [队列样本与中位数](../../scripts/verify_m5_production.py#L312)
-- **控制面报告。** 每轮都包含内存驱动单条、内存驱动批量 64、软件路径单条三种场景。代码按同一场景在五轮中的位置分别取中位数，也复算残留清理和快照重放耗时。 [控制面样本和复算](../../scripts/verify_m5_production.py#L323) · [修改原始或汇总数据的单测](../../tests/unit/test_m5_production_acceptance.py#L280)
+- **异步队列报告。** 校验每轮的批量、队列数、队列深度和提交窗口，再分别取 `install_ns` 和 `completion_p99_ns` 的中位数。例如五轮完成 P99 分别是 60、70、65、80、90 ms，排序后中位数是 70 ms。报告若写成 60 ms，会在核对汇总字段时被拒绝。 [队列样本与中位数](../../scripts/verify_m5_production.py#L300)
+- **控制面报告。** 每轮都包含内存驱动单条、内存驱动批量 64、软件路径单条三种场景。代码按同一场景在五轮中的位置分别取中位数，也复算残留清理和快照重放耗时。 [控制面样本和复算](../../scripts/verify_m5_production.py#L311) · [修改原始或汇总数据的单测](../../tests/unit/test_m5_production_acceptance.py#L297)
 
 单份报告复算通过后，才与其他规模的报告一起汇总。 [14.20 四份性能报告怎样合成八项门槛结果](#1420-四份性能报告怎样合成八项门槛结果)
 
 ## 14.20 四份性能报告怎样合成八项门槛结果
 
-M5 联合验收先逐份调用 `validate_benchmark()`，再把四份报告交给 `verify_m4.complete_software()`。M4 验收按「控制面或异步队列 × 4,096 或 16,384 条规则」核对四个位置。任一个位置缺失或重复都会报错。它同时检查固定契约摘要、五轮重复和参考 CPU 集合。 [M5 调用位置](../../scripts/verify_m5_production.py#L396) · [M4 汇总](../../scripts/verify_m4.py#L61)
+M5 联合验收先逐份调用 `validate_benchmark()`，再把四份报告交给 `verify_m4.complete_software()`。M4 验收按「控制面或异步队列 × 4,096 或 16,384 条规则」核对四个位置。任一个位置缺失或重复都会报错。它同时检查固定契约摘要、五轮重复和参考 CPU 集合。 [M5 调用位置](../../scripts/verify_m5_production.py#L384) · [M4 汇总](../../scripts/verify_m4.py#L51)
 
 | 路径和规模 | 指标 | 固定门槛 |
 | --- | --- | --- |
@@ -345,13 +345,13 @@ M5 联合验收先逐份调用 `validate_benchmark()`，再把四份报告交给
 | 进程内恢复 | 残留清理 | ≤ 50 ms |
 | 快照 16,384 | 重放耗时 | ≤ 5 s |
 
-控制面一共有七个不同的指标键，由 `evaluate_gates()` 比较。异步队列 4,096 提供第八项。异步队列 16,384 的五轮样本也要校验，固定契约只为 4,096 队列设置了完成 P99 阈值，所以 16,384 队列报告的 `performance_gates` 是空字典。最后汇总的键必须和契约的八个键完全相同，值也都为真。 [固定性能契约](../m4_acceptance_contract.json#L26) · [控制面指标判定](../../scripts/benchmark_m4.py#L32) · [队列与最终结果](../../scripts/verify_m4.py#L74) · [八项结果单测](../../tests/unit/test_m5_production_acceptance.py#L151)
+控制面一共有七个不同的指标键，由 `evaluate_gates()` 比较。异步队列 4,096 提供第八项。异步队列 16,384 的五轮样本也要校验，固定契约只为 4,096 队列设置了完成 P99 阈值，所以 16,384 队列报告的 `performance_gates` 是空字典。最后汇总的键必须和契约的八个键完全相同，值也都为真。 [固定性能契约](../m4_acceptance_contract.json#L26) · [控制面指标判定](../../scripts/benchmark_m4.py#L32) · [队列与最终结果](../../scripts/verify_m4.py#L64) · [八项结果单测](../../tests/unit/test_m5_production_acceptance.py#L154)
 
 拿到这八项结果后，`main()` 还要写出软件验收结论。 [14.21 软件验收报告怎样写出最终结论](#1421-软件验收报告怎样写出最终结论)
 
 ## 14.21 软件验收报告怎样写出最终结论
 
-`--complete-software` 是汇总模式。`main()` 先写入初始 `report.json`，把 `success` 和两个完成标记置为 `False`。加载输入时，解析每个报告，拒绝重复路径和报告引用自身，并保存路径与文件摘要，便于回查使用了哪些证据。 [初始报告](../../scripts/verify_m5_production.py#L479) · [记录输入证据](../../scripts/verify_m5_production.py#L488)
+`--complete-software` 是汇总模式。`main()` 先写入初始 `report.json`，把 `success` 和两个完成标记置为 `False`。加载输入时，解析每个报告，拒绝重复路径和报告引用自身，并保存路径与文件摘要，便于回查使用了哪些证据。 [初始报告](../../scripts/verify_m5_production.py#L467) · [记录输入证据](../../scripts/verify_m5_production.py#L476)
 
 ```text
 初始 report.json → 核对冻结契约、收集输入 → complete_software()
@@ -360,42 +360,42 @@ M5 联合验收先逐份调用 `validate_benchmark()`，再把四份报告交给
   → 任一步失败：保存 error，软件完成标记和 success 为 False，退出码 1
 ```
 
-联合软件验收通过时，`complete_m5_software_validation=True`、`complete_m5_validation=False`、`hardware_acceptance="not_run"`。例如门槛全通过后，若最后重算的源码摘要变了，异常分支仍会把软件通过标记清回 `False`，最后写入失败报告。 [汇总与通过标记](../../scripts/verify_m5_production.py#L500) · [最后核对并写报告](../../scripts/verify_m5_production.py#L519) · [命令行报告单测](../../tests/unit/test_m5_production_acceptance.py#L322)
+联合软件验收通过时，`complete_m5_software_validation=True`、`complete_m5_validation=False`、`hardware_acceptance="not_run"`。例如门槛全通过后，若最后重算的源码摘要变了，异常分支仍会把软件通过标记清回 `False`，最后写入失败报告。 [汇总与通过标记](../../scripts/verify_m5_production.py#L488) · [最后核对并写报告](../../scripts/verify_m5_production.py#L507) · [命令行报告单测](../../tests/unit/test_m5_production_acceptance.py#L339)
 
 联合入口的四份单套构建报告，都从这里开始生成。 [14.22 单套构建怎样生成联合验收的输入报告](#1422-单套构建怎样生成联合验收的输入报告)
 
 ## 14.22 单套构建怎样生成联合验收的输入报告
 
-`run_profile()` 从现有构建目录里的 `meson-info.json` 读取源码路径，核对它是否指向本项目。通过后按顺序运行五个顶层步骤。每步先移除该步骤的旧报告，再执行命令、保存日志和退出码。遇到失败就停在当前步骤。 [检查源码目录](../../scripts/verify_m5_production.py#L420) · [逐条执行命令](../../scripts/verify_m5_production.py#L431)
+`run_profile()` 从现有构建目录里的 `meson-info.json` 读取源码路径，核对它是否指向本项目。通过后按顺序运行五个顶层步骤。每步先移除该步骤的旧报告，再执行命令、保存日志和退出码。遇到失败就停在当前步骤。 [检查源码目录](../../scripts/verify_m5_production.py#L408) · [逐条执行命令](../../scripts/verify_m5_production.py#L419)
 
 ```text
 compile → baseline → northbound → observability → release
               └─ M4 回归、全新进程重启、正式 daemon、持久请求
 ```
 
-`compile` 成功后就读取本次的构建选项、DPDK 版本、程序摘要和 Meson 注册的测试名称。`baseline` 是 `scripts/verify_m5.py` 的入口，它还会执行四个子步骤。因此顶层只有五个命令，最后读入的 `evidence` 却有 11 份子报告，包括基线进一步产生的 M4、M3、M2 等证据。 [记录当前构建身份](../../scripts/verify_m5_production.py#L437) · [基线里的四步](../../scripts/verify_m5.py#L32) · [子报告位置 `CHILD_PATHS`](../../scripts/verify_m5_production.py#L85)
+`compile` 成功后就读取本次的构建选项、DPDK 版本、程序摘要和 Meson 注册的测试名称。`baseline` 是 `scripts/verify_m5.py` 的入口，它还会执行四个子步骤。因此顶层只有五个命令，最后读入的 `evidence` 却有 11 份子报告，包括基线进一步产生的 M4、M3、M2 等证据。 [记录当前构建身份](../../scripts/verify_m5_production.py#L425) · [基线里的四步](../../scripts/verify_m5.py#L32) · [子报告位置 `CHILD_PATHS`](../../scripts/verify_m5_production.py#L84)
 
 命令都返回成功后，脚本还要对照测试清单和日志。 [14.23 怎样确认单测没少跑并检查 sanitizer 日志](#1423-怎样确认单测没少跑并检查-sanitizer-日志)
 
 ## 14.23 怎样确认单测没少跑并检查 sanitizer 日志
 
-Meson 的 `intro-tests.json` 提供注册名称，`testlog.json` 提供每个测试的实际结果。脚本保存原始测试日志的摘要，并把名称、状态、退出码、标准输出和错误输出写入报告。 [读取清单和测试记录](../../scripts/verify_m5_production.py#L444)
+Meson 的 `intro-tests.json` 提供注册名称，`testlog.json` 提供每个测试的实际结果。脚本保存原始测试日志的摘要，并把名称、状态、退出码、标准输出和错误输出写入报告。 [读取清单和测试记录](../../scripts/verify_m5_production.py#L432)
 
-- **先核对每条结果，再核对整份清单。** 每条须是 `OK` 且退出码为整数 `0`。例如 Meson 写成 `dppd:规则重放测试`，代码取最后一个冒号后的名称，再和注册清单比较。条数相同但有一个名字重复，也会被拒绝。 [单测名称与结果](../../scripts/verify_m5_production.py#L205)
-- **检查退出码之外的证据。** 外层测试即使返回 `0`，输出里出现 `OK (skipped=1)` 或 sanitizer 错误标记也会失败。除了各测试的输出，脚本还扫描报告目录下的 `.log` 并保存扫描过的日志摘要。 [输出检查](../../scripts/verify_m5_production.py#L212) · [扫描阶段日志](../../scripts/verify_m5_production.py#L453) · [跳过与 sanitizer 的单测](../../tests/unit/test_m5_production_acceptance.py#L199)
+- **先核对每条结果，再核对整份清单。** 每条须是 `OK` 且退出码为整数 `0`。例如 Meson 写成 `dppd:规则重放测试`，代码取最后一个冒号后的名称，再和注册清单比较。条数相同但有一个名字重复，也会被拒绝。 [单测名称与结果](../../scripts/verify_m5_production.py#L194)
+- **检查退出码之外的证据。** 外层测试即使返回 `0`，输出里出现 `OK (skipped=1)` 或 sanitizer 错误标记也会失败。除了各测试的输出，脚本还扫描报告目录下的 `.log` 并保存扫描过的日志摘要。 [输出检查](../../scripts/verify_m5_production.py#L201) · [扫描阶段日志](../../scripts/verify_m5_production.py#L441) · [跳过与 sanitizer 的单测](../../tests/unit/test_m5_production_acceptance.py#L202)
 
 测试本身通过之后，还要查它们用的源码和程序是否属于这一次运行。 [14.24 验收怎样核对运行前后的源码和程序](#1424-验收怎样核对运行前后的源码和程序)
 
 ## 14.24 验收怎样核对运行前后的源码和程序
 
-源码摘要在验收入口就记录下来。程序摘要在 `compile` 成功后记录，后面的测试都应使用这批程序。`run_profile()` 结束前重新算一遍源码与程序摘要，交给 `validate_profile()` 核对。比如测试全部显示成功，但期间把 `dppd` 换成了另一个文件，前后摘要就对不上，单套报告会失败。 [入口记录源码](../../scripts/verify_m5_production.py#L479) · [记录构建后的产物](../../scripts/verify_m5_production.py#L437) · [最后复查](../../scripts/verify_m5_production.py#L459)
+源码摘要在验收入口就记录下来。程序摘要在 `compile` 成功后记录，后面的测试都应使用这批程序。`run_profile()` 结束前重新算一遍源码与程序摘要，交给 `validate_profile()` 核对。比如测试全部显示成功，但期间把 `dppd` 换成了另一个文件，前后摘要就对不上，单套报告会失败。 [入口记录源码](../../scripts/verify_m5_production.py#L467) · [记录构建后的产物](../../scripts/verify_m5_production.py#L425) · [最后复查](../../scripts/verify_m5_production.py#L447)
 
 ```text
 入口记录源码 → 编译后记录产物 → 执行测试并收集报告
   → 重算源码和产物摘要 → 核对子报告是否来自同一轮
 ```
 
-验收器还要确认子报告齐全，并按各自的范围检查。例如重启子报告要引用本轮的 `test_m5_flow_restart`，`before` 和 `after` 两个阶段都得成功，持久状态文件的摘要相同。发布等功能子报告则用前面学过的 `validate_feature()` 核对。 [核对前后摘要与子报告](../../scripts/verify_m5_production.py#L235) · [重启子报告](../../scripts/verify_m5_production.py#L272) · [换程序或状态文件的单测](../../tests/unit/test_m5_production_acceptance.py#L171)
+验收器还要确认子报告齐全，并按各自的范围检查。例如重启子报告要引用本轮的 `test_m5_flow_restart`，`before` 和 `after` 两个阶段都得成功，持久状态文件的摘要相同。发布等功能子报告则用前面学过的 `validate_feature()` 核对。 [核对前后摘要与子报告](../../scripts/verify_m5_production.py#L224) · [重启子报告](../../scripts/verify_m5_production.py#L261) · [换程序或状态文件的单测](../../tests/unit/test_m5_production_acceptance.py#L174)
 
 接下来从重启子报告往里读，看两个全新进程怎样保存和恢复规则。 [14.25 重启测试怎样用两个全新进程验证规则恢复](#1425-重启测试怎样用两个全新进程验证规则恢复)
 

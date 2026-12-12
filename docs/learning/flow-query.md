@@ -105,7 +105,7 @@ DV 分支       flow_dv_query → COUNT → flow_dv_query_count
 
 ### 这次运行的代码到哪一层
 
-[Meson 的链接参数](../../tests/unit/meson.build#L108) 将 `rte_flow_query` 转给 [__wrap_rte_flow_query](../../tests/unit/test_flow_contract.c#L155)。项目里的 `dppd_flow_query_count` 仍然照常运行。包装函数[检查 reset 和初值](../../tests/unit/test_flow_contract.c#L170)，填回预定数据，再返回指定状态。
+[Meson 的链接参数](../../tests/unit/meson.build#L111) 将 `rte_flow_query` 转给 [__wrap_rte_flow_query](../../tests/unit/test_flow_contract.c#L155)。项目里的 `dppd_flow_query_count` 仍然照常运行。包装函数[检查 reset 和初值](../../tests/unit/test_flow_contract.c#L170)，填回预定数据，再返回指定状态。
 
 ```text
 counters → dppd_flow_query_count → __wrap_rte_flow_query

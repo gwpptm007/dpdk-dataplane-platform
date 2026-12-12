@@ -1,6 +1,6 @@
 # 模块依赖与验证边界
 
-本次盘点以 `bc27820` 为基线。下表中的箭头表示调用方依赖被调用方实现。公共头文件另按文本包含关系计算，两种关系分别验证。
+首次盘点以 `bc27820` 为基线，第七轮在 `9190298` 上复核。下表中的箭头表示调用方依赖被调用方实现。公共头文件另按文本包含关系计算，两种关系分别验证。
 
 ## 进程与构建
 
@@ -10,7 +10,7 @@
 
 ## 库内直接调用
 
-下表基于 76 份库 C 源文件中直接出现的 `dppd_*` 函数调用及其定义。它是检查跨目录修改的导航，函数指针、静态内联、宏及驱动回调需追到具体接口。
+下表最初基于 76 份库 C 源文件中直接出现的 `dppd_*` 函数调用及其定义。它是检查跨目录修改的导航，函数指针、静态内联、宏及驱动回调需追到具体接口。
 
 | 调用目录 | 在本次扫描中直接调用的其他库目录 | 代表路径 |
 | --- | --- | --- |
@@ -22,9 +22,11 @@
 | offload | control、observability | [flow_template.c](../../lib/offload/flow_template.c) 取得共享计数引用，[rte_flow_backend.c](../../lib/offload/rte_flow_backend.c) 记录安装耗时 |
 | observability | control、dataplane、management、offload、runtime | [production.c](../../lib/observability/production.c) 从 store 读取规则计数。当前观测轮询和 IPC 处理都通过 `dppd_flow_management_health` 取健康状态与本次仓库采样，观测层独立于 IPC 消息分发 |
 
-两个可直接核对的双向依赖是 `runtime_init → devices_init → config_uses_routing` 和 `managed_run → management_start_flow` 配合 `flow_management_handle → runtime_wait`。前者因为启动配置的判断实现在 runtime 目录，后者涉及管理写操作与 worker 生命周期。目录之间有环不能直接推导出函数递归；是否改动这些边界，取决于能否保留两种启动模式的状态所有权和等待顺序。
+两个可直接核对的双向依赖是 `runtime_init → devices_init → config_uses_routing` 和 `managed_run → management_start_flow` 配合 `flow_management_handle → quiesce_neighbors → runtime_stop_workers → runtime_wait`。前者因为启动配置的判断实现在 runtime 目录，后者涉及管理写操作与 worker 生命周期。目录之间有环不能直接推导出函数递归；是否改动这些边界，取决于能否保留两种启动模式的状态所有权和等待顺序。
 
 第二轮在 `a0ed984` 的 Linux/DPDK 21.11.9 优化构建上按符号重新核对。对 `nm -A -g build/libdppd_core.a` 的每个 `U dppd_*` 引用，找到同库中该符号的定义对象，将编译单元归回上面七个目录。全部引用均可找到定义。去除目录内部边后共有 27 条有向边，逐行与上表相符。七个目录相互可达，构成一个强连通分量。若要将它们拆成可独立链接的组件，应先针对具体跨界引用设计接口。公共头文件无环与这一链接结果可以同时成立。
+
+第七轮在 DPDK 21.11.9 优化构建和 24.11.8 ASan/UBSan 构建上重复上述符号检查。两套均有 77 个库编译单元、518 个全局 `dppd_*` 定义，库内引用均可解析，跨目录的 27 条边与表中一致。`runtime_stop_workers` 在[公共头](../../include/dppd/runtime.h)中内联，符号表可见它调用的停止请求和等待函数。
 
 ## 公共头文件
 

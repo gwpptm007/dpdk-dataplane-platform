@@ -159,7 +159,7 @@ python -X utf8 -B docs/learning/labs/run_transfer.py --gdb --guards
 
 [Windows 兼容代码](labs/transfer_compat.h#L34) 在临时目录里读写真实文件并检查文件身份。[实验准备阶段](labs/run_transfer.py#L21) 选取项目拓扑解析和端口查找代码，使用模拟 QSBR，跳过 Linux 设备发现。真实驱动、网卡转发、QSBR 回收、Linux 目录刷盘和符号链接保护仍待原生环境验证。
 
-在配好项目依赖的 Linux 环境中，可按 [Meson 注册项](../../tests/unit/meson.build#L170) 复核同一组断言。本次没有运行下面的原生命令。
+在配好项目依赖的 Linux 环境中，可按 [Meson 注册项](../../tests/unit/meson.build#L173) 复核同一组断言。本次没有运行下面的原生命令。
 
 ```sh
 meson setup build-transfer -Dtests=true --buildtype=debug -Db_ndebug=false

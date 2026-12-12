@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import verify_m4
 import verify_m5_production as production
+from verify_m2 import M2_STEPS
 
 
 def digest(text):
@@ -32,7 +33,7 @@ class Acceptance(unittest.TestCase):
         self.contract = json.loads((ROOT / "docs/m4_acceptance_contract.json").read_text(encoding="utf-8"))
         self.profiles = [self.profile(*key) for key in sorted(production.MATRIX)]
         self.tap = self.base()
-        self.tap.update(tap_requested=True, complete_m2_validation=True, steps=steps(production.M2_STEPS),
+        self.tap.update(tap_requested=True, complete_m2_validation=True, steps=steps(M2_STEPS),
                         dpdk=[{"name": "libdpdk", "version": "21.11.9"}])
         self.taps = {kind: [self.feature(kind, profile["binary_sha256"], True) for profile in self.profiles]
                      for kind in ("daemon", "requests", "release")}
@@ -122,8 +123,10 @@ class Acceptance(unittest.TestCase):
                   steps=steps(("m3_regression", "m4_worker")), build_options=copy.deepcopy(options), dpdk=version,
                   unit_passed=len(names), coverage=list(verify_m4.FEATURE_TESTS))
         m3 = dict(self.base("virtual_control_and_software_regression"), complete_m3_validation=False, tap_requested=False,
-                  steps=steps(("inventory", "regression", "transfer_process", "shared_recovery", "device_events", "transfer_simulation")))
-        m2 = dict(self.base(), tap_requested=False, complete_m2_validation=False, steps=steps(production.M2_STEPS[:4]),
+                  steps=steps(("inventory", "regression", "transfer_process", "shared_recovery", "device_events",
+                               "rule_status", "rule_inspect", "transfer_simulation")))
+        m2 = dict(self.base(), tap_requested=False, complete_m2_validation=False,
+                  steps=steps(("compile", "unit", "software_traffic", "ipv4_traffic")),
                   dpdk=[{"name": "libdpdk", "version": version}])
         worker = dict(self.base("production_M4_batch_service_net_ring_worker_packets"), schema_version=1, returncode=0,
                       binary_sha256=binaries[production.M4_WORKER], packets={"received": 272, "forwarded": 200, "dropped": 72})
@@ -222,6 +225,20 @@ class Acceptance(unittest.TestCase):
                      lambda: self.profiles[0]["evidence"]["release"]["steps"].__setitem__(1, production.STEPS["release"][0]),
                      lambda: self.profiles[0]["evidence"]["m4_worker"]["packets"].update(forwarded=199),
                      lambda: self.profiles[0]["evidence"]["restart"]["stages"].pop()))
+
+    def test_rule_queries_are_required_in_each_software_profile(self):
+        for name in ("rule_status", "rule_inspect"):
+            for failure in ("missing", "failed"):
+                with self.subTest(name=name, failure=failure):
+                    report = copy.deepcopy(self.profiles[0])
+                    checks = report["evidence"]["m3"]["steps"]
+                    query = next(step for step in checks if step["name"] == name)
+                    if failure == "missing":
+                        checks.remove(query)
+                    else:
+                        query["returncode"] = 1
+                    with self.assertRaises(ValueError):
+                        production.validate_profile(report, self.source)
 
     def test_heartbeat_layout_and_release_limitations(self):
         self.reject((lambda: self.profiles[0]["evidence"]["observability"].update(stall_exit_seconds=10),

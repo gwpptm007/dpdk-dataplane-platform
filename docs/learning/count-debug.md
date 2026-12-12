@@ -154,7 +154,7 @@ python -X utf8 -B docs/learning/labs/run_count.py --gdb
 
 ### 在 Linux 环境复核
 
-以下命令供装有项目依赖的 Linux 环境使用，本次没有执行。使用新的构建目录，保留 `assert`，因为用例中部分初始化和查询也在断言内。[Meson 注册项](../../tests/unit/meson.build#L189) 里的可执行目标和测试名称不同。
+以下命令供装有项目依赖的 Linux 环境使用，本次没有执行。使用新的构建目录，保留 `assert`，因为用例中部分初始化和查询也在断言内。[Meson 注册项](../../tests/unit/meson.build#L192) 里的可执行目标和测试名称不同。
 
 ```sh
 meson setup build-count -Dtests=true --buildtype=debug -Db_ndebug=false

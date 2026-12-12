@@ -149,7 +149,7 @@ python -X utf8 -B docs/learning/labs/run_shared_retry.py
 | [第 26～36 行](labs/shared-retry-results.txt#L26) | 删除 100 后引用数降到 1，新增 102 后回到 2，槽位 2 换成编号 7 |
 | [第 37～47 行](labs/shared-retry-results.txt#L37) | 删除顺序 FFFS，清理被编号 3 阻止，确认后槽位清空，最后编号仍是 7 |
 
-**验证范围**　实验使用项目事务与恢复日志代码、单测模拟驱动和 [Windows 文件兼容层](labs/shared_retry_compat.h#L1)。没有启动 Linux 守护进程或真实网卡。Linux 下使用已启用测试的构建目录，可以运行 [Meson 注册的完整单测](../../tests/unit/meson.build#L479)。
+**验证范围**　实验使用项目事务与恢复日志代码、单测模拟驱动和 [Windows 文件兼容层](labs/shared_retry_compat.h#L1)。没有启动 Linux 守护进程或真实网卡。Linux 下使用已启用测试的构建目录，可以运行 [Meson 注册的完整单测](../../tests/unit/meson.build#L482)。
 
 ```sh
 meson test -C build 'shared COUNT durable backend lifecycle' --print-errorlogs

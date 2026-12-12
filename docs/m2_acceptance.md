@@ -157,5 +157,8 @@ ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
 静态 DNAT、IPv6、NAT66、ND 和隧道的真实 TAP 验收。任一失败、超时、单测跳过或源码
 在验收期间变化都会使结果失败，不会继续报告整体验收通过。
 
-每套构建在 `m2-acceptance/` 保存逐步日志和 `report.json`，含命令、返回码、耗时、DPDK
-依赖信息及源码 SHA-256。报告是运行产物，不加入版本库；最终阶段记录保存在本文。
+每套构建默认在 `m2-acceptance/` 保存逐步日志和 `report.json`。每次运行先将报告写为
+`success=false`，再核对权限、Meson 源码目录和构建选项。即使两份源码内容相同，
+也要使用当前源码树配置的构建目录。预检失败时旧日志可能仍在，以本轮报告为准。
+通过预检后，报告记录实际执行的命令、返回码、耗时、DPDK 依赖信息及源码 SHA-256。
+报告是运行产物，不加入版本库。
