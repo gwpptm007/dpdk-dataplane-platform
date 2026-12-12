@@ -358,18 +358,50 @@ static void build_rule_summary(const struct dppd_rule *rule, struct dppd_managem
         summary->action_mask |= 1U << rule->actions[i].type;
 }
 
+/** 新响应沿用 v34 的空间和对齐方式，旧操作的编号和布局保持不变 */
+_Static_assert(sizeof(struct dppd_management_rule_inspect) <= sizeof(struct dppd_management_rule_page) &&
+        _Alignof(struct dppd_management_rule_inspect) <= _Alignof(struct dppd_management_rule_page),
+    "rule-inspect must fit the existing response union");
+
 /**
- * 校验已接收管理请求的协议头，按 operation 调用控制层，并将业务结果写入 response
- * control 提供规则管理，devices 和 runtime 供设备相关操作使用，request/response 是请求与输出区
- * request/response 是 management_poll 的本地结构体，socket 传来的是请求内容，不是客户端的指针
- * 返回 0 表示已形成响应，业务成功与否读取 response->status；必要指针无效返回 -EINVAL
+ * 在同一次管理请求中核对安装位置和普通 COUNT，成功返回 0，失败不交付部分结果
+ *   未配置 COUNT → 只返回安装状态
+ *   已配置 COUNT → 按安装记录的精确版本读计数，读取失败则返回原错误
+ */
+static int inspect_rule(struct dppd_control_service *control, uint64_t id, uint64_t expected,
+    struct dppd_management_rule_inspect *result)
+{
+    struct dppd_management_rule_inspect inspected = {0};
+    int rc = dppd_control_rule_status(control, id, expected, &inspected.status);
+    if (rc != 0)
+        return rc;
+
+    const struct dppd_rule_install_info *installed = &inspected.status.installation;
+    if (installed->has_count) {
+        struct dppd_control_count_result count;
+        /** 请求里的 any 只用于选定版本，第二次查询必须绑定刚才找到的版本 */
+        rc = dppd_control_query_count(control, id, installed->generation, &count);
+        if (rc != 0)
+            return rc;
+        inspected.hits = count.hits;
+        inspected.bytes = count.bytes;
+    }
+    *result = inspected;
+    return 0;
+}
+
+/**
+ * 校验普通管理请求，按 operation 分发并填写响应
+ * 请求和响应都在 dppd 进程内，socket 传递结构体内容
+ * 必要参数无效返回 -EINVAL，生成响应后返回 0
  *
- * management_poll 已通过 recv 取到 request
- *   → 初始化 response 头
- *   → 检查协议版本、结构大小和当前服务状态
- *   → switch (request->operation)
- *       RULE_APPLY → dppd_control_apply → 安装结果写入 response.payload.apply
- *   → response.status = rc → 返回 management_poll，由它 send 响应
+ * dppd_management_poll → 收到 request
+ *   校验协议头和服务状态
+ *     ├─ RULE_APPLY       → dppd_control_apply       → 安装规则
+ *     └─ RULE_COUNT_QUERY → dppd_control_query_count → 核对版本并查询计数
+ *   response->status = rc
+ *     ├─ 0       → 调用方可读取对应的业务结果
+ *     └─ -ESTALE → 请求的版本不匹配，仍要把错误送回客户端
  */
 int dppd_management_handle(struct dppd_control_service *control, const struct dppd_device_set *devices,
     struct dppd_runtime *runtime, const struct dppd_management_request *request,
@@ -392,9 +424,9 @@ int dppd_management_handle(struct dppd_control_service *control, const struct dp
     if (runtime != NULL)
         (void)dppd_runtime_device_poll(runtime);
     /**
-     * READY → 继续分发请求
-     * 非 READY → 只放行下方列出的恢复、查询及设备处理操作
-     * RULE_APPLY 不在放行列表中，此时将 response.status 设为 -EUCLEAN，结束分发并交回 poll 发送响应
+     * 隔离期间只放行下列查询、恢复和设备操作
+     * reconcile-retry → 继续分发，尝试清理残留对象
+     * apply-drop      → 返回 -EUCLEAN，不进入规则安装流程
      */
     if (control->recovery_state != DPPD_CONTROL_RECOVERY_READY &&
         request->operation != DPPD_MANAGEMENT_RECOVERY_STATUS && request->operation != DPPD_MANAGEMENT_RECOVERY_RETRY &&
@@ -496,19 +528,12 @@ int dppd_management_handle(struct dppd_control_service *control, const struct dp
         break;
     case DPPD_MANAGEMENT_RULE_APPLY:
         /**
-         * 将客户端填好的规则安装参数交给 dppd_control_apply
-         * 沿用 acl-set 20 0 0 100 udp any any any 9000 drop count 的示例：
+         * acl-set 和 apply-filter 共用 RULE_APPLY，安装策略保存在 rule.fallback
+         * 请求中的 install_port_id = 0 → 安装到网口 0
+         * rule.id = 20                 → 按 ID 查找规则
+         * expected_generation = 0      → 请求新建，不能用它覆盖不同内容
          *
-         * request.payload.apply                 dppd_control_apply 入参
-         *   install_port_id = 0              →   port_id：安装端口
-         *   rule：ID 20、匹配条件、COUNT/DROP →   rule：完整规则的地址
-         *   expected_generation = 0          →   expected：要求新建，不能覆盖已有 ID
-         * response.payload.apply 的地址      →   result：接收安装结果
-         *
-         * rc → response.status：0 表示请求成功，负值表示错误
-         * result.status：CREATED / UPDATED / UNCHANGED，表示规则发生了什么变化
-         * 先检查 response.status，成功时再解释 result.status
-         * result 还包含 generation、transaction_id 和执行计划，返回后由 poll 发送整个响应
+         * response.status 为 0 时，再看 apply.status 区分新建、更新或内容未变
          */
         rc = dppd_control_apply(control, request->payload.apply.install_port_id, &request->payload.apply.rule,
             request->payload.apply.expected_generation, &response->payload.apply);
@@ -627,6 +652,10 @@ int dppd_management_handle(struct dppd_control_service *control, const struct dp
                 request->payload.probe.refresh, &response->payload.probe);
         break;
     }
+    case DPPD_MANAGEMENT_RULE_INSPECT:
+        rc = inspect_rule(control, request->payload.rule_status.rule_id,
+            request->payload.rule_status.expected_generation, &response->payload.rule_inspect);
+        break;
     case DPPD_MANAGEMENT_RULE_STATUS:
         /** 只复制控制面安装记录，隔离检查沿用普通规则查询的入口限制 */
         rc = dppd_control_rule_status(control, request->payload.rule_status.rule_id,
@@ -634,8 +663,8 @@ int dppd_management_handle(struct dppd_control_service *control, const struct dp
         break;
     case DPPD_MANAGEMENT_RULE_COUNT_QUERY:
         /**
-         * 查询指定规则版本的累计值，保留规则集合版本和驱动计数器
-         * 硬件 COUNT 要求驱动将 hits 与 bytes 同时标为有效
+         * dppctl count 1003 any → 按规则 1003 的当前版本查询
+         * 成功回包 → 规则 ID、实际版本、累计包数和字节数
          */
         rc = dppd_control_query_count(control, request->payload.count_query.rule_id,
             request->payload.count_query.expected_generation, &response->payload.count);
@@ -680,14 +709,14 @@ int dppd_management_handle(struct dppd_control_service *control, const struct dp
         dppd_control_persistence_status(control, &response->payload.persistence);
         break;
     case DPPD_MANAGEMENT_RECOVERY_STATUS:
-        /* 只读快照，不触碰任何 backend 对象，隔离模式和正常模式均可查询 */
+        /** 读取当前恢复状态、持有的对象数及最近错误，不调用驱动 */
         dppd_control_recovery_status(control, &response->payload.recovery);
         rc = 0;
         break;
     case DPPD_MANAGEMENT_RECOVERY_RETRY:
-        /*
-         * retry 只尝试删除本进程仍持有 handle 的遗留对象；成功后由主循环退出
-         * 后续重启重新执行完整 snapshot 恢复，而不在此处发布空 repository
+        /**
+         * 清理失败 → 回传剩余对象数和错误，允许再次重试
+         * 清理成功 → 回传 RESTART_REQUIRED，主循环随后退出
          */
         rc = dppd_control_reconciliation_retry(control);
         dppd_control_recovery_status(control, &response->payload.recovery);
@@ -845,18 +874,18 @@ int dppd_management_start_flow(struct dppd_management_server *server, struct dpp
 }
 
 /**
- * 由 dppd 主循环调用，接收一个个管理请求并发送处理结果
- * server 持有监听 socket 和 control/runtime 等服务对象
- * 一轮最多接收 16 个连接，无待接收连接或本轮处理结束返回 0，服务处理失败返回负错误码
- * 命令结果写入 response.status，返回 0 不表示本轮每条命令都成功
+ * 在 dppd 主循环中处理本地管理连接，每轮最多 16 个，每个连接只收一条请求
+ * 本轮正常结束或没有待处理连接时返回 0，需主循环处理的故障返回负错误码
  *
- * dppctl exchange：connect → send(request) ──────────────────┐
- *                                                           ▼
- * dppd 主循环：poll → accept4 → recv → handler → send(response)
- * dppctl exchange：recv(response) ←──────────────────────────┘
+ * 监听 socket
+ *   └─ accept4 → 取得本次通信的 client
+ *        ├─ 等不到请求 → 关闭 client，继续接收其他连接
+ *        └─ 请求可读   → recv → 分发 → send → 关闭 client
  *
- * 普通控制模式调用 dppd_management_handle；server->flows 非空时走 flow handler
- * 每个连接只处理一个请求，请求长度错误会返回带错误 status 的响应
+ * 分发给普通控制或 flow 管理函数后，分开看两个结果
+ *
+ *   response.status → 这条命令的结果，发给 dppctl
+ *   handled_rc      → 处理函数的返回值，交给主循环判断能否继续
  */
 int dppd_management_poll(struct dppd_management_server *server)
 {
@@ -875,7 +904,7 @@ int dppd_management_poll(struct dppd_management_server *server)
         int poll_rc;
         int handled_rc = 0;
 
-        /* 客户端 fd 同样保持非阻塞并禁止跨 exec 继承 */
+        /** client 只服务当前连接，关闭它后仍可用原监听描述符接收新连接 */
         client = accept4(server->socket_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
         if (client < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK)
@@ -886,7 +915,7 @@ int dppd_management_poll(struct dppd_management_server *server)
         }
         handled++;
 
-        /** 连接建立后，请求可能尚未发到；单次 poll 等待 20 ms，超时关闭该连接 */
+        /** 单次 poll 只等请求可读，若调试时停在客户端 connect 和 send 之间，可能超过 20 ms */
         ready.fd = client;
         ready.events = POLLIN;
         ready.revents = 0;
@@ -917,9 +946,9 @@ int dppd_management_poll(struct dppd_management_server *server)
             response.size = sizeof(response);
             response.status = received < 0 ? -errno : -EMSGSIZE;
         }
-        /*
-         * 客户端提前退出属于连接级事件，不应终止 daemon；MSG_NOSIGNAL 避免
-         * 对已关闭 peer 发送时触发 SIGPIPE。响应很小，SEQPACKET 要么整包发送要么失败
+        /**
+         * 客户端若已退出，只结束这次连接
+         * MSG_NOSIGNAL 防止写入已关闭的连接时触发 SIGPIPE
          */
         if (send(client, &response, sizeof(response), MSG_NOSIGNAL) < 0 && errno != EPIPE && errno != ECONNRESET) {
             const int error = -errno;
@@ -931,9 +960,8 @@ int dppd_management_poll(struct dppd_management_server *server)
         if (handled_rc != 0)
             return handled_rc;
         /**
-         * 发现恢复状态后立即结束本轮请求处理，让主循环先停止软件工作线程
-         * 如果继续处理已排队的清理请求，就可能在线程仍转发报文时提前删除残留对象
-         * 下一轮轮询才接收恢复查询或重试请求，确保生命周期顺序清楚
+         * 本轮回送失败响应 → 交回主循环停止 worker → 下一轮再处理清理重试
+         * 避免 worker 仍在收发时删除残留对象
          */
         if (server->control != NULL && server->control->recovery_state != DPPD_CONTROL_RECOVERY_READY)
             break;
@@ -951,9 +979,9 @@ void dppd_management_stop(struct dppd_management_server *server)
 {
     if (server == NULL || !server->started)
         return;
-    /*
-     * 先关闭监听 fd，再删除路径，新的客户端不会在退出窗口建立有效连接
-     * started 检查使该函数可安全用于正常退出和多层 goto 清理路径
+    /**
+     * 正常退出 → 先关监听并删除 socket 路径，再等待 worker 停止
+     * 共用清理路径再次调用时，started 已清零，直接返回
      */
     close(server->socket_fd);
     unlink(server->socket_path);

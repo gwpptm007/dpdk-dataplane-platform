@@ -100,6 +100,7 @@ int dppd_transfer_graph_build(const struct dppd_planner_context *context, const 
     struct dppd_planner_context planner = *context;
     planner.install_port_id = spec->install_port_id;
     planner.software_equivalent = false;
+    /** 反向规则只交换匹配端口和转发目标，创建与查询仍用同一个安装口 */
     for (uint16_t i = 0; i < next.count; ++i) {
         struct dppd_rule *rule = &next.rules[i];
         rule->id = spec->first_rule_id + i;
@@ -182,10 +183,10 @@ static bool overlaps(const struct dppd_topology *topology, const struct dppd_tra
 }
 
 /**
- * 生成规则图并检查集合版本、规则 ID 和入口冲突
- *   plan → 返回当前集合版本和规则图
- *   apply → 按请求版本重建规则图 → 整批安装
- * 成功写入 graph 并返回 0，失败返回负错误码
+ * 按 spec 生成交换规则，核对集合版本、规则 ID 和入口冲突
+ *   apply = false → 只返回 graph，包含本次规划依据的集合版本
+ *   apply = true  → 重新规划并整批安装，成功后写回 graph 和各条规则的 results
+ * 成功返回 0，失败返回负错误码
  */
 int dppd_control_transfer(struct dppd_control_service *control, const struct dppd_transfer_spec *spec, bool apply,
     struct dppd_transfer_graph *graph, struct dppd_control_apply_result results[DPPD_TRANSFER_MAX_EDGES], char *message,
@@ -195,7 +196,7 @@ int dppd_control_transfer(struct dppd_control_service *control, const struct dpp
         return fail(-EINVAL, "invalid transfer request", message, message_size);
     if (apply && control->recovery_state != DPPD_CONTROL_RECOVERY_READY)
         return fail(-EUCLEAN, "recovery isolation blocks transfer installation", message, message_size);
-    /** plan 返回版本 42，apply 带 42，集合版本已变为 43 时返回 -ESTALE */
+    /** 规划可传 ANY，安装必须带回规划时的集合版本，空集合的版本 0 也有效 */
     uint64_t generation = dppd_rule_repository_generation(&control->rules);
     if ((apply && spec->expected_repository_generation == DPPD_RULE_GENERATION_ANY) ||
         (spec->expected_repository_generation != DPPD_RULE_GENERATION_ANY &&
@@ -210,7 +211,7 @@ int dppd_control_transfer(struct dppd_control_service *control, const struct dpp
     int rc = dppd_transfer_graph_build(&context, spec, &next, message, message_size);
     if (rc != 0)
         return rc;
-     /** 两条边共用同一个对象，规划时只查本地版本、安装口和域 */
+    /** 使用共享计数时，两个方向必须引用同一安装口、同一规则域下的对象 */
     if (spec->shared_count_id != 0) {
         struct dppd_shared_count_info shared;
         rc = dppd_control_shared_count_get(control, spec->shared_count_id, spec->shared_count_generation, &shared);
@@ -232,7 +233,7 @@ int dppd_control_transfer(struct dppd_control_service *control, const struct dpp
     uint64_t after = 0, observed;
     uint32_t count;
     bool more;
-    /** 每页按同一个集合版本读取，完成整张图的入口冲突检查 */
+    /** 不同 ID 的规则也可能匹配同一入口，分页检查时固定集合版本 */
     do {
         rc = dppd_rule_repository_list(&control->rules, after, generation, page, 4, &count, &more, &observed);
         if (rc != 0)
@@ -243,6 +244,7 @@ int dppd_control_transfer(struct dppd_control_service *control, const struct dpp
             after = page[i].id;
         }
     } while (more);
+    /** 规划到此结束，下面的批量创建才会调用驱动 */
     if (!apply) {
         *graph = next;
         return 0;
@@ -259,6 +261,10 @@ int dppd_control_transfer(struct dppd_control_service *control, const struct dpp
             rc == -EUCLEAN ? "state uncertain; inspect recovery and persistence before retry"
                            : "transfer batch failed; inspect rule history and PMD diagnostics",
             message, message_size);
+    /**
+     * 空表一次安装两条规则 → 规则 100 为第 1 版，规则 101 为第 2 版
+     * 此时集合版本为 2，查 COUNT 时仍用各条规则自己的版本
+     */
     for (uint16_t i = 0; i < next.count; ++i) {
         next.rules[i].generation = created[i].generation;
         next.plans[i] = created[i].plan;

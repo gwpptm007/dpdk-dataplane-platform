@@ -158,5 +158,45 @@
     "file": "lib/runtime/device_recovery.c",
     "start": "rc = dppd_devices_resume_after_event(&runtime->devices, result.sequence_after);",
     "end": "rc = dppd_control_device_reset_commit(control);"
+  },
+  {
+    "id": "review-restart-cli-actions",
+    "title": "把 drop count 写成 COUNT 和 DROP 动作",
+    "summary": "命令示例由 dppctl 构造规则 20",
+    "symbol": "build_filter_actions()",
+    "detail": "acl-set ... 9000 drop count 在动作数组里先填 COUNT，再填最终的 DROP。安装后由 worker 查软件表。",
+    "file": "app/dppctl/main.c",
+    "start": "if (has_count) {",
+    "end": "rule->actions[rule->nb_actions].type = fate_type;"
+  },
+  {
+    "id": "review-restart-count-action",
+    "title": "命中后累计规则 COUNT",
+    "summary": "规则统计在软件匹配循环里更新",
+    "symbol": "dppd_software_backend_decide_counted()",
+    "detail": "该循环记录 DROP 决定并执行 COUNT。随后 process_batch 才按原因更新 worker 的策略丢弃统计和释放 mbuf。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "if (source->type == DPPD_ACTION_DROP)",
+    "end": "count_packet(selected->metrics, packet->packet_len, batch);"
+  },
+  {
+    "id": "review-restart-store-load",
+    "title": "独立重启测试从磁盘读回规则",
+    "summary": "从同一个持久状态文件建立新进程的软件表",
+    "symbol": "dppd_flow_store_open()",
+    "detail": "重启测试用同一条件直接构造了自己的规则 1、2。新进程打开持久存储，再由 build 重建运行时规则。",
+    "file": "lib/control/flow_store.c",
+    "start": "int dppd_flow_store_open(const char *path, const struct dppd_flow_store_runtime *runtime,",
+    "end": "rc = dppd_flow_state_load(canonical, &state);"
+  },
+  {
+    "id": "review-restart-worker-result",
+    "title": "新进程按最新动作处理 UDP 9000",
+    "summary": "恢复版本 48，放行且打标，COUNT 重新累计",
+    "symbol": "m5_flow_restart.c/main()",
+    "detail": "9000 从初始丢弃更新为放行后保存。after 检查这一动作仍生效，运行时计数从零开始，发送 16 个 64 字节包后累计到 16 / 1024。",
+    "file": "tests/integration/m5_flow_restart.c",
+    "start": "traffic(&fixture, 9000, 16, false, true);",
+    "end": "assert(rte_mempool_avail_count(fixture.pool) == available);"
   }
 ]

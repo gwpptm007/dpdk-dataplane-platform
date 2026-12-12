@@ -1,0 +1,33 @@
+mode=0 validate id=100
+mode=0 validate id=101
+mode=0 transaction failed_id=101 error=-ENOTSUP rollback_error=0
+mode=0 transfer first_id=100 rc=-ENOTSUP validated=2 created=0 removed=0
+mode=0 status state=READY residual=0 last_error=0 records=0 generation=0
+mode=1 validate id=100
+mode=1 validate id=101
+mode=1 create id=100
+mode=1 create id=101
+mode=1 rollback id=101 installed=0 has_flow=0
+mode=1 rollback id=100 installed=1 has_flow=1
+mode=1 remove id=100 attempt=1
+mode=1 transaction failed_id=101 error=-ENOSPC rollback_error=0
+mode=1 transfer first_id=100 rc=-ENOSPC validated=2 created=2 removed=1
+mode=1 status state=READY residual=0 last_error=0 records=0 generation=0
+mode=2 validate id=100
+mode=2 validate id=101
+mode=2 create id=100
+mode=2 create id=101
+mode=2 rollback id=101 installed=0 has_flow=0
+mode=2 rollback id=100 installed=1 has_flow=1
+mode=2 remove id=100 attempt=1
+mode=2 transaction failed_id=101 error=-ENOSPC rollback_error=-EBUSY
+mode=2 transfer first_id=100 rc=-EUCLEAN validated=2 created=2 removed=1
+mode=2 status state=RECONCILIATION_REQUIRED residual=1 last_error=-EBUSY records=0 generation=0
+mode=2 plan first_id=200 edges=2 generation=0 state=RECONCILIATION_REQUIRED
+mode=2 transfer first_id=200 rc=-EUCLEAN validated=2 created=2 removed=1
+mode=2 remove id=100 attempt=2
+mode=2 retry rc=0 removed=2
+mode=2 status state=RESTART_REQUIRED residual=0 last_error=0 records=0 generation=0
+mode=2 plan first_id=200 edges=2 generation=0 state=RESTART_REQUIRED
+mode=2 transfer first_id=200 rc=-EUCLEAN validated=2 created=2 removed=2
+mode=2 retry rc=-EALREADY removed=2

@@ -1,0 +1,522 @@
+[
+  {
+    "id": "rp21-pair-loop",
+    "title": "两轮启动共用一份文件",
+    "summary": "先运行 False，再运行 True",
+    "symbol": "run_case()",
+    "detail": "第 20 章停在这段循环。两轮分别启动新的 dppd。第一轮等故障进程退出，第二轮检查重放结果。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "for replay in (False, True):",
+    "end": "if replay:"
+  },
+  {
+    "id": "rp21-pair-file",
+    "title": "向上找到文件路径",
+    "summary": "state.bin 在循环外指定",
+    "symbol": "--state-path",
+    "detail": "同一个场景的两轮使用同一临时目录和文件。每换一种故障，就会重新创建目录。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "def run_case(build, library, lcores, fault):",
+    "end": "\"--state-path\", str(state)]"
+  },
+  {
+    "id": "rp21-pair-driver",
+    "title": "谁使用模拟驱动",
+    "summary": "测试仅给 dppd 设置故障场景",
+    "symbol": "DPPD_TEST_FLOW_FAULT_MODE",
+    "detail": "dppctl 仍然通过本机管理接口发送请求。Linux 集成测试把驱动故障限制在自己启动的 dppd 中。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "client_env.pop(\"LD_PRELOAD\", None)",
+    "end": "if error is None:"
+  },
+  {
+    "id": "rp21-pair-first",
+    "title": "先读下方的 else 分支",
+    "summary": "进程 A 建立旧配置，随后更新",
+    "symbol": "apply-drop-batch",
+    "detail": "第一轮 replay 为 False。先创建 700 和 701，保存文件原始字节供比较，再发出整批更新请求。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "created = ctl(\"apply-drop-batch\", 0, 700, 701)",
+    "end": "ctl(\"update-drop-batch\", 0, 20, \"require\", 700, 1, 701, 2, error=errno.EUCLEAN)"
+  },
+  {
+    "id": "rp21-pair-second",
+    "title": "再读上方的 if replay",
+    "summary": "进程 B 只查询已经恢复的规则",
+    "symbol": "if replay",
+    "detail": "第二轮没有发送新建命令。脚本核对两条规则的旧版本、优先级和恢复状态。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "if replay:",
+    "end": "check(state.read_bytes() == saved, \"replay changed the saved desired state\")"
+  },
+  {
+    "id": "rp21-versions-add",
+    "title": "旧规则从哪里来",
+    "summary": "端口 0，优先级 0",
+    "symbol": "apply-drop-batch",
+    "detail": "每个 ID 生成一条入口规则，匹配以太网帧并丢弃。驱动校验通过时优先交给网卡处理。",
+    "file": "app/dppctl/main.c",
+    "start": "if (argc >= 4 && argc <= 6 && strcmp(argv[0], \"apply-drop-batch\") == 0) {",
+    "end": "entry->rule.actions[0].type = DPPD_ACTION_DROP;"
+  },
+  {
+    "id": "rp21-versions-policy",
+    "title": "理解更新的前三个参数",
+    "summary": "0、20、require",
+    "symbol": "update-drop-batch",
+    "detail": "第一个数字指定安装口，第二个是新优先级，require 要求网卡执行。",
+    "file": "app/dppctl/main.c",
+    "start": "if (argc >= 8 && argc <= 12 && (argc - 4) % 2 == 0 && strcmp(argv[0], \"update-drop-batch\") == 0) {",
+    "end": "template.actions[0].type = DPPD_ACTION_DROP;"
+  },
+  {
+    "id": "rp21-versions-old",
+    "title": "尾部两对数字是什么",
+    "summary": "700 1 和 701 2",
+    "symbol": "expected_generation",
+    "detail": "每对先填规则 ID，后填预期旧版本。客户端将两项合在同一个请求里。",
+    "file": "app/dppctl/main.c",
+    "start": "request->payload.update_batch.count = (uint16_t)((argc - 4) / 2);",
+    "end": "return -EINVAL;"
+  },
+  {
+    "id": "rp21-versions-send",
+    "title": "在服务端接到同一批请求",
+    "summary": "检查数量，再交给控制层",
+    "symbol": "DPPD_MANAGEMENT_RULE_UPDATE_BATCH",
+    "detail": "确认更新条目数量和保留字段，再将整个数组传给 dppd_control_update_batch。",
+    "file": "lib/management/server.c",
+    "start": "case DPPD_MANAGEMENT_RULE_UPDATE_BATCH: {",
+    "end": "request->payload.update_batch.count, response->payload.update_batch.rules);"
+  },
+  {
+    "id": "rp21-versions-enter",
+    "title": "接到实际的批量更新函数",
+    "summary": "带着两个条目继续",
+    "symbol": "dppd_control_update_batch()",
+    "detail": "外层负责记录请求，控制层在 control_update_batch_impl 里读取旧规则和分配候选版本。",
+    "file": "lib/control/control.c",
+    "start": "int dppd_control_update_batch(struct dppd_control_service *service,",
+    "end": "return finish_observed(service, observed, rc);"
+  },
+  {
+    "id": "rp21-versions-build",
+    "title": "从集合版本 2 得到 3 和 4",
+    "summary": "旧版本仍是 1 和 2",
+    "symbol": "candidates[i].generation",
+    "detail": "先查旧规则并核对版本，再用集合版本加 i 加 1 分配候选版本。新旧规则暂时需要各自的槽位。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_rule_repository_get(&service->rules, requests[i].rule.id, &old[i].rule);",
+    "end": "items[i].rule = candidates[i];"
+  },
+  {
+    "id": "rp21-create-mode",
+    "title": "选择创建失败场景",
+    "summary": "create-rollback 对应 1",
+    "symbol": "mode()",
+    "detail": "这里只看在线更新的前两种场景。第三种 replay-rollback 留给启动隔离。",
+    "file": "tests/integration/flow_faults.c",
+    "start": "static int mode(void)",
+    "end": "return 0;"
+  },
+  {
+    "id": "rp21-create-four",
+    "title": "第 4 次创建是谁",
+    "summary": "新 701 的第 4 版",
+    "symbol": "rte_flow_create()",
+    "detail": "先建旧 700、701，再建新 700、701。创建计数先加一，第 4 次返回空句柄，错误为 EIO。",
+    "file": "tests/integration/flow_faults.c",
+    "start": "++creates;",
+    "end": "return (struct rte_flow *)flow;"
+  },
+  {
+    "id": "rp21-create-undo",
+    "title": "从提交失败进入逆序回滚",
+    "summary": "撤销新 700/3",
+    "symbol": "rollback_items()",
+    "detail": "新 701/4 没有取得句柄，先归还它的槽位。随后回滚新 700/3，这次需要调用驱动删除。",
+    "file": "lib/control/transaction.c",
+    "start": "rc = backend->commit(backend->context, item, item->backend_token);",
+    "end": "return rc;"
+  },
+  {
+    "id": "rp21-create-delete",
+    "title": "第一次删除也无法完成",
+    "summary": "返回 -EFAULT，保留对象",
+    "symbol": "rte_flow_destroy()",
+    "detail": "场景 1 的第 1 和第 2 次删除都会报错。第一次发生在事务撤销，第二次发生在后续的清理重试。",
+    "file": "tests/integration/flow_faults.c",
+    "start": "++destroys;",
+    "end": "--live;"
+  },
+  {
+    "id": "rp21-create-stop",
+    "title": "为什么旧两条还在",
+    "summary": "撤销失败后跳过删除旧版的循环",
+    "symbol": "transaction.rollback_code",
+    "detail": "新版本的事务失败，撤销也失败。代码跳到 isolate，下面逐条删除旧规则的循环没有执行。",
+    "file": "lib/control/control.c",
+    "start": "* 先装新版本，全部成功后才删旧版本",
+    "end": "rc = remove_actual_rule(service, old[i].rule.id, old[i].rule.generation);"
+  },
+  {
+    "id": "rp21-create-proof",
+    "title": "核对三个对象的来源",
+    "summary": "旧两条加新 700/3",
+    "symbol": "create-rollback",
+    "detail": "第 4 次创建失败，第 1 次删除报错。两个旧对象仍在，新版 700 也没删掉，合计 3 个。",
+    "file": "docs/learning/labs/recovery-replay-results.txt",
+    "start": "create-rollback process=fault",
+    "end": "state=RECONCILIATION_REQUIRED residual=3 last_error=-EFAULT history=1 snapshot=unchanged"
+  },
+  {
+    "id": "rp21-delete-old",
+    "title": "两条新规则都创建成功",
+    "summary": "改看 delete-restore",
+    "symbol": "remove_actual_rule()",
+    "detail": "这轮先删除旧 700/1，删除旧 701/2 时失败。此时 i 等于 1，旧规则只删掉了第一条。",
+    "file": "lib/control/control.c",
+    "start": "observe_rule(service, DPPD_RULE_STAGE_REMOVE, &old[i].rule, old[i].rule.install_port_id, &old[i].plan);",
+    "end": "goto isolate;"
+  },
+  {
+    "id": "rp21-delete-undo",
+    "title": "撤销本次成功提交的新版本",
+    "summary": "删除新 701/4，再删除新 700/3",
+    "symbol": "dppd_transaction_rollback_committed()",
+    "detail": "两条新规则已提交，事务按相反顺序撤销。删除第 3、4 次都成功。",
+    "file": "lib/control/transaction.c",
+    "start": "int dppd_transaction_rollback_committed(struct dppd_transaction *transaction,",
+    "end": "return transaction->rollback_code;"
+  },
+  {
+    "id": "rp21-delete-restore",
+    "title": "只补回已删除的旧规则",
+    "summary": "old 数组只取前 i 项",
+    "symbol": "restore_actual_rules()",
+    "detail": "旧 701/2 还在，重复创建会造成冲突。传入 i 等于 1，所以只为旧 700/1 重建原版本和安装计划。",
+    "file": "lib/control/control.c",
+    "start": "static int restore_actual_rules(struct dppd_control_service *service, struct dppd_transaction_item *items,",
+    "end": "rc = dppd_transaction_run(&transaction, &backends);"
+  },
+  {
+    "id": "rp21-delete-fifth",
+    "title": "第五次创建失败",
+    "summary": "需要恢复的 700/1 没有补回",
+    "symbol": "delete-restore",
+    "detail": "原来的两个版本和两个新版本已占用前四次创建。第 5 次尝试恢复旧 700，失败后只剩旧 701。",
+    "file": "docs/learning/labs/recovery-replay-results.txt",
+    "start": "delete-restore process=fault",
+    "end": "state=RECONCILIATION_REQUIRED residual=1 last_error=-EIO history=1 snapshot=unchanged"
+  },
+  {
+    "id": "rp21-delete-event",
+    "title": "同一返回值，故障阶段不同",
+    "summary": "一次是 commit，一次是 remove",
+    "symbol": "report",
+    "detail": "先找规则 701 的版本，4 表示新版本创建失败，2 表示旧版本删除失败。两轮补偿失败都发生在 700。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "check(report[\"operation\"] == \"update-batch\" and report[\"rule_count\"] == 2,",
+    "end": "page[\"hardware_objects\"] == int(status[\"residual-objects\"]), str(page))"
+  },
+  {
+    "id": "rp21-stop-publish",
+    "title": "为什么文件还是旧配置",
+    "summary": "两条失败路径都跳过保存",
+    "symbol": "persist_current_repository()",
+    "detail": "只有完成新旧版本替换后才更新内存规则并保存。这两个故障在这一步之前都进入了隔离。",
+    "file": "lib/control/control.c",
+    "start": "committed:",
+    "end": "return persist_current_repository(service);"
+  },
+  {
+    "id": "rp21-stop-state",
+    "title": "两个分支汇合",
+    "summary": "普通更新进入恢复隔离",
+    "symbol": "isolate",
+    "detail": "恢复状态记下清理错误，调用方收到 -EUCLEAN。上面的规则发布和保存路径都没有执行。",
+    "file": "lib/control/control.c",
+    "start": "isolate:",
+    "end": "return -EUCLEAN;"
+  },
+  {
+    "id": "rp21-stop-poll",
+    "title": "为什么不能接着处理下一条请求",
+    "summary": "回送响应后结束本轮轮询",
+    "symbol": "dppd_management_poll()",
+    "detail": "管理线程必须先让主循环有机会停止 worker。即使有重试请求排队，这一轮也会在这里结束。",
+    "file": "lib/management/server.c",
+    "start": "if (server->control != NULL && server->control->recovery_state != DPPD_CONTROL_RECOVERY_READY)",
+    "end": "break;"
+  },
+  {
+    "id": "rp21-stop-main",
+    "title": "交还给主循环",
+    "summary": "首次隔离时请求停止 worker",
+    "symbol": "main()",
+    "detail": "主循环发现恢复状态变化，调用停止函数。成功返回后才标记已隔离并打印 workers stopped。",
+    "file": "app/dppd/main.c",
+    "start": "if (control.recovery_state != DPPD_CONTROL_RECOVERY_READY) {",
+    "end": "fprintf(stderr, \"[dppd] rule recovery required; workers stopped\\n\");"
+  },
+  {
+    "id": "rp21-stop-signal",
+    "title": "停止分成两步",
+    "summary": "先发停止请求，再等线程返回",
+    "symbol": "dppd_runtime_stop_workers()",
+    "detail": "仅设置停止标志时线程可能还在处理一批报文。等待完成后才能继续。",
+    "file": "include/dppd/runtime.h",
+    "start": "static inline int dppd_runtime_stop_workers(struct dppd_runtime *runtime)",
+    "end": "return dppd_runtime_wait(runtime);"
+  },
+  {
+    "id": "rp21-stop-wait",
+    "title": "找到实际等待位置",
+    "summary": "等待已启动的 lcore 返回",
+    "symbol": "dppd_runtime_wait()",
+    "detail": "等待工作函数返回后清除运行标志，并记录停止或失败。这里读的是 Linux 主循环的调用路径。",
+    "file": "lib/runtime/runtime.c",
+    "start": "rc = rte_eal_wait_lcore(worker->lcore_id);",
+    "end": "return result;"
+  },
+  {
+    "id": "rp21-stop-health",
+    "title": "进程存活，转发尚未就绪",
+    "summary": "live=yes，ready=no，workers=0/1",
+    "symbol": "health",
+    "detail": "管理接口能回答健康查询，但唯一的转发线程已经停止，ready 命令应报告未就绪。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "check(health[\"live\"] == \"yes\" and health[\"ready\"] == \"no\", str(health))",
+    "end": "readiness.stdout + readiness.stderr)"
+  },
+  {
+    "id": "rp21-stop-blocked",
+    "title": "隔离时哪些操作会被拒绝",
+    "summary": "更新、列表和刷新文件都被拦住",
+    "symbol": "ctl()",
+    "detail": "这组请求都应收到 -EUCLEAN，原配置的字节和此前的故障记录应保持不变。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "for request in [(\"ping\",), (\"list\",), (\"get\", 700), (\"rule-status\", 700),",
+    "end": "check(read_history(ctl, telemetry) == failures, \"blocked requests added history events\")"
+  },
+  {
+    "id": "rp21-retry-first",
+    "title": "第一次清理仍然失败",
+    "summary": "两个场景都变成剩一个对象",
+    "symbol": "reconcile-retry",
+    "detail": "状态仍需清理，最近错误为 -EFAULT。额外核对文件内容没有改变。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "check(read_history(ctl, telemetry) == failures, \"blocked requests added history events\")",
+    "end": "check(state.read_bytes() == saved, \"failed retry changed the saved desired state\")"
+  },
+  {
+    "id": "rp21-retry-scan",
+    "title": "删除失败后仍会继续扫描",
+    "summary": "记下首个错误，处理其余槽位",
+    "symbol": "dppd_rte_flow_backend_reconcile()",
+    "detail": "若单个对象删除报错，循环还会处理其他占用的槽位。因此一次返回失败的清理也可能释放多个句柄。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "* 未提交的规则也可能留下网卡句柄，因此扫描全部已占用槽位",
+    "end": "return first_error;"
+  },
+  {
+    "id": "rp21-retry-three",
+    "title": "创建故障只剩旧 700",
+    "summary": "三个对象变成一个",
+    "symbol": "create-rollback retry",
+    "detail": "第 2 次删除旧 700 报错，随后旧 701 和新 700 均删除成功。下一次请求只要处理旧 700。",
+    "file": "docs/learning/labs/recovery-replay-results.txt",
+    "start": "remove #2 id=700 version=1 rc=-EFAULT",
+    "end": "state=RESTART_REQUIRED residual=0 last_error=0 history=2 snapshot=unchanged"
+  },
+  {
+    "id": "rp21-retry-one",
+    "title": "删除故障只剩旧 701",
+    "summary": "一个对象仍是一个",
+    "symbol": "delete-restore retry",
+    "detail": "第 5 次删除旧 701 报错，第 6 次才成功。这组剩余的对象与前一组不同。",
+    "file": "docs/learning/labs/recovery-replay-results.txt",
+    "start": "remove #5 id=701 version=2 rc=-EFAULT",
+    "end": "state=RESTART_REQUIRED residual=0 last_error=0 history=2 snapshot=unchanged"
+  },
+  {
+    "id": "rp21-retry-status",
+    "title": "为什么不能恢复写入",
+    "summary": "清理完成进入等待重启状态",
+    "symbol": "RESTART_REQUIRED",
+    "detail": "清理重试返回 0 只表示旧对象全部清除。没有在这个函数中重新安装完整规则。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_rte_flow_backend_reconcile(&service->rte_flow, &residual_objects);",
+    "end": "return 0;"
+  },
+  {
+    "id": "rp21-retry-exit",
+    "title": "清理返回 0，故障进程退出 1",
+    "summary": "请求结果和进程状态分开检查",
+    "symbol": "daemon.wait()",
+    "detail": "脚本先查 restart-required 和剩余对象数，再等进程 A 退出，最后比较状态文件、管理 socket 和句柄数。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "retried = fields(ctl(\"reconcile-retry\"))",
+    "end": "check(\"live-flows=0\" in log.read_text(), \"fixture handles leaked\")"
+  },
+  {
+    "id": "rp21-retry-code",
+    "title": "从主循环找退出码",
+    "summary": "保留原先的失败退出码",
+    "symbol": "loop_error",
+    "detail": "清理完成后主循环跳出。设置 EXIT_SUCCESS 需要无循环错误且没有处于隔离，故障进程不满足。",
+    "file": "app/dppd/main.c",
+    "start": "/** 句柄清零 → 当前进程退出 → 外部重启后从 state_path 重新安装规则 */",
+    "end": "rc = EXIT_SUCCESS;"
+  },
+  {
+    "id": "rp21-restore-path",
+    "title": "新进程从哪里开始重放",
+    "summary": "恢复发生在启动 worker 之前",
+    "symbol": "dppd_control_persistence_restore()",
+    "detail": "进程 B 拿到相同的 state_path，先尝试恢复完整配置。此处也处理恢复过程本身失败的情况。",
+    "file": "app/dppd/main.c",
+    "start": "if (config.state_path[0] != '\\0') {",
+    "end": "recovery_isolation = true;"
+  },
+  {
+    "id": "rp21-restore-enter",
+    "title": "从公开接口进入恢复函数",
+    "summary": "从内存为空的控制对象开始",
+    "symbol": "control_restore_impl()",
+    "detail": "进程 B 没有进程 A 的规则表或句柄，恢复入口只收到文件路径。",
+    "file": "lib/control/control.c",
+    "start": "int dppd_control_persistence_restore(struct dppd_control_service *service, const char *path)",
+    "end": "return finish_observed(service, observed, rc);"
+  },
+  {
+    "id": "rp21-restore-read",
+    "title": "同一个路径有两种结果",
+    "summary": "首次启动与重启走不同分支",
+    "symbol": "dppd_persistence_load()",
+    "detail": "进程 A 第一次启动时文件不存在，绑定路径并写空快照。进程 B 读取的是已经保存两条规则的文件。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_persistence_load(path, &snapshot);",
+    "end": "return control_flush_impl(service);"
+  },
+  {
+    "id": "rp21-restore-plan",
+    "title": "沿用文件内的规则版本",
+    "summary": "重新检查安装位置和执行方式",
+    "symbol": "dppd_plan_rule()",
+    "detail": "从快照复制规则，用当前端口信息重新规划。这里不会分配第 3、4 版。",
+    "file": "lib/control/control.c",
+    "start": "items[i].rule = snapshot.rules[i];",
+    "end": "goto cleanup;"
+  },
+  {
+    "id": "rp21-restore-install",
+    "title": "为原规则重新创建句柄",
+    "summary": "模拟驱动重新从第 1 次创建开始",
+    "symbol": "dppd_transaction_run()",
+    "detail": "两条旧规则重新进入事务。只有整批成功才恢复规则表中的原版本。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_transaction_init(&transaction, service->next_transaction_id++, items, snapshot.count);",
+    "end": "rc = dppd_rule_repository_restore(&service->rules, snapshot.rules, snapshot.count, snapshot.repository_generation);"
+  },
+  {
+    "id": "rp21-restore-ready",
+    "title": "核对重新创建的两个句柄",
+    "summary": "READY 下这两个对象正常使用",
+    "symbol": "check_recovery()",
+    "detail": "进程 B 的集合版本是 2，两条规则都恢复为优先级 0。新进程失败历史为空，正常关闭后文件仍保持原样。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "page = fields(ctl(\"list\").splitlines()[0])",
+    "end": "check(state.read_bytes() == saved, \"replay changed the saved desired state\")"
+  },
+  {
+    "id": "rp21-restore-proof",
+    "title": "确认旧版本真的回来了",
+    "summary": "新进程创建两次，退出清理两次",
+    "symbol": "process=replay",
+    "detail": "两个新句柄对应 700/1 和 701/2。模拟驱动的创建次数未达到在线故障的触发条件。",
+    "file": "docs/learning/labs/recovery-replay-results.txt",
+    "start": "create-rollback process=replay",
+    "end": "exit=0 live=0 snapshot=unchanged"
+  },
+  {
+    "id": "rp21-lab-process",
+    "title": "在本机启动两个独立 C 进程",
+    "summary": "同一目录，依次运行 fault 和 replay",
+    "symbol": "run_case()",
+    "detail": "实验只运行项目控制和持久化代码，使用模拟驱动。退出码由实验程序约定，没有启动 Linux 守护进程。",
+    "file": "docs/learning/labs/run_recovery_replay.py",
+    "start": "def run_case(exe, fault):",
+    "end": "yield f\"exit={proc.returncode} live=0 snapshot=unchanged\""
+  },
+  {
+    "id": "rp21-lab-fault",
+    "title": "直接核对控制层记录",
+    "summary": "验证出错版本、补偿对象和响应",
+    "symbol": "fail_update()",
+    "detail": "首次进程成功保存旧配置，再更新两条规则。断言同时核对原错误、补偿错误和外部返回值。",
+    "file": "docs/learning/labs/recovery_replay.c",
+    "start": "assert(dppd_control_update_batch(control, change, 2, results) == -EUCLEAN);",
+    "end": "check_cleanup(control, creation_failed ? 3 : 1, 1);"
+  },
+  {
+    "id": "rp21-lab-file",
+    "title": "用字节比较验证文件没变",
+    "summary": "保存初始副本，后续逐字节检查",
+    "symbol": "check_snapshot()",
+    "detail": "首次成功安装后复制状态文件。每个清理阶段都检查内容及长度，副本仅供核对。",
+    "file": "docs/learning/labs/recovery_replay.c",
+    "start": "static void check_snapshot(bool save)",
+    "end": "}"
+  },
+  {
+    "id": "rp21-lab-replay",
+    "title": "新进程不再发起新建请求",
+    "summary": "只靠 state.bin 恢复",
+    "symbol": "main()",
+    "detail": "恢复后检查原规则、两个新句柄与历史版本。进程退出时还要释放所有对象。",
+    "file": "docs/learning/labs/recovery_replay.c",
+    "start": "if (replay) {",
+    "end": "return replay ? EXIT_SUCCESS : EXIT_FAILURE;"
+  },
+  {
+    "id": "rp21-lab-damage",
+    "title": "让快照副本少一个字节",
+    "summary": "在独立临时目录验证",
+    "symbol": "check_truncated_copy()",
+    "detail": "保留两组完整文件不动，另取一份截短的副本，交给新的进程读取。",
+    "file": "docs/learning/labs/run_recovery_replay.py",
+    "start": "def check_truncated_copy(exe):",
+    "end": "return result.stdout.strip()"
+  },
+  {
+    "id": "rp21-lab-length",
+    "title": "文件不完整时在哪里停下",
+    "summary": "比较期望长度与实际长度",
+    "symbol": "dppd_persistence_load()",
+    "detail": "根据文件头和有效载荷算出期望长度，长度不一致就返回 -EBADMSG。",
+    "file": "lib/control/persistence.c",
+    "start": "expected_size = header_size + payload_size;",
+    "end": "goto cleanup;"
+  },
+  {
+    "id": "rp21-lab-record",
+    "title": "检查失败发生的时机",
+    "summary": "规则数为 0，创建次数为 0",
+    "symbol": "truncated",
+    "detail": "少一个字节的副本在读取阶段已被拒绝。本次没有尝试安装任何规则。",
+    "file": "docs/learning/labs/recovery-replay-results.txt",
+    "start": "truncated restore=-EBADMSG records=0 create_calls=0 live=0",
+    "end": "truncated restore=-EBADMSG records=0 create_calls=0 live=0"
+  },
+  {
+    "id": "rp21-lab-next",
+    "title": "下一步从启动时制造故障",
+    "summary": "文件完整，第二条重放失败",
+    "symbol": "run_startup_case()",
+    "detail": "接下来换成启动故障。先保存有效配置，再让重放第二条时出错，关注第一条留下的句柄由谁清理。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "daemon, log = start(\"isolated.log\", \"replay-rollback\")",
+    "end": "str(report))"
+  }
+]

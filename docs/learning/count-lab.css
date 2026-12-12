@@ -1,0 +1,79 @@
+#count-lab {
+  container-type: inline-size;
+  margin: 18px 0;
+  padding: clamp(10px, 2vw, 18px);
+  border: 1px solid #c6d7e8;
+  border-radius: 10px;
+  background: #f4f8fc;
+  font-size: 15px;
+  line-height: 1.5;
+}
+#count-lab fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+#count-lab legend { padding: 0; font-size: 17px; font-weight: 700; }
+#count-lab legend span { margin-left: 6px; color: #536579; font-weight: 400; font-size: 13px; }
+#count-lab .cl-stops { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-top: 12px; }
+#count-lab label {
+  position: relative;
+  text-align: center;
+  padding: 8px 0;
+  cursor: pointer;
+  border: 1px solid #aabfd1;
+  border-radius: 6px;
+  background: white;
+  color: #254b72;
+}
+#count-lab label:hover { border-color: #185cab; }
+#count-lab input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+#count-lab label:has(:checked) { background: #185cab; color: white; border-color: #185cab; }
+#count-lab label:has(:focus-visible) { outline: 2px solid #185cab; outline-offset: 2px; }
+#count-lab .cl-input { margin: 14px 0 9px; font-weight: 600; }
+#count-lab table {
+  display: table;
+  table-layout: fixed;
+  width: 100%;
+  margin: 0;
+  border-collapse: separate;
+  border-spacing: 0;
+  overflow: hidden;
+  border-radius: 7px;
+  border: 1px solid #d4e0eb;
+  background: white;
+  font-variant-numeric: tabular-nums;
+}
+#count-lab th, #count-lab td {
+  border: 0;
+  padding: 6px;
+  text-align: center;
+  vertical-align: middle;
+}
+#count-lab th:first-child { width: 26%; text-align: left; padding-left: 12px; }
+#count-lab thead th { background: #1b3d60; color: white; }
+#count-lab small { display: block; font-size: 13px; font-weight: 400; color: #d9eaff; }
+#count-lab tbody th { color: #405a73; font-weight: 400; background: #f9fbfd; }
+#count-lab tbody tr:nth-child(4) > *, #count-lab tbody tr:last-child > * { border-top: 1px solid #d4e0eb; }
+#count-lab tbody tr:last-child > * { font-weight: 700; }
+#count-lab .cl-diff td { background: #e3f7f0; color: #066451; font-weight: 700; }
+#count-lab .cl-diff td:last-child { background: #ffefdf; color: #913b0b; }
+#count-lab .cl-slots {
+  display: grid;
+  grid-template-columns: repeat(32, 1fr);
+  gap: 1px;
+  max-width: 210px;
+  height: 10px;
+  margin: 4px auto 0;
+  background: #e3eaf2;
+  border-radius: 2px;
+  overflow: hidden;
+}
+#count-lab .cl-slots i { background: #087565; }
+#count-lab .cl-diff td:last-child i { background: #bc5729; }
+#count-lab .cl-key { margin-top: 8px; color: #536579; font-size: 13px; }
+#count-lab .cl-result { margin-top: 9px; font-weight: 600; }
+@container (max-width: 460px) {
+  #count-lab .cl-stops { grid-template-columns: repeat(6, 1fr); }
+  #count-lab label { grid-column: span 2; font-size: 14px; }
+  #count-lab label:nth-last-child(-n+2) { grid-column: span 3; }
+  #count-lab th, #count-lab td { padding: 6px 1px; font-size: 13px; }
+  #count-lab th:first-child { width: 33%; padding-left: 4px; }
+  #count-lab .cl-slots { margin-inline: 3px; }
+}

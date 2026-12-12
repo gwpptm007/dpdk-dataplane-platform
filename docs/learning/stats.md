@@ -19,7 +19,7 @@ worker（queue_id = 1）
 
 ### 再看 stats 到底加了哪些数
 
-CLI 把第一个参数填入 `port_id`，第二个填入 `queue_id`。省略参数或写 `all` 时，对应的选项为 `DPPD_STATS_ALL`。管理面把这两个选项交给 `dppd_runtime_stats_query()`。 [解析命令参数](../../app/dppctl/main.c#L1062) · [分发统计查询](../../lib/management/flow_management.c#L390)
+CLI 把第一个参数填入 `port_id`，第二个填入 `queue_id`。省略参数或写 `all` 时，对应的选项为 `DPPD_STATS_ALL`。管理面把这两个选项交给 `dppd_runtime_stats_query()`。 [解析命令参数](../../app/dppctl/main.c#L1053) · [分发统计查询](../../lib/management/flow_management.c#L390)
 
 | 命令 | 选中的计数 |
 | --- | --- |
@@ -37,7 +37,7 @@ CLI 把第一个参数填入 `port_id`，第二个填入 `queue_id`。省略参�
   → 读取 port_stats[j] 到 values → 逐字段加到 total
 ```
 
-即使两个选项都是 `all`，这条 CLI 路径读的也是各 worker 的 `port_stats[j]`。每个字段单独原子读取，一次查询里的各字段可能来自不同时刻。表里的 `+3` 和 `+2` 是一个批次的增量，CLI 打印的是累计值，查询后继续在原计数上累加。 [筛选和累加](../../lib/runtime/runtime.c#L452) · [原子读取与逐项相加](../../lib/observability/stats.c#L24) · [CLI 打印累计值](../../app/dppctl/main.c#L1818)
+即使两个选项都是 `all`，这条 CLI 路径读的也是各 worker 的 `port_stats[j]`。每个字段单独原子读取，一次查询里的各字段可能来自不同时刻。表里的 `+3` 和 `+2` 是一个批次的增量，CLI 打印的是累计值，查询后继续在原计数上累加。 [筛选和累加](../../lib/runtime/runtime.c#L452) · [原子读取与逐项相加](../../lib/observability/stats.c#L24) · [CLI 打印累计值](../../app/dppctl/main.c#L1811)
 
 下一节换到遥测入口，看看 `/dppd/managed/stats` 怎样复用这条筛选路径，以及 `/dppd/stats` 读的是哪份汇总。 [受管遥测统计入口](../../lib/observability/production.c#L205)
 
@@ -55,17 +55,17 @@ dppd_runtime_stats_query(网口 0, 队列 1)
   → 读取选中的 worker->port_stats[j]
 ```
 
-遥测查询要求参数成对出现，前面是 `port`，后面是 `queue`。例如 `/dppd/managed/stats,0,65535` 读取网口 0 的所有队列。省略整组参数时，两个条件都选全部。命令返回计数，还带上 `schema`、`sampled_ms`、`port` 和 `queue`；`dppctl` 普通文本输出直接打印 `字段=累计值`。 [遥测的入参和输出](../../lib/observability/production.c#L205) · [CLI 文本输出](../../app/dppctl/main.c#L1818)
+遥测查询要求参数成对出现，前面是 `port`，后面是 `queue`。例如 `/dppd/managed/stats,0,65535` 读取网口 0 的所有队列。省略整组参数时，两个条件都选全部。命令返回计数，还带上 `schema`、`sampled_ms`、`port` 和 `queue`；`dppctl` 普通文本输出直接打印 `字段=累计值`。 [遥测的入参和输出](../../lib/observability/production.c#L205) · [CLI 文本输出](../../app/dppctl/main.c#L1811)
 
 ### 普通模式，`/dppd/stats` 读的是 worker 汇总
 
-程序按启动模式注册端点。配置 `--flow-state` 时走受管启动流程，由 `dppd_production_start()` 注册 `/dppd/managed/stats`。普通启动流程由 `dppd_telemetry_register()` 注册 `/dppd/stats`。 [主程序选择启动路径](../../app/dppd/main.c#L435) · [受管端点注册](../../lib/observability/production.c#L452) · [普通端点注册](../../lib/observability/telemetry.c#L596)
+程序按启动模式注册端点。配置 `--flow-state` 时走受管启动流程，由 `dppd_production_start()` 注册 `/dppd/managed/stats`。普通启动流程由 `dppd_telemetry_register()` 注册 `/dppd/stats`。 [主程序选择启动路径](../../app/dppd/main.c#L435) · [受管端点注册](../../lib/observability/production.c#L452) · [普通端点注册](../../lib/observability/telemetry.c#L597)
 
-`/dppd/stats` 不接收筛选参数，它调用 `dppd_runtime_stats_read()`，把每个 `worker->stats` 加起来。回到上一节的 3 个包，假如普通模式也处理了同一批数据，这份汇总同时包含网口 0 的 `rx_packets +3`、网口 1 的 `tx_packets +2` 和 `tx_queue_drops +1`。这批包对受管遥测 `,0,1` 的结果只贡献 `rx_packets +3`。 [普通遥测回调](../../lib/observability/telemetry.c#L187) · [读取各 worker 汇总](../../lib/runtime/runtime.c#L421)
+`/dppd/stats` 不接收筛选参数，它调用 `dppd_runtime_stats_read()`，把每个 `worker->stats` 加起来。回到上一节的 3 个包，假如普通模式也处理了同一批数据，这份汇总同时包含网口 0 的 `rx_packets +3`、网口 1 的 `tx_packets +2` 和 `tx_queue_drops +1`。这批包对受管遥测 `,0,1` 的结果只贡献 `rx_packets +3`。 [普通遥测回调](../../lib/observability/telemetry.c#L188) · [读取各 worker 汇总](../../lib/runtime/runtime.c#L421)
 
 ### 遥测读数时，锁保护什么
 
-两种遥测回调都会在持锁期间借用 `runtime`，把计数复制到本地 `stats` 后解锁，再组装返回字段。锁保护回调使用的对象，worker 仍在各自更新计数。受管输出的 `sampled_ms` 是读完后取的时间。 [受管回调的锁与时间字段](../../lib/observability/production.c#L214) · [普通回调的锁](../../lib/observability/telemetry.c#L194)
+两种遥测回调都会在持锁期间借用 `runtime`，把计数复制到本地 `stats` 后解锁，再组装返回字段。锁保护回调使用的对象，worker 仍在各自更新计数。受管输出的 `sampled_ms` 是读完后取的时间。 [受管回调的锁与时间字段](../../lib/observability/production.c#L214) · [普通回调的锁](../../lib/observability/telemetry.c#L195)
 
 下一节沿 `dppd_stats_read()` 继续看，对照一次查询中各字段怎样原子读取，以及为什么两次采样之间业务包仍会继续处理。 [逐字段读取](../../lib/observability/stats.c#L24)
 
@@ -83,7 +83,7 @@ values->rx_bytes = atomic_load_explicit(&stats->rx_bytes, memory_order_relaxed);
 values->tx_packets = atomic_load_explicit(&stats->tx_packets, memory_order_relaxed);
 ```
 
-`stats` 里的共享计数用 `atomic_uint_fast64_t`，读出的 `values` 是本地普通 `uint64_t` 字段。worker 用 `atomic_fetch_add_explicit()` 把本批增量加到各计数，一次操作完成对一个字段的读、加和写回。`memory_order_relaxed` 保留单字段的原子性，各字段之间没有因此建立同步关系。 [共享计数结构](../../include/dppd/stats.h#L9) · [读出的值](../../include/dppd/stats_values.h#L54) · [累加和读取宏](../../lib/observability/stats.c#L5) · [C11 委员会草案 §7.17.3](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf#page=294)
+`stats` 里的共享计数用 `atomic_uint_fast64_t`，读出的 `values` 是本地普通 `uint64_t` 字段。worker 用 `atomic_fetch_add_explicit()` 把本批增量加到各计数，一次操作完成对一个字段的读、加和写回。`memory_order_relaxed` 保留单字段的原子性，各字段之间没有因此建立同步关系。 [共享计数结构](../../include/dppd/stats.h#L13) · [读出的值](../../include/dppd/stats_values.h#L54) · [累加和读取宏](../../lib/observability/stats.c#L5) · [C11 委员会草案 §7.17.3](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf#page=294)
 
 ### 同一次查询可能跨过一个批次
 
@@ -173,7 +173,7 @@ TX 速率  = (1380 -  900) / 1.2    = 400 包/秒
 
 ## 9.6 worker 超时后，受管进程怎样退出
 
-9.5 的 `/dppd/managed/worker` 会报告 `stalled`。真正决定是否退出的是受管主线程。它按实时启停状态和心跳判断 worker 有没有推进，叫停任务后再单独计时，看任务有没有返回。 [主循环检查 worker](../../lib/runtime/managed.c#L214) · [通知停止并等待](../../include/dppd/runtime.h#L109)
+9.5 的 `/dppd/managed/worker` 会报告 `stalled`。真正决定是否退出的是受管主线程。它按实时启停状态和心跳判断 worker 有没有推进，叫停任务后再单独计时，看任务有没有返回。 [主循环检查 worker](../../lib/runtime/managed.c#L214) · [通知停止并等待](../../include/dppd/runtime.h#L111)
 
 ### 两条路径都能返回 -ETIMEDOUT
 
@@ -238,7 +238,7 @@ TX 速率  = (1380 -  900) / 1.2    = 400 包/秒
 
 ## 9.8 恢复记录怎样决定业务是否可以重启
 
-9.7 读到 `dppd_scope` 决定尝试恢复后，先调用 `recover()`。这个函数把版本、是否需要清理的判断都交给 `recovery_state()`。后者加锁打开现有保护记录，读出版本 `revision` 和两项计数。遇到锁占用，以 3 秒为重试期限。其他读取错误向上返回，恢复流程就此停止。 [持锁打开记录](../../lib/control/recovery_guard.c#L497) · [读取状态](../../app/dppd_scope/main.c#L340)
+9.7 读到 `dppd_scope` 决定尝试恢复后，先调用 `recover()`。这个函数把版本、是否需要清理的判断都交给 `recovery_state()`。后者加锁打开现有保护记录，读出版本 `revision` 和两项计数。遇到锁占用，以 3 秒为重试期限。其他读取错误向上返回，恢复流程就此停止。 [持锁打开记录](../../lib/control/recovery_guard.c#L498) · [读取状态](../../app/dppd_scope/main.c#L340)
 
 ### 两个计数分别数什么
 
@@ -247,7 +247,7 @@ TX 速率  = (1380 -  900) / 1.2    = 400 包/秒
 | `count` | `ports[]` 里登记过的网口数。首次可能对网口上的对象做操作前，就会登记该网口 |
 | `attempt_count` | `attempts[]` 里记录的尝试槽位数，包含已失败和已确认移除的记录。已移除的槽位可以复用 |
 
-尝试先按 `INTENT` 落盘，驱动返回后再更新同一条记录。删除成功改变的是这一条的状态。直到确认清理完成，保护记录才会在落盘时把两个计数一起归零。 [结构体字段](../../include/dppd/recovery_guard.h#L100) · [登记网口](../../lib/control/recovery_guard.c#L642) · [建立尝试记录并保存](../../lib/control/recovery_guard.c#L740) · [记录创建结果](../../lib/control/recovery_guard.c#L855) · [清空并保存](../../lib/control/recovery_guard.c#L910)
+尝试先按 `INTENT` 落盘，驱动返回后再更新同一条记录。删除成功改变的是这一条的状态。直到确认清理完成，保护记录才会在落盘时把两个计数一起归零。 [结构体字段](../../include/dppd/recovery_guard.h#L101) · [登记网口](../../lib/control/recovery_guard.c#L643) · [建立尝试记录并保存](../../lib/control/recovery_guard.c#L742) · [记录创建结果](../../lib/control/recovery_guard.c#L863) · [清空并保存](../../lib/control/recovery_guard.c#L918)
 
 假设 `count=1, attempt_count=0`，表示有一个网口已经登记，尝试记录还为空。这个状态依然需要核对，`dirty` 为真。自动清理入口要求两类记录都存在，所以这种情况会被拒绝，而重启继续受保护记录约束。 [是否需要清理](../../app/dppd_scope/main.c#L353) · [自动清理前置条件](../../lib/control/recovery_cleanup.c#L113)
 
@@ -293,7 +293,7 @@ TX 速率  = (1380 -  900) / 1.2    = 400 包/秒
 
 ### 整体确认后才清空保护记录
 
-所有条目处理完，还要做一次最终盘点。盘点通过、待清理候选为 `0`、日志每条均为 `REMOVED`，并且最后一次核对也通过，才调用 `dppd_recovery_guard_acknowledge()` 确认清理，更新原保护记录。这样 9.8 里的监护才有机会重读到两个计数均为 `0`。 [最终盘点与确认](../../lib/control/recovery_cleanup.c#L190) · [确认对应版本](../../lib/control/recovery_guard.c#L944)
+所有条目处理完，还要做一次最终盘点。盘点通过、待清理候选为 `0`、日志每条均为 `REMOVED`，并且最后一次核对也通过，才调用 `dppd_recovery_guard_acknowledge()` 确认清理，更新原保护记录。这样 9.8 里的监护才有机会重读到两个计数均为 `0`。 [最终盘点与确认](../../lib/control/recovery_cleanup.c#L190) · [确认对应版本](../../lib/control/recovery_guard.c#L956)
 
 下一节从 `observe()` 接着读，看看盘点结果怎样区分“对象已经不存在”和“现有证据不足”。 [盘点实现](../../lib/control/recovery_cleanup.c#L40)
 
@@ -339,7 +339,7 @@ cleanup refused attempt=42 reason=wrong-port
 cleanup-stage name=inventory error=-117
 ```
 
-`attempt=42` 是保护记录里的尝试编号。`wrong-port` 表示匹配到了过滤器，但它出现在与记录不符的网口。`error=-117` 对应 `-EUCLEAN`。`name=inventory` 表示这是首次盘点，进度文件还没打开，也还没执行删除。 [网口不符的分类](../../lib/control/recovery_plan.c#L59) · [计划拒绝的详细日志](../../lib/control/recovery_cleanup.c#L70) · [首次盘点的位置](../../lib/control/recovery_cleanup.c#L137)
+`attempt=42` 是保护记录里的尝试编号。`wrong-port` 表示匹配到了过滤器，但它出现在与记录不符的网口。`error=-117` 对应 `-EUCLEAN`。`name=inventory` 表示这是首次盘点，进度文件还没打开，也还没执行删除。 [网口不符的分类](../../lib/control/recovery_plan.c#L63) · [计划拒绝的详细日志](../../lib/control/recovery_cleanup.c#L70) · [首次盘点的位置](../../lib/control/recovery_cleanup.c#L137)
 
 ```text
 observe()
@@ -366,11 +366,11 @@ observe()
 
 如果只有外层的 `managed cleanup refused`，可以先看命令是否在版本检查处就拒绝了。传入版本与保护记录不同会返回 `-ESTALE`，跳过 `dppd_recovery_cleanup()`，因此没有 `cleanup-stage`。清理函数开头的权限、记录前置检查也可提前返回。 [命令的版本门槛](../../app/dppd_recovery/main.c#L334) · [清理函数的前置条件](../../lib/control/recovery_cleanup.c#L113)
 
-下一节接着看错误码怎样变成退出码 `75`，以及监护何时按退出状态重试。 [清理进程的退出码](../../app/dppd_recovery/main.c#L439) · [监护的重试判断](../../app/dppd_scope/main.c#L377)
+下一节接着看错误码怎样变成退出码 `75`，以及监护何时按退出状态重试。 [清理进程的退出码](../../app/dppd_recovery/main.c#L440) · [监护的重试判断](../../app/dppd_scope/main.c#L377)
 
 ## 9.12 清理失败后，监护何时重试、何时停止
 
-9.11 用 `cleanup-stage` 找到失败的阶段。本节再往外读两层。清理子进程 `dppd-recovery` 把返回值 `rc` 转成退出码，外层 `dppd_scope` 收取退出状态，再决定这轮恢复怎么办。 [子进程转换退出码](../../app/dppd_recovery/main.c#L439) · [外层读退出状态](../../app/dppd_scope/main.c#L377)
+9.11 用 `cleanup-stage` 找到失败的阶段。本节再往外读两层。清理子进程 `dppd-recovery` 把返回值 `rc` 转成退出码，外层 `dppd_scope` 收取退出状态，再决定这轮恢复怎么办。 [子进程转换退出码](../../app/dppd_recovery/main.c#L440) · [外层读退出状态](../../app/dppd_scope/main.c#L377)
 
 ### 子进程怎样返回 75
 
@@ -488,7 +488,7 @@ pidfd             → 跟踪这个清理进程是否退出
 
 例如，删除是在网口 0 上执行的。网口 0 回查为零，但另一个登记网口 1 没有查完整，这次就停在 `DELETING`。`REMOVED` 要等全量盘点有效、当前标识确实零匹配，而且写结果前的复核也通过。 [盘点完整性要求](../../lib/control/recovery_cleanup.c#L45) · [零匹配和写结果](../../lib/control/recovery_cleanup.c#L175)
 
-下一节从单条 `REMOVED` 接到整份记录。看 `dppd_recovery_guard_acknowledge()` 怎样核对版本并更新保护记录，以及 `dppd_scope` 何时进入重启准备。 [确认保护记录](../../lib/control/recovery_guard.c#L944) · [恢复成功后的流程](../../app/dppd_scope/main.c#L449)
+下一节从单条 `REMOVED` 接到整份记录。看 `dppd_recovery_guard_acknowledge()` 怎样核对版本并更新保护记录，以及 `dppd_scope` 何时进入重启准备。 [确认保护记录](../../lib/control/recovery_guard.c#L956) · [恢复成功后的流程](../../app/dppd_scope/main.c#L449)
 
 ## 9.16 全部清理完后，保护记录怎样放行业务重启
 
@@ -496,7 +496,7 @@ pidfd             → 跟踪这个清理进程是否退出
 
 ### 先核对旧版本，再写入清理后的记录
 
-假设原保护记录是版本 `42`，登记了 1 个网口和 2 条尝试。进度日志对应的版本也是 `42`。`acknowledge()` 先比对日志版本与当前保护记录，发现版本变化就返回 `-ESTALE`。比对通过后，`clear_record()` 在副本里把版本推进到 `43`，把 `count` 和 `attempt_count` 都置为 `0`，并清除旧会话、网口和尝试条目。 [版本检查](../../lib/control/recovery_guard.c#L944) · [构造清理后的记录](../../lib/control/recovery_guard.c#L910)
+假设原保护记录是版本 `42`，登记了 1 个网口和 2 条尝试。进度日志对应的版本也是 `42`。`acknowledge()` 先比对日志版本与当前保护记录，发现版本变化就返回 `-ESTALE`。比对通过后，`clear_record()` 在副本里把版本推进到 `43`，把 `count` 和 `attempt_count` 都置为 `0`，并清除旧会话、网口和尝试条目。 [版本检查](../../lib/control/recovery_guard.c#L956) · [构造清理后的记录](../../lib/control/recovery_guard.c#L918)
 
 ```text
 旧记录 revision=42，count=1，attempt_count=2
@@ -506,7 +506,7 @@ pidfd             → 跟踪这个清理进程是否退出
   → cleanup-complete revision=43
 ```
 
-写入原文件可保持文件身份和锁的关联。写入或同步报错时，当前清理进程标记 `faulted` 并返回错误，磁盘状态由外层重新持锁读取。`cleanup-complete` 打印更新后的 `43`，同一行的进度日志路径仍对应清理开始时的 `42`。 [原文件写入和内存更新](../../lib/control/recovery_guard.c#L434) · [按旧版本生成进度文件名](../../lib/control/cleanup_journal.c#L145) · [打印完成日志](../../lib/control/recovery_cleanup.c#L205)
+写入原文件可保持文件身份和锁的关联。写入或同步报错时，当前清理进程标记 `faulted` 并返回错误，磁盘状态由外层重新持锁读取。`cleanup-complete` 打印更新后的 `43`，同一行的进度日志路径仍对应清理开始时的 `42`。 [原文件写入和内存更新](../../lib/control/recovery_guard.c#L435) · [按旧版本生成进度文件名](../../lib/control/cleanup_journal.c#L145) · [打印完成日志](../../lib/control/recovery_cleanup.c#L205)
 
 ### 外层重读以后，业务在哪一步启动
 
@@ -518,6 +518,6 @@ scope-replay     → 外层已确认记录干净，新监护会话已就绪
 下一轮 spawn    → 启动新业务进程
 ```
 
-启动时，外层把原规则快照、原保护记录路径和新的监护会话一起传给新 `dppd`。新业务进程再按启动流程读取 `--state-path`，恢复规则。 [传给新进程的参数](../../app/dppd_scope/main.c#L176) · [启动时恢复规则](../../app/dppd/main.c#L544)
+启动时，外层把原规则快照、原保护记录路径和新的监护会话一起传给新 `dppd`。新业务进程再按启动流程读取 `--state-path`，恢复规则。 [传给新进程的参数](../../app/dppd_scope/main.c#L176) · [启动时恢复规则](../../app/dppd/main.c#L545)
 
 到这里，9.6 从 worker 超时开始的恢复流程接回了业务进程的启动入口。下一章转回数据面，从 1.2 的报文解析继续看同一个 VXLAN 报文里外两层头部怎样分别读出来。 [基础报文解析接到隧道解析的位置](../../lib/dataplane/packet.c#L230)

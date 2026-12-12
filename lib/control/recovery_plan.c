@@ -40,7 +40,11 @@ static enum dppd_recovery_plan_reason classify(const struct dppd_recovery_record
 {
     if (attempt->phase == DPPD_RECOVERY_REMOVED)
         return entry->token_matches != 0 ? DPPD_PLAN_REMOVED_TOKEN_PRESENT : DPPD_PLAN_REMOVED;
-    /** TC 列表无法证明间接对象不存在，带共享引用的规则也不能进入独立 TAP 清理 */
+    /**
+     * 只看 TC 过滤器列表，无法判断共享计数器是否还在设备上
+     * 计数器本身 → 交给外部核对
+     * 引用计数器的规则 → 也不能单独删除
+     */
     if (attempt->kind != DPPD_RECOVERY_OBJECT_FLOW)
         return DPPD_PLAN_INDIRECT_OBJECT;
     if (attempt->shared_id != 0 || attempt->shared_generation != 0)

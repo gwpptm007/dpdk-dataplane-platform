@@ -1,0 +1,432 @@
+[
+  {
+    "id": "sf25-entry-first",
+    "title": "先比较模式 2 和 3",
+    "summary": "两轮都打开 fail_driver",
+    "symbol": "faults()",
+    "detail": "从第 24 章最后一行接着读。模式 3 额外设置 partial_driver。两个开关都要带到模拟驱动里看。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "fail_intent = mode == 0;",
+    "end": "assert(creates == (mode == 0 ? 0U : 1U));"
+  },
+  {
+    "id": "sf25-entry-main",
+    "title": "三组场景怎样衔接",
+    "summary": "同一文件，独立场景",
+    "symbol": "main()",
+    "detail": "前两组分别验证正常退出和同版本重试。这一组循环七次，每次只尝试创建计数器，没有安装规则。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "lifecycle(path);",
+    "end": "faults(path);"
+  },
+  {
+    "id": "sf25-entry-bind",
+    "title": "驱动函数从哪里来",
+    "summary": "共享创建和销毁由单测接管",
+    "symbol": "api",
+    "detail": "shared_count_create 指向 shared_create。进入项目的创建接口后，实际调用的是这个测试函数。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": ".shared_count_create = shared_create,",
+    "end": ".create_bound = bound_create};"
+  },
+  {
+    "id": "sf25-entry-driver",
+    "title": "模拟驱动先交句柄再返回",
+    "summary": "先看赋值，再看 return",
+    "symbol": "shared_create()",
+    "detail": "模式 3 的 partial_driver 为真，执行句柄赋值。最后的返回式只看 fail_driver，所以两轮都返回 -ENOSPC。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "if ((!fail_driver || partial_driver) && !missing_handle)",
+    "end": "return fail_driver ? -ENOSPC : 0;"
+  },
+  {
+    "id": "sf25-entry-proof",
+    "title": "对照两次创建的输出",
+    "summary": "第一行看驱动，第二行看项目",
+    "symbol": "实验结果",
+    "detail": "模式 2 返回原错误。模式 3 的驱动同样报错，却给了句柄。要解释第二行为什么是 -EUCLEAN，回到接收句柄的调用处。",
+    "file": "docs/learning/labs/shared-faults-results.txt",
+    "start": "mode=2 driver=-ENOSPC handle=no",
+    "end": "create rc=-EUCLEAN objects=1 get=-EUCLEAN memory=create-failed"
+  },
+  {
+    "id": "sf25-slot-result",
+    "title": "分开看两个返回值",
+    "summary": "rc 和 recorded 表达不同结果",
+    "symbol": "dppd_rte_flow_backend_shared_count_create()",
+    "detail": "rc 来自驱动，recorded 来自日志回调。驱动创建失败也可以成功写入失败记录。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "int rc = backend->api.shared_count_create(spec, &next, error);",
+    "end": "int recorded = attempt != 0 ? backend->after_shared_create(backend->before_create_context, attempt, rc) : 0;"
+  },
+  {
+    "id": "sf25-slot-none",
+    "title": "没有句柄的提前返回",
+    "summary": "模式 2 走这个分支",
+    "symbol": "dppd_rte_flow_backend_shared_count_create()",
+    "detail": "驱动报错且未返回句柄。这里 recorded 为 0，返回 -ENOSPC，没有往对象数组写入。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "if (rc != 0 && next.opaque == NULL)",
+    "end": "return recorded == 0 ? rc : shared_error(error, -EUCLEAN, \"indirect create outcome was not durably recorded\");"
+  },
+  {
+    "id": "sf25-slot-keep",
+    "title": "有句柄为什么还报错",
+    "summary": "模式 3 占槽位，禁止引用",
+    "symbol": "dppd_rte_flow_backend_shared_count_create()",
+    "detail": "创建报错让 installed 为假。槽位仍保存了句柄和本次尝试编号，退出时才能找到并销毁对象。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "bool installed = rc == 0 && recorded == 0 && next.opaque != NULL && dppd_shared_count_spec_equal(spec, &next.spec);",
+    "end": "return shared_error(error, -EUCLEAN, \"create left an uncertain indirect object\");"
+  },
+  {
+    "id": "sf25-slot-query",
+    "title": "查到对象后还要检查什么",
+    "summary": "查不到和不能使用是两个结果",
+    "symbol": "dppd_rte_flow_backend_shared_count_get()",
+    "detail": "模式 2 在 lookup_shared 处就返回 -ENOENT。模式 3 找到槽位，却没有通过 installed 检查。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "int dppd_rte_flow_backend_shared_count_get(const struct dppd_rte_flow_backend *backend, uint64_t id, uint64_t expected,",
+    "end": "return -EUCLEAN;"
+  },
+  {
+    "id": "sf25-slot-fini",
+    "title": "退出时为什么找得到它",
+    "summary": "遍历时看 used",
+    "symbol": "cleanup_shared()",
+    "detail": "只要槽位仍占用，退出就会尝试删除。installed 为假不会让待清理的句柄被跳过。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "static int cleanup_shared(struct dppd_rte_flow_backend *backend)",
+    "end": "first_error = rc;"
+  },
+  {
+    "id": "sf25-missing-switch",
+    "title": "模式 4 只打开 missing_handle",
+    "summary": "驱动成功却没有句柄",
+    "symbol": "faults()",
+    "detail": "此时 fail_driver 为假。驱动返回 0，却跳过句柄赋值。对照刚才的模式 3，观察返回值和句柄各变了什么。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "missing_handle = mode == 4;",
+    "end": "assert(creates == (mode == 0 ? 0U : 1U));"
+  },
+  {
+    "id": "sf25-missing-log",
+    "title": "日志依据哪个结果",
+    "summary": "create_error 来自驱动",
+    "symbol": "dppd_recovery_guard_created()",
+    "detail": "驱动返回了 0，日志将本次尝试记为 CREATED。创建接口仍要独立检查拿到的句柄。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "entry->phase = create_error == 0 ? DPPD_RECOVERY_CREATED : DPPD_RECOVERY_CREATE_FAILED;",
+    "end": "entry->observation_error = observation_error;"
+  },
+  {
+    "id": "sf25-missing-reject",
+    "title": "销毁目标在哪里",
+    "summary": "空句柄使销毁提前返回",
+    "symbol": "destroy_shared()",
+    "detail": "没有引用也必须有句柄。项目无法指定删除目标，直接返回 -EUCLEAN，未调用驱动。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "if (object->handle.opaque == NULL)",
+    "end": "return shared_error(error, -ENOTSUP, \"driver does not provide indirect destroy\");"
+  },
+  {
+    "id": "sf25-missing-proof",
+    "title": "驱动调用次数仍为 0",
+    "summary": "fini 失败，槽位还在",
+    "symbol": "实验结果",
+    "detail": "日志是 created，项目查询却返回 -EUCLEAN。退出后 objects 仍为 1。",
+    "file": "docs/learning/labs/shared-faults-results.txt",
+    "start": "mode=4 driver=0 handle=no",
+    "end": "ack rc=0 ports=0 attempts=0"
+  },
+  {
+    "id": "sf25-missing-local",
+    "title": "只回收测试内存",
+    "summary": "free 不会销毁硬件对象",
+    "symbol": "faults()",
+    "detail": "模式 4 没有可用于删除的句柄。单测处理本进程的内存，真实设备仍需独立核对。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "if (mode == 4) {",
+    "end": "dppd_flow_probe_cache_destroy(backend.probes);"
+  },
+  {
+    "id": "sf25-busy-before",
+    "title": "回想上章的忙状态",
+    "summary": "规则 101 还持有引用",
+    "symbol": "failed_retry()",
+    "detail": "上章的 destroys 仍为 0。请求在调用驱动前被拒绝，必须先解除引用。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "check_shared_references(&backend, 1);",
+    "end": "assert(destroys == 0);"
+  },
+  {
+    "id": "sf25-busy-attempt",
+    "title": "本章第一次销毁被拒",
+    "summary": "模式 5 在驱动里返回 -EBUSY",
+    "symbol": "faults()",
+    "detail": "模拟驱动首次返回忙，项目保存删除错误。测试把 destroy_error 改回 0，第二次调用 fini。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "if (mode == 5) {",
+    "end": "assert(dppd_rte_flow_backend_fini(&backend) == (mode == 4 ? -EUCLEAN : 0));"
+  },
+  {
+    "id": "sf25-busy-copy",
+    "title": "为什么传入副本",
+    "summary": "next 复制了结构体中的指针值",
+    "symbol": "destroy_shared()",
+    "detail": "原句柄保留在槽位中。只有驱动成功销毁才清掉这个槽位，失败后仍可重试。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "struct dppd_shared_count_handle next = object->handle;",
+    "end": "return rc;"
+  },
+  {
+    "id": "sf25-busy-clear",
+    "title": "模拟驱动清空哪一份",
+    "summary": "传入的结构体被清零",
+    "symbol": "shared_destroy()",
+    "detail": "模拟驱动每次都核对句柄是 0x900，随后清空收到的副本。第二次仍能通过断言，说明原句柄还在。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "++destroys;",
+    "end": "return destroy_error;"
+  },
+  {
+    "id": "sf25-busy-proof",
+    "title": "按累计次数看重试",
+    "summary": "第一次 1，第二次 2",
+    "symbol": "实验结果",
+    "detail": "第一次对象保留且 remove_error=-EBUSY。第二次销毁成功后对象数归零，日志变为 removed。",
+    "file": "docs/learning/labs/shared-faults-results.txt",
+    "start": "mode=5 driver=0 handle=yes",
+    "end": "reopen ports=0 attempts=0 phase=none"
+  },
+  {
+    "id": "sf25-sync-hooks",
+    "title": "三个回调挂在什么位置",
+    "summary": "创建前、创建后和删除后",
+    "symbol": "configure()",
+    "detail": "回到每轮初始化，三个回调用同一个 guard。每轮重置故障开关和同步次数，所以各模式可以单独比较。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "backend->before_shared_create = before_shared;",
+    "end": "destroy_error = 0;"
+  },
+  {
+    "id": "sf25-sync-before",
+    "title": "模式 0 先保存端口",
+    "summary": "下一次同步才失败",
+    "symbol": "before_shared()",
+    "detail": "先保存端口信息，再设置 fail_sync。故障发生在 begin_shared 保存创建意图时。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "int rc = dppd_recovery_guard_prepare_shared(context, spec, \"pci-test\", \"test-driver\", NULL);",
+    "end": "return rc == 0 ? dppd_recovery_guard_begin_shared(context, spec, attempt) : rc;"
+  },
+  {
+    "id": "sf25-sync-skipped",
+    "title": "何时跳过驱动",
+    "summary": "创建意图同步失败",
+    "symbol": "dppd_rte_flow_backend_shared_count_create()",
+    "detail": "创建前回调返回 -EIO，直接退出。此时尚未执行创建驱动对象的调用。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "int prepared = backend->before_shared_create(backend->before_create_context, spec, &attempt);",
+    "end": "return shared_error(error, -EUCLEAN, \"indirect create intent has no attempt identity\");"
+  },
+  {
+    "id": "sf25-sync-create",
+    "title": "模式 1 已拿到句柄",
+    "summary": "创建结果写入失败",
+    "symbol": "after_create()",
+    "detail": "此时驱动已经执行。回调返回记录结果，项目保留句柄，在退出时尝试销毁。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "if (fail_result)",
+    "end": "return dppd_recovery_guard_created(context, attempt, error, DPPD_EVIDENCE_NONE, 0, NULL);"
+  },
+  {
+    "id": "sf25-sync-types",
+    "title": "为什么模式 6 仍然退出成功",
+    "summary": "创建回调返回 int，删除通知返回 void",
+    "symbol": "dppd_rte_flow_backend",
+    "detail": "记录创建结果失败会影响创建接口。删除通知没有返回值，驱动的删除结果仍由 destroy_shared 返回。",
+    "file": "include/dppd/rte_flow_backend.h",
+    "start": "int (*before_shared_create)(void *context, const struct dppd_shared_count_spec *spec, uint64_t *attempt);",
+    "end": "void (*after_shared_remove)(void *context, uint64_t attempt, int remove_error);"
+  },
+  {
+    "id": "sf25-sync-remove",
+    "title": "模式 6 在删除后失败",
+    "summary": "日志标记故障",
+    "symbol": "after_remove()",
+    "detail": "驱动已删除成功。接下来保存删除结果失败，guard 记下 faulted，清理阶段再核对。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "if (fail_remove_record)",
+    "end": "guard->faulted = true;"
+  },
+  {
+    "id": "sf25-memory-save",
+    "title": "先写文件，再同步",
+    "summary": "确认成功才更新内存",
+    "symbol": "save()",
+    "detail": "故障发生在 pwrite 和赋值 guard->record 之间。写入内容可能已经能读到，本进程仍保留旧记录。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "ssize_t written = pwrite(guard->fd, bytes + done, size - done, (off_t)done);",
+    "end": "return rc;"
+  },
+  {
+    "id": "sf25-memory-inject",
+    "title": "怎样让指定的同步失败",
+    "summary": "只拦截选定那次 fsync",
+    "symbol": "__wrap_fsync()",
+    "detail": "sync_calls 自增后等于 fail_sync 才返回 -1，errno 设为 EIO。其余同步照常执行。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "if (++sync_calls == fail_sync) {",
+    "end": "return __real_fsync(fd);"
+  },
+  {
+    "id": "sf25-memory-zero",
+    "title": "模式 0 内存无尝试",
+    "summary": "重开看到 intent",
+    "symbol": "实验结果",
+    "detail": "驱动未调用。第二次同步失败，内存里还没有本次尝试，重开却能读到创建意图。",
+    "file": "docs/learning/labs/shared-faults-results.txt",
+    "start": "mode=0 driver=skipped handle=no",
+    "end": "ack rc=0 ports=0 attempts=0"
+  },
+  {
+    "id": "sf25-memory-block",
+    "title": "为何不能继续写删除结果",
+    "summary": "faulted 阻止再次更新",
+    "symbol": "attempt_slot()",
+    "detail": "模式 1 的创建结果同步失败后，驱动仍能销毁对象，但日志在这里拒绝后续更新。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "static int attempt_slot(const struct dppd_recovery_guard *guard, uint64_t attempt)",
+    "end": "return -EUCLEAN;"
+  },
+  {
+    "id": "sf25-memory-one",
+    "title": "模式 1 内存是 intent",
+    "summary": "重开看到 created",
+    "symbol": "实验结果",
+    "detail": "第三次同步失败。退出时驱动销毁一次，内存日志仍缺创建结果。",
+    "file": "docs/learning/labs/shared-faults-results.txt",
+    "start": "mode=1 driver=0 handle=yes",
+    "end": "ack rc=0 ports=0 attempts=0"
+  },
+  {
+    "id": "sf25-memory-six",
+    "title": "模式 6 内存是 created",
+    "summary": "重开看到 removed",
+    "symbol": "实验结果",
+    "detail": "第四次同步失败。重开能读到 removed，不能证明断电后也能恢复这次写入。",
+    "file": "docs/learning/labs/shared-faults-results.txt",
+    "start": "mode=6 driver=0 handle=yes",
+    "end": "ack rc=0 ports=0 attempts=0"
+  },
+  {
+    "id": "sf25-clean-test",
+    "title": "哪些模式能自行清空日志",
+    "summary": "单测只接受模式 3 和 5",
+    "symbol": "faults()",
+    "detail": "一轮先看销毁调用次数，再检查 clean。模式 3 和 5 都持有句柄，并且最终成功记录了删除。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "assert(destroys == (mode == 0 || mode == 2 || mode == 4 ? 0U : mode == 5 ? 2U : 1U));",
+    "end": "assert(cleaned == (mode == 3 || mode == 5 ? 0 : -EUCLEAN));"
+  },
+  {
+    "id": "sf25-clean-removed",
+    "title": "失败记录能变为已删除吗",
+    "summary": "模式 3 的阶段变化",
+    "symbol": "dppd_recovery_guard_removed()",
+    "detail": "CREATE_FAILED 也可能对应一个实际分配的句柄。驱动删除成功后，日志可以从 CREATE_FAILED 转到 REMOVED。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "if (entry->phase == DPPD_RECOVERY_REMOVED)",
+    "end": "return save(guard, &next);"
+  },
+  {
+    "id": "sf25-clean-gate",
+    "title": "逐条检查尝试状态",
+    "summary": "模式 1 和 6 在这里返回",
+    "symbol": "dppd_recovery_guard_clean()",
+    "detail": "只要仍有未确认删除的记录，就拒绝清空。模式 0 没有尝试，继续调用 clear_record。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "int dppd_recovery_guard_clean(struct dppd_recovery_guard *guard)",
+    "end": "return guard->writable ? clear_record(guard) : -EUCLEAN;"
+  },
+  {
+    "id": "sf25-clean-empty",
+    "title": "没有尝试也会清理失败",
+    "summary": "模式 0 在这里返回",
+    "symbol": "clear_record()",
+    "detail": "同步故障已标记 faulted。就算内存里没有任何尝试，也不会把日志覆盖为空。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "static int clear_record(struct dppd_recovery_guard *guard)",
+    "end": "return 0;"
+  },
+  {
+    "id": "sf25-clean-ack",
+    "title": "回读后模拟外部确认",
+    "summary": "仅五个场景需要这一步",
+    "symbol": "faults()",
+    "detail": "先检查重开的文件里还有一个端口、一次尝试，再按当前版本确认。真实设备是否还有对象需要另外核实。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "if (cleaned != 0) {",
+    "end": "assert(dppd_recovery_guard_acknowledge(&guard, guard.record.revision) == 0);"
+  },
+  {
+    "id": "sf25-lab-run",
+    "title": "复跑 41 行输出",
+    "summary": "脚本核对逐行差异",
+    "symbol": "run_shared_faults.py",
+    "detail": "在 Windows 上运行脚本会编译项目代码并执行七个场景。带 --gdb 时再核对同步故障位置。",
+    "file": "docs/learning/labs/run_shared_faults.py",
+    "start": "events = run(\"shared_faults\")",
+    "end": "verify_sync_failures()"
+  },
+  {
+    "id": "sf25-lab-include",
+    "title": "观察点在哪里接入",
+    "summary": "直接使用单测的 faults",
+    "symbol": "shared_faults.c",
+    "detail": "只在实验程序中包住几个调用，保留单测的比较和断言，项目的创建、销毁以及日志代码照常执行。",
+    "file": "docs/learning/labs/shared_faults.c",
+    "start": "#define dppd_rte_flow_backend_shared_count_create trace_create",
+    "end": "#undef dppd_rte_flow_backend_shared_count_create"
+  },
+  {
+    "id": "sf25-lab-driver",
+    "title": "直接观察驱动结果",
+    "summary": "同时记录返回值和句柄",
+    "symbol": "trace_driver()",
+    "detail": "shared_create 返回后立刻读取 handle->opaque。对照项目返回值前先知道驱动交出了什么。",
+    "file": "docs/learning/labs/shared_faults.c",
+    "start": "int rc = shared_create(requested, handle, error);",
+    "end": "return rc;"
+  },
+  {
+    "id": "sf25-lab-wrap",
+    "title": "Windows 如何进入同步断点",
+    "summary": "文件同步接入原单测",
+    "symbol": "shared_retry_compat.h",
+    "detail": "项目写文件时的 fsync 走 __wrap_fsync。没有注入故障时，再执行 Windows 文件同步。",
+    "file": "docs/learning/labs/shared_retry_compat.h",
+    "start": "int __wrap_fsync(int fd);",
+    "end": "#define fsync(fd) ((fd) == LAB_DIRECTORY_FD ? 0 : __wrap_fsync(fd))"
+  },
+  {
+    "id": "sf25-lab-gdb",
+    "title": "断点为何要加 1",
+    "summary": "函数入口还未自增",
+    "symbol": "verify_sync_failures()",
+    "detail": "GDB 在函数入口比较 sync_calls + 1，命中时记录模式和第几次同步，继续执行后核对子进程退出和三次命中。",
+    "file": "docs/learning/labs/run_shared_faults.py",
+    "start": "break __wrap_fsync if fail_sync != 0 && sync_calls + 1 == fail_sync",
+    "end": "raise RuntimeError(f\"GDB exit={proc.returncode}\\n{proc.stdout}{proc.stderr}\")"
+  },
+  {
+    "id": "sf25-lab-next",
+    "title": "沿架构图回到管理面",
+    "summary": "从 dppctl 的请求开始",
+    "symbol": "main()",
+    "detail": "共享计数器故障专题到此结束。第 26 章回到 UDP 9000，跟踪命令怎样变成请求、规则怎样安装以及一个包由谁处理。",
+    "file": "app/dppctl/main.c",
+    "start": "rc = build_request(argc - argument, argv + argument, &request);",
+    "end": "}"
+  }
+]

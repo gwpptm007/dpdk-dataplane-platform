@@ -60,6 +60,66 @@ static struct dppd_packet packet(unsigned int index)
         .l4_dst_port_be = (uint16_t)index};
 }
 
+/** 目的端口 index 命中规则 index + 1，丢弃前仍要按实际包长计数 */
+static void count_drop(struct dppd_software_backend *backend, struct dppd_software_count_batch *batch,
+    unsigned int index, uint32_t bytes)
+{
+    struct dppd_packet input = packet(index);
+    struct dppd_software_decision decision;
+    input.packet_len = bytes;
+    dppd_software_backend_decide_counted(backend, 0, &input, &decision, batch);
+    assert(decision.matched && decision.drop);
+}
+
+/** 检查满表时哪一个包触发提交，同时核对批次里和查询接口能看到的计数 */
+static void test_full_batch(void)
+{
+    const unsigned int capacity = DPPD_SOFTWARE_COUNT_BATCH_SIZE;
+    struct dppd_software_backend backend;
+    struct dppd_software_count_batch batch = {0};
+    assert(dppd_software_backend_init(&backend, capacity + 1) == 0);
+    assert(dppd_software_backend_worker_register(&backend, 0) == 0);
+    for (unsigned int i = 0; i <= capacity; ++i) {
+        struct dppd_rule rule = make_rule(i);
+        install(&backend, &rule);
+    }
+
+    /**
+     * 前 32 包各命中一条规则 → 刚好填满，尚未提交
+     * 第 33 包再次命中规则 1 → 合并到原项，仍占 32 项
+     * 第 34 包首次命中规则 33 → 提交前 32 项，新批次只留这一包
+     */
+    for (unsigned int i = 0; i < capacity; ++i)
+        count_drop(&backend, &batch, i, 64);
+    assert(batch.count == capacity);
+    for (unsigned int id = 1; id <= capacity; ++id)
+        expect_count(&backend, id, 1, 0, 0);
+
+    count_drop(&backend, &batch, 0, 96);
+    assert(batch.count == capacity);
+    expect_count(&backend, 1, 1, 0, 0);
+
+    count_drop(&backend, &batch, capacity, 128);
+    assert(batch.count == 1);
+    assert(batch.entries[0].hits == 1 && batch.entries[0].bytes == 128);
+    expect_count(&backend, 1, 1, 2, 64 + 96);
+    for (unsigned int id = 2; id <= capacity; ++id)
+        expect_count(&backend, id, 1, 1, 64);
+    expect_count(&backend, capacity + 1, 1, 0, 0);
+
+    dppd_software_count_batch_flush(&batch);
+    assert(batch.count == 0);
+    expect_count(&backend, capacity + 1, 1, 1, 128);
+    /** 空批次再提交一次，所有规则的计数都应保持不变 */
+    dppd_software_count_batch_flush(&batch);
+    expect_count(&backend, 1, 1, 2, 64 + 96);
+    for (unsigned int id = 2; id <= capacity; ++id)
+        expect_count(&backend, id, 1, 1, 64);
+    expect_count(&backend, capacity + 1, 1, 1, 128);
+    dppd_software_backend_worker_unregister(&backend, 0);
+    dppd_software_backend_fini(&backend);
+}
+
 struct reader {
     struct dppd_software_backend *backend;
     unsigned int id;
@@ -88,6 +148,8 @@ static void *read_packets(void *context)
 
 int main(void)
 {
+    test_full_batch();
+
     enum { RULES = 40 };
     struct dppd_software_backend backend;
     assert(dppd_software_backend_init(&backend, RULES) == 0);
@@ -109,7 +171,7 @@ int main(void)
     dppd_software_count_batch_flush(&batch);
     expect_count(&backend, 1, 1, 256, 25600);
 
-    /** 超过批次数量上限仍逐条保留 DROP 命中，字节数不能使用批次平均长度 */
+    /** 40 条规则各命中一次，逐条核对不同包长产生的字节增量 */
     for (unsigned int i = 0; i < RULES; ++i) {
         input = packet(i);
         dppd_software_backend_decide_counted(&backend, 0, &input, &decision, &batch);

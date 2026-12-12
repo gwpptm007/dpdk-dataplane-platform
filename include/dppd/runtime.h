@@ -42,17 +42,19 @@ struct dppd_worker {
     /** 实际选中的 NUMA 节点只用于诊断，负数表示拓扑未知 */
     int socket_id;
     /**
-     * queue_id 同时是 RX/TX queue 编号和软件 QSBR reader id。runtime 在启动前一次性
-     * 连续分配，运行中不得重新编号，否则 writer 将无法正确等待旧 snapshot 的 reader
+     * queue_id 决定各网口的收发队列，也是 QSBR 跟踪这个读者的编号
+     * 运行中改号会让写线程等错读者，旧规则表可能被提前释放
      */
     uint16_t queue_id;
-    /** 启动请求是否已成功提交，退出时据此等待对应 lcore 返回 */
+    /** 主线程独自维护，提交成功后置位，等对应 lcore 返回后清除 */
     bool launched;
-    /** 跨线程状态使用 release/acquire 传递，管理查询不直接访问 DPDK 的内部线程结构 */
+    /** 主线程先写 STARTING，worker 就绪后写 RUNNING，主线程可随时读取 */
     atomic_uint state;
-    /** 线程完成一轮收发后低频发布进度，管理线程据此识别仍存活但不前进的线程 */
+    /** 最近一次心跳的毫秒时间，队列空闲时也会更新 */
     atomic_uint_fast64_t heartbeat_ms;
+    /** 本 worker 累加各网口的计数，主线程逐项读取 */
     struct dppd_worker_stats stats;
+    /** 本 worker 按网口分别累计，数组下标是网口在 devices.ports 中的位置 */
     struct dppd_worker_stats port_stats[DPPD_MAX_PORTS];
 };
 
@@ -77,11 +79,11 @@ struct dppd_runtime {
     struct dppd_arp *arp;
     struct dppd_worker workers[DPPD_MAX_WORKERS];
     uint16_t nb_workers;
-    /** 停止请求只通知线程结束循环，不表示线程已经退出；释放共享资源前仍需等待 */
+    /** 主线程请求停止 → 各 worker 退出循环 → 主线程等所有任务返回后再清理 */
     atomic_bool stop_requested;
     /** 本次 pdump IPC 初始化是否成功，退出时据此注销，不表示已经开始捕获报文 */
     bool pdump_initialized;
-    bool workers_started;
+    bool workers_started; /** 主线程据此判断是否还有已提交的任务需要等待 */
     struct dppd_device_recovery device_recovery;
 };
 
@@ -105,7 +107,7 @@ int dppd_runtime_check_workers(const struct dppd_runtime *runtime);
 bool dppd_runtime_worker_stalled(const struct dppd_runtime *runtime, uint16_t worker, uint64_t now_ms);
 void dppd_runtime_request_stop(struct dppd_runtime *runtime);
 int dppd_runtime_wait(struct dppd_runtime *runtime);
-/** 通知所有 worker 停止并等待 EAL 收回任务。返回错误时，workers_started 表示是否仍有任务借用资源。 */
+/** 通知 worker 停止并返回等待结果，出错时用 workers_started 判断是否仍有任务未收回 */
 static inline int dppd_runtime_stop_workers(struct dppd_runtime *runtime)
 {
     dppd_runtime_request_stop(runtime);

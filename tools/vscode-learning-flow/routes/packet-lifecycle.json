@@ -1,0 +1,402 @@
+[
+  {
+    "id": "run73-start-eal",
+    "title": "从 dppd 的 main 进入",
+    "summary": "EAL 先解析自己的参数，剩下的交给程序",
+    "symbol": "main()",
+    "detail": "这一轮使用普通控制模式，两个网口 0、1，每口一个队列。第 14 章的受管模式会在后面提前分流。",
+    "file": "app/dppd/main.c",
+    "start": "eal_consumed = rte_eal_init(argc, argv);",
+    "end": "parse_result = dppd_config_parse(argc, argv, &config);"
+  },
+  {
+    "id": "run73-start-mode",
+    "title": "沿普通启动继续",
+    "summary": "本例没有传 --flow-state",
+    "symbol": "main()",
+    "detail": "flow_state_path 为空会跳过这个分支。假设没有旧规则，关闭路由和连接跟踪，用静态配对把 0 号口收到的包送到 1 号口。",
+    "file": "app/dppd/main.c",
+    "start": "if (config.flow_state_path[0] != '\\0') {",
+    "end": "rc = dppd_managed_run(&config, &managed_scope);"
+  },
+  {
+    "id": "run73-start-init",
+    "title": "先准备网口，再准备规则",
+    "summary": "主线程依次初始化 runtime 和 control",
+    "symbol": "main()",
+    "detail": "runtime 准备设备并收集拓扑。control 随后使用这份拓扑。先进入第一个调用，看看决定三个包走向的端口配对在哪里建立。",
+    "file": "app/dppd/main.c",
+    "start": "if (dppd_runtime_init(&runtime, &config) != 0)",
+    "end": "if (dppd_control_init(&control, &runtime.devices.topology, config.rule_capacity, NULL) != 0) {"
+  },
+  {
+    "id": "run73-start-pair",
+    "title": "哪一个 worker 负责这批包",
+    "summary": "每个网口的队列 0 都由 worker 0 轮询",
+    "symbol": "dppd_runtime_init()",
+    "detail": "queue_id 是队列编号，lcore_id 是执行任务的逻辑核编号。未启用路由时先建立端口配对，再初始化设备。",
+    "file": "lib/runtime/runtime.c",
+    "start": "for (uint16_t worker_index = 0; worker_index < cfg->nb_queues; ++worker_index) {",
+    "end": "rc = dppd_devices_init(&runtime->devices, cfg);"
+  },
+  {
+    "id": "run73-start-rx",
+    "title": "空缓冲区从哪里来",
+    "summary": "配置 RX 队列时传入 mbuf 池",
+    "symbol": "configure_port_queues()",
+    "detail": "pool 是接收队列的缓冲区来源。网口配置好以后，worker 还要等主线程提交收包任务才会开始读队列。",
+    "file": "lib/device/device.c",
+    "start": "rc = rte_eth_rx_queue_setup(port->port_id, queue, rx_desc, port->socket_id, &rx_conf, pool);",
+    "end": "rc = rte_eth_rx_queue_setup(port->port_id, queue, rx_desc, port->socket_id, &rx_conf, pool);"
+  },
+  {
+    "id": "run73-start-shared",
+    "title": "主线程和 worker 在哪里接上",
+    "summary": "把 control.software 的地址交给 runtime",
+    "symbol": "main()",
+    "detail": "启动时只需绑定一次。以后主线程更新这里的 active，worker 每次匹配都能从同一个对象取到当前规则快照。",
+    "file": "app/dppd/main.c",
+    "start": "dppd_runtime_set_software_backend(&runtime, &control.software);",
+    "end": "dppd_runtime_set_software_backend(&runtime, &control.software);"
+  },
+  {
+    "id": "run73-start-socket",
+    "title": "管理入口先于 worker 建立",
+    "summary": "能看到 socket 文件时，收包任务可能还没提交",
+    "symbol": "main()",
+    "detail": "先建立管理入口并注册信号。普通启动还要继续执行 dppd_runtime_start，运行中的主线程才会轮询命令。",
+    "file": "app/dppd/main.c",
+    "start": "if (dppd_management_start(&management, &control, &runtime.devices, &runtime, config.control_socket) != 0) {",
+    "end": "signal(SIGTERM, handle_signal);"
+  },
+  {
+    "id": "run73-start-submit",
+    "title": "准备完成，提交收包任务",
+    "summary": "普通启动到这里才调用 dppd_runtime_start",
+    "symbol": "main()",
+    "detail": "启动阶段只建立了一次规则表绑定。主线程发起 worker 任务后进入自己的管理循环，两个循环并行运行。",
+    "file": "app/dppd/main.c",
+    "start": "if (dppd_runtime_start(&runtime) != 0)",
+    "end": "goto cleanup_telemetry;"
+  },
+  {
+    "id": "run73-start-launch",
+    "title": "让 worker 开始工作",
+    "summary": "提交 dppd_worker_main 和这个 worker 的地址",
+    "symbol": "dppd_runtime_start()",
+    "detail": "主线程把函数和参数提交给选定的 lcore。提交成功后主线程会继续自己的循环。",
+    "file": "lib/runtime/runtime.c",
+    "start": "rc = rte_eal_remote_launch(dppd_worker_main, worker, worker->lcore_id);",
+    "end": "rc = rte_eal_remote_launch(dppd_worker_main, worker, worker->lcore_id);"
+  },
+  {
+    "id": "run73-start-running",
+    "title": "worker 何时算运行中",
+    "summary": "注册读者后写入心跳和 RUNNING",
+    "symbol": "dppd_worker_main()",
+    "detail": "读者注册成功后才声明 RUNNING。下面回到客户端，在 worker 已经就绪时发出规则安装命令。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (runtime->software_backend != NULL &&",
+    "end": "atomic_store_explicit(&worker->state, DPPD_WORKER_RUNNING, memory_order_release);"
+  },
+  {
+    "id": "run73-rule-args",
+    "title": "创建规则 20",
+    "summary": "acl-set 20 0 0 100 udp any any any 9000 drop count",
+    "symbol": "build_acl_request()",
+    "detail": "四个数依次表示规则 ID 20、安装网口 0、预期旧版本 0 和优先级 100。预期版本为 0 表示要求新建，acl-set 固定由软件匹配。",
+    "file": "app/dppctl/main.c",
+    "start": "if (parse_u64(argv[1], 1, UINT64_MAX, &rule->id) != 0 || parse_u64(argv[2], 0, UINT16_MAX - 1U, &port) != 0 ||",
+    "end": "rule->priority = (uint32_t)priority;"
+  },
+  {
+    "id": "run73-rule-actions",
+    "title": "为什么丢了还能计数",
+    "summary": "命令写 drop count，数组里先 COUNT 再 DROP",
+    "symbol": "build_filter_actions()",
+    "detail": "has_count 让程序先追加 COUNT，随后追加最终动作 DROP。这里构造规则，等 worker 收到匹配的包才实际计数。",
+    "file": "app/dppctl/main.c",
+    "start": "if (has_count) {",
+    "end": "rule->actions[rule->nb_actions].type = fate_type;"
+  },
+  {
+    "id": "run73-rule-client",
+    "title": "请求从客户端进入 dppd",
+    "summary": "dppctl 通过本机 socket 发出 request",
+    "symbol": "exchange()",
+    "detail": "发送后客户端等待响应。下一段在 dppd 的主线程执行，这两个进程通过 socket 交接。",
+    "file": "app/dppctl/main.c",
+    "start": "bytes = send(fd, request, sizeof(*request), MSG_NOSIGNAL);",
+    "end": "bytes = recv(fd, response, sizeof(*response), 0);"
+  },
+  {
+    "id": "run73-rule-poll",
+    "title": "回到正常运行的主循环",
+    "summary": "主线程处理管理请求，worker 继续收包",
+    "symbol": "main()",
+    "detail": "文件里另一处管理轮询属于恢复隔离分支。正常启动后走这里，处理完请求还会继续检查设备事件。",
+    "file": "app/dppd/main.c",
+    "start": "loop_error = dppd_runtime_check_workers(&runtime);",
+    "end": "loop_error = dppd_management_poll(&management);"
+  },
+  {
+    "id": "run73-rule-recv",
+    "title": "本次请求走哪个处理函数",
+    "summary": "收到完整请求后，普通模式走 dppd_management_handle",
+    "symbol": "dppd_management_poll()",
+    "detail": "这里的 server->flows 为空。dppd_management_handle 根据 operation 找到 RULE_APPLY 分支。",
+    "file": "lib/management/server.c",
+    "start": "received = recv(client, &request, sizeof(request), MSG_TRUNC);",
+    "end": "handled_rc = dppd_management_handle(server->control, server->devices, server->runtime, &request, &response);"
+  },
+  {
+    "id": "run73-rule-apply",
+    "title": "把规则、网口和预期版本交给控制面",
+    "summary": "RULE_APPLY 调用 dppd_control_apply",
+    "symbol": "dppd_management_handle()",
+    "detail": "本例要求在网口 0 新建规则 20。响应会带回安装结果和实际版本，worker 读取的匹配表在事务提交时发布。",
+    "file": "lib/management/server.c",
+    "start": "case DPPD_MANAGEMENT_RULE_APPLY:",
+    "end": "request->payload.apply.expected_generation, &response->payload.apply);"
+  },
+  {
+    "id": "run73-rule-plan",
+    "title": "从执行计划进入安装事务",
+    "summary": "规划决定发布软件表，run 执行回调",
+    "symbol": "control_apply_impl()",
+    "detail": "item 同时保存规则和计划。本例选择软件事务回调，成功提交时进入 transaction_commit，再调用 publish_locked。",
+    "file": "lib/control/control.c",
+    "start": "memset(&item, 0, sizeof(item));",
+    "end": "rc = dppd_transaction_run(&transaction, &backends);"
+  },
+  {
+    "id": "run73-rule-commit",
+    "title": "软件事务在哪里发布",
+    "summary": "提交回调把准备好的匹配表交给 publish_locked",
+    "symbol": "transaction_commit()",
+    "detail": "前面的规则计划选中软件执行。把规则 20 和计数器放进新表以后，publish_locked 构建查询表并发布。接着看 worker 会从哪里读到它。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "next->objects[i].rule = pending->rule;",
+    "end": "int publish_error = publish_locked(backend, next);"
+  },
+  {
+    "id": "run73-rule-publish",
+    "title": "规则从哪一行开始可见",
+    "summary": "把 active 换成含有规则 20 的新表",
+    "symbol": "publish_locked()",
+    "detail": "已拿到旧表的读者仍可完成匹配。假设命令成功后这批包才到达，期间没有别的更新，三个包都会查新表。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "previous = atomic_exchange_explicit(&backend->active, next, memory_order_release);",
+    "end": "previous = atomic_exchange_explicit(&backend->active, next, memory_order_release);"
+  },
+  {
+    "id": "run73-batch-rx",
+    "title": "这次取到 A、B、C",
+    "summary": "burst 上限 32，这次实际返回 3",
+    "symbol": "process_ingress()",
+    "detail": "三个普通 IPv4/UDP 包各 64 字节。A 到 9001，B 到 9000，C 到 9002。收到几个就处理几个，本次不等凑到 32 个。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t count = rte_eth_rx_burst(ingress->port_id, worker->queue_id, packets, worker->runtime->config.burst_size);",
+    "end": "process_batch(worker, ingress, packets, count, false, 0);"
+  },
+  {
+    "id": "run73-batch-parse",
+    "title": "从本批指针逐个解析",
+    "summary": "received 是收包数量，rx[i] 是当前 mbuf",
+    "symbol": "process_batch()",
+    "detail": "每个包各自解析、各自生成 decision。入口 RX 统计增加 3 个包，目的端口稍后用于规则匹配。",
+    "file": "lib/dataplane/worker.c",
+    "start": "delta.rx_packets = retry ? 0 : received;",
+    "end": "int parsed = dppd_packet_parse_mbuf(rx[i], &packet);"
+  },
+  {
+    "id": "run73-batch-decide",
+    "title": "不启用连接跟踪时走哪条路",
+    "summary": "从 routed_decide 进入 pipeline",
+    "symbol": "process_batch()",
+    "detail": "本例没有连接跟踪，直接进入 routed_decide。它把软件规则表地址和本批 COUNT 记录带给 dppd_pipeline_decide_counted。",
+    "file": "lib/dataplane/worker.c",
+    "start": "bool tracked = runtime->conntrack != NULL &&",
+    "end": "routed_decide(runtime, ingress->port_id, parsed, &packet, &decision, &rule_counts);"
+  },
+  {
+    "id": "run73-batch-pipeline",
+    "title": "从 worker 进入转发决策",
+    "summary": "传入当前包和这一批共用的计数记录",
+    "symbol": "routed_decide()",
+    "detail": "runtime->software_backend 指向启动时绑定的 control.software。pipeline 先查软件规则，只有没被丢弃的包才需要继续选出口。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_pipeline_decide_counted(&runtime->snapshot, runtime->software_backend, runtime->ipv4_router, ingress, parsed,",
+    "end": "packet, decision, counts);"
+  },
+  {
+    "id": "run73-batch-read",
+    "title": "一批包读几次 active",
+    "summary": "逐包取一次快照，同一个包的两种查询共用它",
+    "symbol": "dppd_software_backend_decide_counted()",
+    "detail": "A 和 C 没有命中。B 的 UDP 目的端口 9000 命中软件 ACL。active 就是前面主线程更新的指针。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "struct dppd_software_rule_object *selected = NULL;",
+    "end": "uint32_t exact_tag = dppd_exact_classify(snapshot_exact(active, backend->capacity), ingress_port, packet);"
+  },
+  {
+    "id": "run73-batch-count",
+    "title": "B 命中后先记 1 包、64 字节",
+    "summary": "COUNT 暂存到本批统计，DROP 设置标志",
+    "symbol": "dppd_software_backend_decide_counted()",
+    "detail": "这里按动作数组的顺序执行。B 只命中一次，drop 标志交给 pipeline，mbuf 还在 worker 手里。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "decision->matched = true;",
+    "end": "count_packet(selected->metrics, packet->packet_len, batch);"
+  },
+  {
+    "id": "run73-batch-drop",
+    "title": "返回的是 B 的处理决定",
+    "summary": "写入 DROP 和 DPPD_DROP_POLICY",
+    "symbol": "dppd_pipeline_decide_counted()",
+    "detail": "这里 return 只结束当前包的决定。回到 process_batch 后，按原因记录 rule_drops，再释放 B。",
+    "file": "lib/dataplane/pipeline.c",
+    "start": "dppd_software_backend_decide_counted(software_backend, ingress_port, packet, &software_decision, counts);",
+    "end": "return;"
+  },
+  {
+    "id": "run73-batch-free",
+    "title": "B 在这里归还，接着处理 C",
+    "summary": "continue 继续逐包循环",
+    "symbol": "process_batch()",
+    "detail": "B 的 mbuf 已归还。它没有占用发送数组的位置，释放 B 也不会跳过 C。",
+    "file": "lib/dataplane/worker.c",
+    "start": "/** 归还当前 mbuf，再进入逐包循环的下一轮 */",
+    "end": "continue;"
+  },
+  {
+    "id": "run73-batch-pair",
+    "title": "A 和 C 都选中出口 1",
+    "summary": "未命中丢弃规则，按入口 0 查静态配对",
+    "symbol": "dppd_pipeline_decide_counted()",
+    "detail": "本例未启用三层路由。端口配对表给出 1，成功写入 FORWARD 后，worker 还要确认出口可用。",
+    "file": "lib/dataplane/pipeline.c",
+    "start": "if (dppd_snapshot_lookup_peer(snapshot, ingress_port, &decision->egress_port) != 0) {",
+    "end": "decision->drop_reason = DPPD_DROP_NONE;"
+  },
+  {
+    "id": "run73-batch-queue",
+    "title": "发送数组为什么没有空位",
+    "summary": "rx[0] 和 rx[2] 连续排成 [A, C]",
+    "symbol": "process_batch()",
+    "detail": "每个出口有自己的 counts[index]。B 已释放，C 写入第 1 项。此时出口 1 的 count 为 2，两个 mbuf 都还归 worker。",
+    "file": "lib/dataplane/worker.c",
+    "start": "tx_lengths[index][counts[index]] = length;",
+    "end": "tx[index][counts[index]++] = rx[i];"
+  },
+  {
+    "id": "run73-tx-flush",
+    "title": "先汇总命中，再按出口提交",
+    "summary": "规则 20 的 COUNT 增加 1 包、64 字节",
+    "symbol": "process_batch()",
+    "detail": "命中数与发送成功数分开累计。规则 20 只命中过 B，A 和 C 能否发出去都不会改变它的计数。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_software_count_batch_flush(&rule_counts);",
+    "end": "&outputs[index]);"
+  },
+  {
+    "id": "run73-tx-send",
+    "title": "发送 2 个，驱动只收 1 个",
+    "summary": "sent = 1 表示驱动接管 A",
+    "symbol": "flush_egress()",
+    "detail": "驱动接收的是发送数组的前缀。成功提交后不能再访问 A 的 mbuf，统计字节数要使用入队时保存的长度。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t sent = rte_eth_tx_burst(egress->port_id, worker->queue_id, packets, count);",
+    "end": "output->tx_bytes += lengths[i];"
+  },
+  {
+    "id": "run73-tx-tail",
+    "title": "谁负责释放 C",
+    "summary": "packets + sent 指向发送数组第 1 项",
+    "symbol": "flush_egress()",
+    "detail": "sent 为 1 时只释放 C。若为 0，A、C 都要释放。若为 2，两个都交给驱动。B 在前面已经释放，不参与这里的计算。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (sent < count) {",
+    "end": "free_packets(packets + sent, (uint16_t)(count - sent));"
+  },
+  {
+    "id": "run73-tx-stats",
+    "title": "用统计对齐三个包",
+    "summary": "入口丢 B，出口丢 C，驱动接管 A",
+    "symbol": "process_batch()",
+    "detail": "本例入口 rx_packets 增 3，rule_drops 和 policy_drops 都记到同一个 B。出口 tx_packets 与 tx_queue_drops 各增 1。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_stats_add(&worker->port_stats[ingress - runtime->devices.ports], &delta);",
+    "end": "dppd_stats_add(&worker->stats, &delta);"
+  },
+  {
+    "id": "run73-stop-safe",
+    "title": "一轮结束时报告安全点",
+    "summary": "读者已用完旧表，仍会进入下一轮收包",
+    "symbol": "dppd_worker_main()",
+    "detail": "安全点供 QSBR 判断旧表能否回收。要让 worker 结束整个任务，还要由主线程发出停止请求并等待。",
+    "file": "lib/dataplane/worker.c",
+    "start": "for (i = 0; i < runtime->devices.nb_ports; ++i)",
+    "end": "dppd_ipv4_router_reader_quiescent(runtime->ipv4_router, worker->queue_id);"
+  },
+  {
+    "id": "run73-stop-main",
+    "title": "主线程收到停止信号",
+    "summary": "停止受理命令，然后请求 worker 停止",
+    "symbol": "main()",
+    "detail": "正常退出时，Ctrl+C 使主循环结束，先关闭管理入口，再调用 dppd_runtime_stop_workers。这个函数返回后才汇总运行统计。",
+    "file": "app/dppd/main.c",
+    "start": "if (dppd_runtime_stop_workers(&runtime) != 0)",
+    "end": "dppd_runtime_stats_dump(&runtime);"
+  },
+  {
+    "id": "run73-stop-request",
+    "title": "为什么请求和等待分两步",
+    "summary": "request_stop 写标记，wait 负责收回任务",
+    "symbol": "dppd_runtime_stop_workers()",
+    "detail": "写入 stop_requested 时，worker 可能还在处理最后一批。下一步先看 worker 退出循环后做了什么。",
+    "file": "include/dppd/runtime.h",
+    "start": "static inline int dppd_runtime_stop_workers(struct dppd_runtime *runtime)",
+    "end": "return dppd_runtime_wait(runtime);"
+  },
+  {
+    "id": "run73-stop-return",
+    "title": "worker 停止查表并注销读者",
+    "summary": "先注销、写 STOPPED，再返回",
+    "symbol": "dppd_worker_main()",
+    "detail": "STOPPED 由工作函数自己写入，执行到这里还没 return。确认任务返回需要回到主线程看 wait_lcore。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_ipv4_router_reader_unregister(runtime->ipv4_router, worker->queue_id);",
+    "end": "return 0;"
+  },
+  {
+    "id": "run73-stop-wait",
+    "title": "主线程怎样确认任务已返回",
+    "summary": "只等待 launched 的任务，逐个取得返回值",
+    "symbol": "dppd_runtime_wait()",
+    "detail": "成功等到工作函数返回后清除 launched。若在等待前超时，尚未返回的任务可能仍在使用资源。",
+    "file": "lib/runtime/runtime.c",
+    "start": "while (runtime->config.worker_timeout_ms != 0 && rte_eal_get_lcore_state(worker->lcore_id) == RUNNING) {",
+    "end": "runtime->workers_started = false;"
+  },
+  {
+    "id": "run73-stop-clean",
+    "title": "正常退出时按依赖释放",
+    "summary": "清理规则、运行资源，最后清理 EAL",
+    "symbol": "main()",
+    "detail": "正常停止后先注销遥测并清理控制对象。runtime_destroy 负责协议资源和设备，下面进入其中的设备清理步骤。",
+    "file": "app/dppd/main.c",
+    "start": "cleanup_telemetry:",
+    "end": "if (rte_eal_cleanup() != 0 && rc == EXIT_SUCCESS)"
+  },
+  {
+    "id": "run73-stop-pool",
+    "title": "为什么要先关网口再释放池",
+    "summary": "A 已交给驱动，释放池前必须确认所有网口关闭",
+    "symbol": "dppd_devices_stop()",
+    "detail": "有网口未确认关闭时保留池。成功路径释放各个池后返回 main，最后执行 rte_eal_cleanup。下一阶段从 RX 队列怎样得到空缓冲区开始。",
+    "file": "lib/device/device.c",
+    "start": "if (!all_closed)",
+    "end": "rte_mempool_free(devices->pools[socket_id]);"
+  }
+]

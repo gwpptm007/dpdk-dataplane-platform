@@ -27,15 +27,13 @@ static int backend_valid(const struct dppd_transaction_backend *backend)
 }
 
 /**
- * 从后往前清理本次事务的条目，具体释放或删除操作由所选的软件规则或网卡规则操作函数执行
- * commit_attempts 是已尝试提交的条目数，包含提交失败的那条
+ * 逆序撤销已占用的资源，记录首个清理错误并继续处理其余条目
+ * commit_attempts 包含提交失败的那条，之后的条目可能已准备好但尚未提交
  *
  * 软件示例：R1 已发布，R2 提交失败但未发布，R3 只完成准备
  *   R3 → 释放准备记录
  *   R2 → 释放准备记录
  *   R1 → 删除已发布版本，再释放准备记录
- *
- * 本函数无返回值，清理全部成功时设为 ROLLED_BACK，否则设为 FAILED 并记录首个清理错误
  */
 static void rollback_items(struct dppd_transaction *transaction, const struct dppd_transaction_backends *backends,
     uint32_t commit_attempts)
@@ -64,11 +62,10 @@ static void rollback_items(struct dppd_transaction *transaction, const struct dp
         backend = backend_for(backends, item->plan.backend);
         /** R2 提交失败时 commit_attempts = 2：下标 0、1 为 true，下标 2 为 false */
         commit_was_attempted = i < commit_attempts;
-        /** 软件计划选择 .rollback = software_backend.c 的 transaction_rollback，token 转交原 pending 地址 */
+        /** token 指向准备阶段留下的资源，软件规则传回临时记录，网卡规则传回对象槽位 */
         rc = backend->rollback(backend->context, item, item->backend_token, commit_was_attempted);
         if (rc == 0)
             item->state = DPPD_TRANSACTION_ITEM_ROLLED_BACK;
-        /** 保留第一个清理错误，同时继续尝试清理其余条目，便于上层判断是否必须隔离 */
         else if (transaction->rollback_code == 0) {
             transaction->rollback_code = rc;
             transaction->rollback_item = i;
@@ -137,12 +134,11 @@ int dppd_transaction_run(struct dppd_transaction *transaction, const struct dppd
 
     transaction->state = DPPD_TRANSACTION_VALIDATING;
     /**
-     * 校验所选规则处理方式支持的能力，以及规则和计划的 ID、版本是否一致
-     * 此阶段不占用规则安装所需资源，失败时无需回滚
+     * 先校验整批规则，再为每条规则准备资源
+     * 100 校验通过 → 101 校验失败 → 直接返回，100 还没占用槽位
      */
     for (i = 0; i < transaction->nb_items; ++i) {
         struct dppd_transaction_item *item = &transaction->items[i];
-        /** 本例 plan.backend = SOFTWARE → backends.software → software_backend.c 中的各阶段函数 */
         const struct dppd_transaction_backend *backend = backend_for(backends, item->plan.backend);
 
         if (item->rule.id == 0 || item->plan.rule_id != item->rule.id ||
@@ -151,7 +147,6 @@ int dppd_transaction_run(struct dppd_transaction *transaction, const struct dppd
         else if (!backend_valid(backend))
             rc = -ENOTSUP;
         else
-            /** 调用所选规则处理方式的校验函数，软件计划进入 software_backend.c 的 transaction_validate */
             rc = backend->validate(backend->context, item);
         if (rc != 0) {
             item->state = DPPD_TRANSACTION_ITEM_FAILED;
@@ -175,15 +170,12 @@ int dppd_transaction_run(struct dppd_transaction *transaction, const struct dppd
         const struct dppd_transaction_backend *backend = backend_for(backends, item->plan.backend);
 
         /**
-         * 软件规则安装函数的指针从初始化到调用：
-         *   control.c：backends.software = dppd_software_transaction_backend(&service->software)
-         *     → 接口保存 context = &service->software、prepare = transaction_prepare
-         *     → backend_for 返回 &backends->software
-         *     → 下面的调用进入 software_backend.c 的 transaction_prepare
+         * backend_for 按安装计划选择回调，两个文件各有自己的 transaction_prepare
+         * 软件规则 → backends.software.prepare → software_backend.c
+         * 网卡规则 → backends.rte_flow.prepare → rte_flow_backend.c
          *
-         * backend 指向操作接口，backend->context 指向software_backend.c 管理软件规则的结构
-         * item 原样传入，&item->backend_token 让回调把资源凭据写回事务条目
-         * 选择向网卡下发规则时，同一调用语句使用 rte_flow 接口中保存的函数地址
+         * context 指向所选实现的管理对象，回调通过 backend_token 返回预留资源
+         * 例如网卡规则 100 和 101 共用一个计数器，各自预留槽位后引用数为 2
          */
         rc = backend->prepare(backend->context, item, &item->backend_token);
         if (rc != 0) {
@@ -215,9 +207,8 @@ int dppd_transaction_run(struct dppd_transaction *transaction, const struct dppd
             transaction->failure_stage = DPPD_RULE_STAGE_COMMIT;
             transaction->failure_item = i;
             /**
-             * 提交失败也可能留下资源，当前条目必须纳入回滚
-             * 单条示例 i = 0：commit_attempts = 1，回滚后仍返回原来的提交错误
-             * 清理若也失败，另存到 transaction->rollback_code，交给控制层决定是否隔离
+             * 100 已创建，101 创建失败 → i = 1，已尝试提交 2 条
+             * 先清理 101 的资源，再撤销 100，仍返回 101 的创建错误
              */
             rollback_items(transaction, backends, i + 1U);
             return rc;

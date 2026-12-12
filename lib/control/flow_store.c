@@ -18,7 +18,7 @@
 struct dppd_flow_store {
     pthread_mutex_t lock;
     char *path;
-    int guard;
+    int guard; /** 状态文件旁的 .lock 描述符，随 store 关闭 */
     struct dppd_flow_state *state;
     struct dppd_flow_service_entry *scratch;
     struct dppd_admission *admission;
@@ -198,7 +198,7 @@ static int snapshot(struct dppd_flow_store *s)
     s->state->revision = revision;
     return 0;
 }
-/** 收齐已完成的回执，把规则和回执写入同一份配置，成功后更新已保存版本 */
+/** 收齐回执并保存当前规则，写盘成功才推进 durable_revision */
 static int flush(struct dppd_flow_store *s)
 {
     (void)collect_requests(s);
@@ -227,7 +227,7 @@ static int flush(struct dppd_flow_store *s)
     return rc;
 }
 
-/** 逆序回收服务、队列、模板和共享对象，任何失败都保留实例和写锁供下一次关闭重试 */
+/** 先收尾当前任务，再分批删规则，最后释放队列、模板和共享对象 */
 static int teardown(struct dppd_flow_store *s)
 {
     struct dppd_flow_job_result result;
@@ -453,15 +453,15 @@ static int build(struct dppd_flow_store *s, const struct dppd_flow_store_runtime
                 const struct dppd_flow_state_rule *entry = &s->state->rules[offset];
                 if (entry->queue != q)
                     continue;
-                /** 用文件中的表标识找到本次启动创建的表 */
+                /** 用文件里的表键找到新建的表，规则和版本原样传入 */
                 int t = table_slot(s, entry->table_key);
                 requests[count++] = (struct dppd_async_flow_create_request){s->tables[t], entry->rule};
             }
             if (count == 0)
                 continue;
             /**
-             * 提交成功 → 拿到任务编号 → 等待本批结果
-             * 等待成功且 applied 为真 → 继续下一批
+             * 提交重放 → 等待本批结果 → 成功后再提交下一批
+             * 软件匹配表在全部批次成功后统一发布
              */
             rc = dppd_flow_service_replay_submit(s->service, q, requests, count, now_ns(), &s->internal_job);
             if (rc != 0)
@@ -473,7 +473,7 @@ static int build(struct dppd_flow_store *s, const struct dppd_flow_store_runtime
                 return rc != 0 ? rc : result.status;
         }
     }
-    /** 软件模式在所有批次重放完成后统一构建并发布匹配表 */
+    /** 全部批次成功后，用恢复出的规则一次构建并发布软件匹配表 */
     return dppd_flow_service_replay_end(s->service);
 }
 
@@ -545,7 +545,7 @@ int dppd_flow_store_open(const char *path, const struct dppd_flow_store_runtime 
         }
     }
     if (rc == 0 && state->requests != NULL) {
-        /** 读取到 PENDING → 写成 DONE/-ECANCELED；读取到 DONE → 保留原结果 */
+        /** 重启发现 PENDING → 写回 DONE 和 -ECANCELED，原有 DONE 回执保持不变 */
         bool changed = false;
         for (uint32_t i = 0; i < DPPD_REQUEST_RECEIPTS; ++i) {
             struct dppd_flow_request_result *receipt = &state->requests->receipts[i].result;
@@ -559,6 +559,7 @@ int dppd_flow_store_open(const char *path, const struct dppd_flow_store_runtime 
         if (changed)
             rc = dppd_flow_state_write(s->path, s->guard, s->state);
     }
+    /** 清理完成 → 释放写锁并返回原错误，清理受阻 → 保留实例和写锁并返回 -EUCLEAN */
     if (rc != 0) {
         int cleanup = teardown(s);
         if (cleanup == 0) {
@@ -576,7 +577,6 @@ int dppd_flow_store_open(const char *path, const struct dppd_flow_store_runtime 
     *output = s;
     return 0;
 }
-
 int dppd_flow_store_close(struct dppd_flow_store **output)
 {
     if (output == NULL || *output == NULL)
@@ -632,6 +632,7 @@ int dppd_flow_store_config(struct dppd_flow_store *s, struct dppd_flow_state_con
     return 0;
 }
 
+/** 用当前网口核对已保存的绑定，首次启用时建表并保存，成功返回 0，失败返回负错误码 */
 int dppd_flow_store_routing_bind(struct dppd_flow_store *s, const struct dppd_routing_binding *bindings, uint16_t count)
 {
     if (s == NULL || bindings == NULL || count == 0 || count > DPPD_MAX_PORTS)
@@ -653,8 +654,11 @@ int dppd_flow_store_routing_bind(struct dppd_flow_store *s, const struct dppd_ro
         rc = -ENOTSUP;
     if (rc != 0)
         goto done;
+    /**
+     * 已有绑定 → 先比数量，再逐条查找，顺序可变，数量不同或找不到原记录返回 -ESTALE
+     * 首次绑定 → 确认包含规则安装口，再创建路由器并写入文件
+     */
     if (s->state->routing != NULL) {
-        /** 重启时按身份逐项匹配，调用者改变端口排列不能改变原来的绑定关系 */
         const struct dppd_flow_routing_state *old = s->state->routing;
         if (old->binding_count != count) {
             rc = -ESTALE;
@@ -702,7 +706,7 @@ int dppd_flow_store_routing_bind(struct dppd_flow_store *s, const struct dppd_ro
     }
     s->state->routing = next;
     next = NULL;
-    /** 启用模式也属于持久配置变更，保存失败时保留 dirty，不能启动报文线程 */
+    /** 首次保存失败时保留 dirty，阻止 worker 启动 */
     rc = flush(s);
     if (rc != 0)
         rc = -EUCLEAN;
@@ -1160,7 +1164,7 @@ int dppd_flow_store_submit(struct dppd_flow_store *s, uint32_t queue, const stru
     pthread_mutex_unlock(&s->lock);
     return rc;
 }
-
+/** 将每条新规则与 expected[i] 的旧版本配对，受理成功返回 0 并写入任务 ID */
 int dppd_flow_store_update(struct dppd_flow_store *s, uint32_t queue, const struct dppd_flow_state_rule *rules,
     const uint64_t *expected, uint32_t count, uint64_t now, struct dppd_flow_job_id *job)
 {
@@ -1193,7 +1197,7 @@ int dppd_flow_store_remove(struct dppd_flow_store *s, uint32_t queue, const stru
     pthread_mutex_unlock(&s->lock);
     return rc;
 }
-
+/** 推进任务 → 规则版本变化或有待写回执时保存 → 保存失败时返回错误 */
 int dppd_flow_store_process(struct dppd_flow_store *s, uint64_t now, uint32_t budget)
 {
     if (s == NULL)
@@ -1837,7 +1841,7 @@ int dppd_flow_store_request(struct dppd_flow_store *s, const struct dppd_flow_re
         rc = -ENOSPC;
         goto done;
     }
-    /** 只有请求确实能够登记时才升级文件，旧文件不会因为过期序号或满账本被无意改版 */
+    /** 选好回执槽位后再补齐配置块，避免被拒绝的请求改变文件格式 */
     if (request->operation == DPPD_FLOW_REQUEST_ND6_REPLACE && s->state->nd6 == NULL) {
         s->state->nd6 = calloc(1, sizeof(*s->state->nd6));
         if (s->state->nd6 == NULL) {
@@ -1845,7 +1849,7 @@ int dppd_flow_store_request(struct dppd_flow_store *s, const struct dppd_flow_re
             goto done;
         }
     }
-    /** 只有请求确实能够登记时才升级文件，旧文件不会因为过期序号或满账本被无意改版 */
+    /** 即使 ARP 策略尚未生效，写入 PENDING 回执时也要有对应的配置块 */
     if (request->operation == DPPD_FLOW_REQUEST_ARP_REPLACE && s->state->arp == NULL) {
         s->state->arp = calloc(1, sizeof(*s->state->arp));
         if (s->state->arp == NULL) {

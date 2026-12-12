@@ -30,14 +30,1200 @@
         "steps": ["health", "telemetry"]
       }
     ],
-    "related": ["project-review", "acl", "packet", "online", "lifecycle", "conntrack", "hardware-rules", "ipv4-arp", "packet-stats", "tunnel"]
+    "related": ["udp-path", "count-error", "linux-debug", "packet-lifecycle", "rx-buffer", "tx-pool-rss", "burst-cost", "count-debug", "flow-query", "transfer-review", "transfer-rollback", "process-replay", "startup-isolation", "shared-recovery", "shared-retry", "shared-faults", "project-review", "acl", "packet", "online", "lifecycle", "conntrack", "hardware-rules", "ipv4-arp", "packet-stats", "tunnel", "memory-dma", "pmd-io", "multicore", "throughput", "nic-proof", "rule-inspect"]
+  },
+  {
+    "id": "packet-lifecycle",
+    "title": "7.3 从启动到退出看三个包的去向",
+    "heading": "收到 3 个包，驱动只接收 1 个，另外两个去了哪里？",
+    "example": "网口 0 → 1 · A 到 9001 · B 到 9000 · C 到 9002",
+    "answer": "规则 20 只丢弃 B。A 和 C 进入同一个发送数组，驱动接管 A 后，worker 还要释放 C。",
+    "phases": [
+      {
+        "title": "启动与就绪",
+        "lead": "普通模式，网口 0 与 1 配对，每口一个队列，burst 上限 32",
+        "steps": ["run73-start-eal", "run73-start-mode", "run73-start-init", "run73-start-pair", "run73-start-rx", "run73-start-shared", "run73-start-socket", "run73-start-submit", "run73-start-launch", "run73-start-running"],
+        "handover": "worker 运行后，客户端提交一条规则"
+      },
+      {
+        "title": "在线装规则",
+        "lead": "dppctl acl-set 20 0 0 100 udp any any any 9000 drop count",
+        "steps": ["run73-rule-args", "run73-rule-actions", "run73-rule-client", "run73-rule-poll", "run73-rule-recv", "run73-rule-apply", "run73-rule-plan", "run73-rule-commit", "run73-rule-publish"],
+        "handover": "命令成功，主线程与 worker 通过同一个 active 交接"
+      },
+      {
+        "title": "RX 收到三个",
+        "lead": "三个包各 64 字节。先看 B 为什么被丢弃，再看 A、C 如何进入同一发送数组",
+        "steps": ["run73-batch-rx", "run73-batch-parse", "run73-batch-decide", "run73-batch-pipeline", "run73-batch-read", "run73-batch-count", "run73-batch-drop", "run73-batch-free", "run73-batch-pair", "run73-batch-queue"],
+        "handover": "RX 收了 3 个，出口 1 只排了 2 个"
+      },
+      {
+        "title": "驱动接管一个",
+        "lead": "出口 1 向驱动提交 [A, C]。本轮假设 sent = 1",
+        "steps": ["run73-tx-flush", "run73-tx-send", "run73-tx-tail", "run73-tx-stats"],
+        "handover": "A 交给驱动，B、C 分别在规则和发送环节释放"
+      },
+      {
+        "title": "退出与回收",
+        "lead": "先完成本轮收发，再让主线程收到退出信号，沿正常停止路径清理",
+        "steps": ["run73-stop-safe", "run73-stop-main", "run73-stop-request", "run73-stop-return", "run73-stop-wait", "run73-stop-clean", "run73-stop-pool"],
+        "handover": "15.1 三个包怎样从网卡进入程序"
+      }
+    ],
+    "related": ["rx-buffer", "tx-pool-rss", "lifecycle", "online", "packet", "project-review", "managed-release"]
+  },
+  {
+    "id": "rx-buffer",
+    "title": "15.1 三个包怎样从网卡进入程序",
+    "heading": "网卡写完了三个包，为什么这次只拿到 A？",
+    "example": "网口 0 · RX 0 · A、B、C 各 64 字节 · 最多取 32 个",
+    "answer": "在 ixgbe 单段示例中，驱动给 A 换上空缓冲区，轮到 B 却申请失败。本次只交出 A，B 还在槽位中，C 尚未检查。",
+    "phases": [
+      {
+        "title": "从收包调用找入口",
+        "lead": "沿用 7.3 的三个 UDP 包，先对照网口、队列和收包上限",
+        "steps": ["rx15-call-input", "rx15-call-size", "rx15-call-worker", "rx15-call-devices"],
+        "handover": "回到启动阶段，追踪 RX 队列使用的内存"
+      },
+      {
+        "title": "网口怎样准备接收内存",
+        "lead": "网口 0、1 同在 NUMA 节点 0，各有一条 RX 队列",
+        "steps": ["rx15-pool-socket", "rx15-pool-create", "rx15-pool-pass", "rx15-pool-plan", "rx15-pool-request", "rx15-pool-adjust", "rx15-pool-setup"],
+        "handover": "队列准备完毕，网口启动后就能接收数据"
+      },
+      {
+        "title": "网卡写入，驱动交出指针",
+        "lead": "以 ixgbe 单段路径为例。M0 和 M1 是两个缓冲区，A 是报文",
+        "steps": ["rx15-give-start", "rx15-give-poll", "rx15-give-burst", "rx15-give-stock"],
+        "handover": "演示只交出了 A，回到 C 代码核对有效范围"
+      },
+      {
+        "title": "worker 到底读几个包",
+        "lead": "对比只交出 A 和交出 A、B、C，再看一个跨段包",
+        "steps": ["rx15-read-return", "rx15-read-limit", "rx15-read-chain", "rx15-read-policy", "rx15-read-next"],
+        "handover": "15.2 发送返回后，谁把 mbuf 还给池"
+      }
+    ],
+    "related": ["tx-pool-rss", "packet-lifecycle", "packet", "architecture", "lifecycle", "memory-dma", "pmd-io"]
+  },
+  {
+    "id": "tx-pool-rss",
+    "title": "15.2～15.6 从发送回收到多队列分流",
+    "heading": "A 回到哪个池，下一个包又由谁处理？",
+    "example": "发送 [A, C] → 缓冲区归还 → 两个工作核 → 双队列分流测试",
+    "answer": "驱动接管 A 后负责回收，worker 释放未接管的 C。接收池按网口所在节点选择，RSS 决定包进哪条队列，worker 轮询分给自己的队列。",
+    "phases": [
+      {
+        "title": "15.2 发送返回后，谁把 mbuf 还给池",
+        "lead": "B 已被规则丢弃。提交 [A, C]，假设驱动只接管 A",
+        "steps": ["io15-tx-array", "io15-tx-pass", "io15-tx-before", "io15-tx-burst", "io15-tx-bytes", "io15-tx-tail", "io15-tx-return"],
+        "handover": "15.3 池里还有多少可用的 mbuf"
+      },
+      {
+        "title": "15.3 池里还有多少可用的 mbuf",
+        "lead": "每包各占一个 mbuf，两个网口各有一条 RX 队列",
+        "steps": ["io15-pool-cap", "io15-pool-share", "io15-pool-fill", "io15-pool-guard", "io15-pool-count"],
+        "handover": "15.4 两条队列怎样选出两个工作核"
+      },
+      {
+        "title": "15.4 两条队列怎样选出两个工作核",
+        "lead": "把两个网口分到不同节点，每口改为两条 RX 和两条 TX 队列",
+        "steps": ["io15-numa-port", "io15-numa-call", "io15-numa-cap", "io15-numa-score", "io15-numa-best", "io15-numa-queue", "io15-numa-run"],
+        "handover": "15.5 RSS 怎样把包分给不同的 worker"
+      },
+      {
+        "title": "15.5 RSS 怎样把包分给不同的 worker",
+        "lead": "选核决定谁轮询队列，RSS 决定包进入哪条队列",
+        "steps": ["io15-rss-limit", "io15-rss-mask", "io15-rss-mode", "io15-rss-config", "io15-rss-index", "io15-rss-worker", "io15-rss-rx"],
+        "handover": "15.6 怎样确认两条 RX 队列都在收包"
+      },
+      {
+        "title": "15.6 怎样确认两条 RX 队列都在收包",
+        "lead": "从示例索引回到项目的独立测试程序，检查每条流的收包记录",
+        "steps": ["io15-check-count", "io15-check-setup", "io15-check-poll", "io15-check-flow", "io15-check-hash", "io15-check-result"],
+        "handover": "16.1 批量收包能省下多少次调用"
+      }
+    ],
+    "related": ["burst-cost", "rx-buffer", "packet-lifecycle", "packet", "architecture", "packet-stats", "memory-dma", "pmd-io", "multicore"]
+  },
+  {
+    "id": "burst-cost",
+    "title": "16.1～16.6 从 33 个包看批处理开销",
+    "heading": "上限从 16 改成 32，到底少做了什么？",
+    "example": "33 个包已到齐 · 11 个 B 丢弃 · A 和 C 共转发 22 个",
+    "answer": "两种上限都解析 33 次。每次尽量取满时，少做一批就少了一轮收发统计。若每轮只到一个包，两种上限都要收 33 次。",
+    "phases": [
+      {
+        "title": "16.1 批量收包能省下多少次调用",
+        "lead": "网口 0 的 RX 0，A、B、C 重复 11 次，每包 64 字节",
+        "steps": ["perf16-rx-port", "perf16-rx-limit", "perf16-rx-call", "perf16-rx-empty", "perf16-rx-arrival"],
+        "handover": "16.2 哪些工作逐包做，哪些按批做"
+      },
+      {
+        "title": "16.2 哪些工作逐包做，哪些按批做",
+        "lead": "规则 20 只丢弃 B，A、C 都走出口 1，假设驱动全部接管",
+        "steps": ["perf16-work-loop", "perf16-work-rule", "perf16-work-array", "perf16-work-egress", "perf16-work-none", "perf16-work-compare"],
+        "handover": "16.3 同一条规则命中 11 次，COUNT 写几次"
+      },
+      {
+        "title": "16.3 同一条规则命中 11 次，COUNT 写几次",
+        "lead": "先跟着第一个 B，再看后面 10 个 B 怎样合并",
+        "steps": ["perf16-rule-local", "perf16-rule-enter", "perf16-rule-kind", "perf16-rule-merge", "perf16-rule-full", "perf16-rule-flush", "perf16-rule-boundary"],
+        "handover": "16.4 缓存行对齐后，为什么仍有写入成本"
+      },
+      {
+        "title": "16.4 缓存行对齐后，为什么仍有写入成本",
+        "lead": "把规则计数和两个网口的收发统计分别算一遍",
+        "steps": ["perf16-cache-port", "perf16-cache-fields", "perf16-cache-write", "perf16-cache-private", "perf16-cache-align"],
+        "handover": "16.5 并发读统计，为什么数字会暂时对不上"
+      },
+      {
+        "title": "16.5 并发读统计，为什么数字会暂时对不上",
+        "lead": "从 worker 写入统计，接到管理线程按字段读取",
+        "steps": ["perf16-read-total", "perf16-read-query", "perf16-read-sample", "perf16-read-check", "perf16-read-time"],
+        "handover": "16.6 怎样用对照实验定位开销"
+      },
+      {
+        "title": "16.6 怎样用对照实验定位开销",
+        "lead": "用 33 个内存样本测 CPU 开销，分别改变批量上限和统计写入频率",
+        "steps": ["perf16-lab-input", "perf16-lab-work", "perf16-lab-compare", "perf16-lab-publish", "perf16-lab-timer", "perf16-lab-verify", "perf16-lab-samples", "perf16-lab-result"],
+        "handover": "17.1 给 COUNT 满表边界补一条回归测试"
+      }
+    ],
+    "related": ["count-debug", "tx-pool-rss", "packet-stats", "packet", "architecture", "multicore", "throughput"]
+  },
+  {
+    "id": "count-debug",
+    "title": "17.1～17.6 独立开发与调试",
+    "heading": "表满了，第几个包才需要提交？",
+    "example": "32 条规则各 64 字节 · 规则 1 再命中 96 字节 · 规则 33 首次命中 128 字节",
+    "answer": "第 33 包能合并到原项，第 34 包才需要新位置。临时副本提前提交也能得到相同的最终计数。新增断言在第 33 包后就能捕获错误。",
+    "phases": [
+      {
+        "title": "17.1 给 COUNT 满表边界补一条回归测试",
+        "lead": "从 worker 的批末提交往回找，为什么 40 条规则的计数全对也可能漏检？",
+        "steps": ["dbg17-entry-end", "dbg17-entry-mid", "dbg17-entry-old", "dbg17-entry-main"],
+        "handover": "17.2 怎样构造刚好填满的批次"
+      },
+      {
+        "title": "17.2 怎样构造刚好填满的批次",
+        "lead": "32 个不同的对象填满本地表，第 33 个对象留到后面再用",
+        "steps": ["dbg17-input-limit", "dbg17-input-setup", "dbg17-input-rule", "dbg17-input-call", "dbg17-input-fill", "dbg17-input-query"],
+        "handover": "17.3 第 33 包和第 34 包分别检查什么"
+      },
+      {
+        "title": "17.3 第 33 包和第 34 包分别检查什么",
+        "lead": "先让规则 1 再命中一次，再让规则 33 首次命中",
+        "steps": ["dbg17-check-repeat", "dbg17-check-action", "dbg17-check-merge", "dbg17-check-new", "dbg17-check-flush", "dbg17-check-verify", "dbg17-check-empty"],
+        "handover": "17.4 为什么只看最终计数会漏掉错误"
+      },
+      {
+        "title": "17.4 为什么只看最终计数会漏掉错误",
+        "lead": "只在临时副本中交换判断顺序，对照五个停点",
+        "steps": ["dbg17-fault-copy", "dbg17-fault-state", "dbg17-fault-end", "dbg17-fault-stop"],
+        "handover": "17.5 用 GDB 找到提前提交的那个包"
+      },
+      {
+        "title": "17.5 用 GDB 找到提前提交的那个包",
+        "lead": "第 99 行发现项数异常，用两处断点确认是哪个包触发了提交",
+        "steps": ["dbg17-gdb-line", "dbg17-gdb-repeat", "dbg17-gdb-stack", "dbg17-gdb-current", "dbg17-gdb-early"],
+        "handover": "17.6 怎样验证回归测试有效"
+      },
+      {
+        "title": "17.6 怎样验证回归测试有效",
+        "lead": "同一组输入跑四次，既要保留正确的行为，也要识别临时制造的错误",
+        "steps": ["dbg17-proof-base", "dbg17-proof-run", "dbg17-proof-log", "dbg17-proof-limit", "dbg17-proof-native", "dbg17-proof-next"],
+        "handover": "18.1 同一条 COUNT 查询怎样走到网卡"
+      }
+    ],
+    "related": ["flow-query", "count-error", "burst-cost", "hardware-rules", "architecture"]
+  },
+  {
+    "id": "flow-query",
+    "title": "18.1～18.8 深入网卡卸载",
+    "heading": "COUNT 增加，能证明网卡转发成功吗？",
+    "example": "查一个规则版本 · 读两个有效位 · 核对三份证据",
+    "answer": "计数增加说明这条规则被命中。要确认报文送达且绕过 worker，还要对照同一窗口的外部收发记录、线程状态和 worker 统计。",
+    "phases": [
+      {
+        "title": "18.1 同一条 COUNT 查询怎样走到网卡",
+        "lead": "沿 dppctl count 1003 any 跟到上一章末尾的查询分支",
+        "steps": ["off18-ask-cmd", "off18-ask-service", "off18-ask-version", "off18-ask-branch", "off18-ask-fake"],
+        "handover": "18.2 规则 ID 怎样找到驱动句柄"
+      },
+      {
+        "title": "18.2 规则 ID 怎样找到驱动句柄",
+        "lead": "先拿到准确版本，再回看创建时保存了哪些信息",
+        "steps": ["off18-handle-find", "off18-handle-fields", "off18-handle-action", "off18-handle-create", "off18-handle-ready"],
+        "handover": "18.3 rte_flow_query 怎样进入 PMD"
+      },
+      {
+        "title": "18.3 rte_flow_query 怎样进入 PMD",
+        "lead": "从 api.query_count 跟到 rte_flow_query，分清两张函数表",
+        "steps": ["off18-pmd-callback", "off18-pmd-custom", "off18-pmd-enter", "off18-pmd-driver"],
+        "handover": "18.4 零命中和缺少计数怎样区分"
+      },
+      {
+        "title": "18.4 零命中和缺少计数怎样区分",
+        "lead": "先看驱动是否报错，再看两个有效位，最后读取数字",
+        "steps": ["off18-valid-return", "off18-valid-output", "off18-valid-input", "off18-valid-error", "off18-valid-demo"],
+        "handover": "18.5 用 GDB 核对六次 COUNT 查询"
+      },
+      {
+        "title": "18.5 用 GDB 核对六次 COUNT 查询",
+        "lead": "运行项目的流规则单测，核对模拟驱动和调用方分别看到了什么",
+        "steps": ["off18-lab-link", "off18-lab-mock", "off18-lab-compile", "off18-lab-break", "off18-lab-missing", "off18-lab-full"],
+        "handover": "18.6 SmartNIC 和 DPU 上谁在转发"
+      },
+      {
+        "title": "18.6 SmartNIC 和 DPU 上谁在转发",
+        "lead": "将安装口 7、匹配端点 31 和目标端点 42 分开",
+        "steps": ["off18-card-port", "off18-card-action", "off18-card-flags", "off18-card-plan", "off18-card-limit"],
+        "handover": "18.7 用六个包核对三份证据"
+      },
+      {
+        "title": "18.7 用六个包核对三份证据",
+        "lead": "每种帧各出现 3 次，核对抓包记录、COUNT 和 worker 统计",
+        "steps": ["off18-proof-sample", "off18-proof-pcap", "off18-proof-delta", "off18-proof-input", "off18-proof-log"],
+        "handover": "18.8 真机验收还缺什么"
+      },
+      {
+        "title": "18.8 真机验收还缺什么",
+        "lead": "把离线检查接到实机脚本，分清已验证的逻辑和仍缺少的现场数据",
+        "steps": ["off18-live-before", "off18-live-frames", "off18-live-pause", "off18-live-after", "off18-live-wait", "off18-live-scope"],
+        "handover": "19.1 从 transfer 规划追到计数查询"
+      }
+    ],
+    "related": ["transfer-review", "count-debug", "transfer", "hardware-rules", "architecture", "throughput", "nic-proof", "rule-inspect"]
+  },
+  {
+    "id": "transfer-review",
+    "title": "19.1～19.7 独立复盘交换规则",
+    "heading": "为什么用版本 2 查不到规则 100？",
+    "example": "安装口 10 · 端点 16 与 12 · 规则 100 和 101",
+    "answer": "双向安装后集合版本为 2。查规则 100 用它自己的版本 1，查 101 才用版本 2。两个方向的模拟计数相同，还要核对驱动实际收到的句柄。",
+    "phases": [
+      {
+        "title": "19.1 从 transfer 规划追到计数查询",
+        "lead": "从 test_transfer.c 的两次调用入手，跟踪同一份请求在规划和安装之间传了什么",
+        "steps": ["tr19-entry-main", "tr19-entry-reset", "tr19-entry-plan", "tr19-entry-install"],
+        "handover": "19.2 三个端口怎样生成两个方向"
+      },
+      {
+        "title": "19.2 三个端口怎样生成两个方向",
+        "lead": "端口 10 负责安装，端口 16 与 12 决定报文从哪里来到哪里去",
+        "steps": ["tr19-ports-default", "tr19-ports-unknown", "tr19-ports-role", "tr19-ports-source", "tr19-ports-action", "tr19-ports-domain"],
+        "handover": "19.3 只规划和实际安装在哪里分开"
+      },
+      {
+        "title": "19.3 只规划和实际安装在哪里分开",
+        "lead": "先找共同检查，再沿 apply 为真的分支追到模拟驱动的创建函数",
+        "steps": ["tr19-apply-version", "tr19-apply-check", "tr19-apply-split", "tr19-apply-batch", "tr19-apply-create", "tr19-apply-fake"],
+        "handover": "19.4 为什么版本 2 查不到规则 100"
+      },
+      {
+        "title": "19.4 为什么版本 2 查不到规则 100",
+        "lead": "把每条规则的安装版本与整个集合的版本分开，再看第一次查询为什么失败",
+        "steps": ["tr19-version-assign", "tr19-version-record", "tr19-version-return", "tr19-version-wrong", "tr19-version-check", "tr19-version-log"],
+        "handover": "19.5 两个方向计数相同，怎样确认查对了规则"
+      },
+      {
+        "title": "19.5 两个方向计数相同，怎样确认查对了规则",
+        "lead": "先按 ID 和版本找出预期句柄，再和驱动实际收到的 flow 比对",
+        "steps": ["tr19-handle-expected", "tr19-handle-query", "tr19-handle-locate", "tr19-handle-call", "tr19-handle-actual", "tr19-handle-assert", "tr19-handle-log"],
+        "handover": "19.6 新规则被拒绝后怎样核对旧规则"
+      },
+      {
+        "title": "19.6 新规则被拒绝后怎样核对旧规则",
+        "lead": "从本地检查、驱动校验追到旧规则和文件，分清失败发生在哪一步",
+        "steps": ["tr19-reject-template", "tr19-reject-domain", "tr19-reject-driver", "tr19-reject-return", "tr19-reject-memory", "tr19-reject-disk"],
+        "handover": "19.7 用断点和两个错误副本验证结论"
+      },
+      {
+        "title": "19.7 用断点和两个错误副本验证结论",
+        "lead": "用本机记录复核单向和双向结果，再看两次故意改错能否触发预期断言",
+        "steps": ["tr19-lab-build", "tr19-lab-break", "tr19-lab-log", "tr19-lab-guards", "tr19-lab-proof", "tr19-lab-next"],
+        "handover": "20.1 同样删除一次，为什么结果不同"
+      }
+    ],
+    "related": ["transfer-rollback", "flow-query", "transfer", "architecture", "nic-proof"]
+  },
+  {
+    "id": "transfer-rollback",
+    "title": "20.1～20.8 事务回滚与故障恢复",
+    "heading": "明明请求删除过，为什么规则 100 还在？",
+    "example": "100 已创建 · 101 创建失败 · 删除 100 返回忙",
+    "answer": "删除次数记录了尝试。驱动返回忙时，程序保留 100 的句柄供重试。重试清理成功后仍要重启，重新加载配置。",
+    "phases": [
+      {
+        "title": "20.1 同样删除一次，为什么结果不同",
+        "lead": "对比两次调用次数相同的失败，先弄清模拟驱动在哪一行计数",
+        "steps": ["rb20-case-start", "rb20-case-mode", "rb20-case-request", "rb20-case-counter", "rb20-case-diff"],
+        "handover": "20.2 第二条校验失败，第一条装了吗"
+      },
+      {
+        "title": "20.2 第二条校验失败，第一条装了吗",
+        "lead": "从同一批请求进入事务，找出校验和准备两个循环的分界",
+        "steps": ["rb20-validate-request", "rb20-validate-batch", "rb20-validate-run", "rb20-validate-loop", "rb20-validate-driver", "rb20-validate-stop", "rb20-validate-log"],
+        "handover": "20.3 第二条创建失败，先撤销哪一条"
+      },
+      {
+        "title": "20.3 第二条创建失败，先撤销哪一条",
+        "lead": "把槽位和驱动句柄分开，跟踪失败的 101 怎样进入逆序清理",
+        "steps": ["rb20-commit-prepare", "rb20-commit-slot", "rb20-commit-create", "rb20-commit-error", "rb20-commit-reverse", "rb20-commit-token"],
+        "handover": "20.4 回滚两条规则，为什么只删一次"
+      },
+      {
+        "title": "20.4 回滚两条规则，为什么只删一次",
+        "lead": "沿回调找到网卡规则清理函数，对照两个槽位各自留下的资源",
+        "steps": ["rb20-remove-callback", "rb20-remove-state", "rb20-remove-driver", "rb20-remove-slot", "rb20-remove-proof"],
+        "handover": "20.5 三个错误码分别说明什么"
+      },
+      {
+        "title": "20.5 三个错误码分别说明什么",
+        "lead": "把创建错误、撤销错误和调用方收到的错误逐项对应",
+        "steps": ["rb20-error-rollback", "rb20-error-observe", "rb20-error-isolate", "rb20-error-test", "rb20-error-trace"],
+        "handover": "20.6 规则表为空，为什么还要清理"
+      },
+      {
+        "title": "20.6 规则表为空，为什么还要清理",
+        "lead": "结合内存规则、占用槽位和实际句柄判断还有什么需要清理",
+        "steps": ["rb20-residual-record", "rb20-residual-status", "rb20-residual-handle", "rb20-residual-plan", "rb20-residual-gate", "rb20-residual-log"],
+        "handover": "20.7 清理成功后为什么仍然不能安装"
+      },
+      {
+        "title": "20.7 清理成功后为什么仍然不能安装",
+        "lead": "区分清理完成和重新允许安装，跟到在线主循环退出的位置",
+        "steps": ["rb20-retry-test", "rb20-retry-server", "rb20-retry-call", "rb20-retry-guard", "rb20-retry-walk", "rb20-retry-result", "rb20-retry-proof", "rb20-retry-process"],
+        "handover": "20.8 用 GDB 核对三条失败路径"
+      },
+      {
+        "title": "20.8 用 GDB 核对三条失败路径",
+        "lead": "对照三轮事件的顺序，再把问题交给两次启动进程的集成测试",
+        "steps": ["rb20-trace-scope", "rb20-trace-observe", "rb20-trace-check", "rb20-trace-final", "rb20-trace-next"],
+        "handover": "21.1 谁启动了第二个进程"
+      }
+    ],
+    "related": ["process-replay", "transfer-review", "transfer", "architecture"]
+  },
+  {
+    "id": "process-replay",
+    "title": "21.1～21.8 进程退出与规则恢复",
+    "heading": "旧进程已经删光句柄，新进程从哪里找回两条规则？",
+    "example": "规则 700 和 701 · 两种更新故障 · 一份 state.bin",
+    "answer": "更新失败前保存的文件保留了原来的规则。旧进程清空句柄后退出，新进程读取同一份文件，按原版本重新安装。",
+    "phases": [
+      {
+        "title": "21.1 谁启动了第二个进程",
+        "lead": "先认清循环外的文件和循环内的进程，按实际运行顺序读两个分支",
+        "steps": ["rp21-pair-loop", "rp21-pair-file", "rp21-pair-driver", "rp21-pair-first", "rp21-pair-second"],
+        "handover": "21.2 规则 700 和 701 为什么各有两个版本"
+      },
+      {
+        "title": "21.2 规则 700 和 701 为什么各有两个版本",
+        "lead": "从更新命令追到候选版本，分清 1、2 和 3、4 的来历",
+        "steps": ["rp21-versions-add", "rp21-versions-policy", "rp21-versions-old", "rp21-versions-send", "rp21-versions-enter", "rp21-versions-build"],
+        "handover": "21.3 创建新规则失败后为什么剩三个对象"
+      },
+      {
+        "title": "21.3 创建新规则失败后为什么剩三个对象",
+        "lead": "跟踪第 4 次创建和第 1 次删除，找出两个旧句柄与一个新句柄",
+        "steps": ["rp21-create-mode", "rp21-create-four", "rp21-create-undo", "rp21-create-delete", "rp21-create-stop", "rp21-create-proof"],
+        "handover": "21.4 删除旧规则失败后为什么只剩一个"
+      },
+      {
+        "title": "21.4 删除旧规则失败后为什么只剩一个",
+        "lead": "沿删除旧版本失败的分支，核对哪一条需要补回以及最后剩下谁",
+        "steps": ["rp21-delete-old", "rp21-delete-undo", "rp21-delete-restore", "rp21-delete-fifth", "rp21-delete-event"],
+        "handover": "21.5 谁先停下 worker"
+      },
+      {
+        "title": "21.5 谁先停下 worker",
+        "lead": "先看哪一步没有保存，再跟到管理轮询结束、worker 返回和健康检查",
+        "steps": ["rp21-stop-publish", "rp21-stop-state", "rp21-stop-poll", "rp21-stop-main", "rp21-stop-signal", "rp21-stop-wait", "rp21-stop-health", "rp21-stop-blocked"],
+        "handover": "21.6 清理成功后为什么退出码是 1"
+      },
+      {
+        "title": "21.6 清理成功后为什么退出码是 1",
+        "lead": "比较两次清理的对象和失败记录，区分请求成功与进程失败退出",
+        "steps": ["rp21-retry-first", "rp21-retry-scan", "rp21-retry-three", "rp21-retry-one", "rp21-retry-status", "rp21-retry-exit", "rp21-retry-code"],
+        "handover": "21.7 新进程怎样恢复旧配置"
+      },
+      {
+        "title": "21.7 新进程怎样恢复旧配置",
+        "lead": "进程 B 从同一份 state.bin 重新规划和安装，检查原规则和新句柄",
+        "steps": ["rp21-restore-path", "rp21-restore-enter", "rp21-restore-read", "rp21-restore-plan", "rp21-restore-install", "rp21-restore-ready", "rp21-restore-proof"],
+        "handover": "21.8 用两个进程验证快照重放"
+      },
+      {
+        "title": "21.8 用两个进程验证快照重放",
+        "lead": "对照本机双进程实验与文件截短实验，区分本机验证和 Linux 运行流程",
+        "steps": ["rp21-lab-process", "rp21-lab-fault", "rp21-lab-file", "rp21-lab-replay", "rp21-lab-damage", "rp21-lab-length", "rp21-lab-record", "rp21-lab-next"],
+        "handover": "22.1 为什么要启动三个进程"
+      }
+    ],
+    "related": ["startup-isolation", "transfer-rollback", "lifecycle", "architecture"]
+  },
+  {
+    "id": "startup-isolation",
+    "title": "22.1～22.8 启动隔离与故障清理",
+    "heading": "worker 没有启动，谁在接收清理命令？",
+    "example": "同一份快照 · 文件 2 条 · 已发布 0 条 · 驱动 1 个句柄",
+    "answer": "主线程在启动 worker 前就进入隔离循环，仍能接收管理请求。清掉 700 的句柄后进程退出，下一次启动才会重新安装文件里的两条规则。",
+    "phases": [
+      {
+        "title": "22.1 为什么要启动三个进程",
+        "lead": "同一个临时目录先后交给 A、B、C，只有中间的 B 触发重放错误",
+        "steps": ["iso22-entry-main", "iso22-entry-file", "iso22-entry-start", "iso22-entry-save", "iso22-entry-fault", "iso22-entry-last"],
+        "handover": "22.2 文件完整为什么还会恢复失败"
+      },
+      {
+        "title": "22.2 文件完整为什么还会恢复失败",
+        "lead": "700 安装成功后，701 创建失败。沿着逆序撤销追查 700 的句柄",
+        "steps": ["iso22-restore-call", "iso22-restore-track", "iso22-restore-load", "iso22-restore-run", "iso22-restore-create", "iso22-restore-reverse", "iso22-restore-remove", "iso22-restore-fail"],
+        "handover": "22.3 文件有两条规则为什么只能看到一个句柄"
+      },
+      {
+        "title": "22.3 文件有两条规则为什么只能看到一个句柄",
+        "lead": "跟随 B 的失败跳转，看哪些变量已经改变，哪些赋值还没执行",
+        "steps": ["iso22-count-cleanup", "iso22-count-table", "iso22-count-path", "iso22-count-enabled", "iso22-count-object"],
+        "handover": "22.4 worker 没启动谁在处理管理请求"
+      },
+      {
+        "title": "22.4 worker 没启动谁在处理管理请求",
+        "lead": "沿主线程从打开管理入口追到退出，确认启动 worker 的调用位置",
+        "steps": ["iso22-loop-gate", "iso22-loop-open", "iso22-loop-branch", "iso22-loop-poll", "iso22-loop-skip", "iso22-loop-compare"],
+        "handover": "22.5 怎样核对隔离现场"
+      },
+      {
+        "title": "22.5 怎样核对隔离现场",
+        "lead": "从 health、遥测和新增 702 的请求分别核对进程、规则和对象",
+        "steps": ["iso22-check-health", "iso22-check-workers", "iso22-check-summary", "iso22-check-detail", "iso22-check-errors", "iso22-check-filter", "iso22-check-block"],
+        "handover": "22.6 清理为什么要重试两次"
+      },
+      {
+        "title": "22.6 清理为什么要重试两次",
+        "lead": "跟踪同一个 700 句柄，分清一次自动撤销和两次清理重试",
+        "steps": ["iso22-retry-request", "iso22-retry-scan", "iso22-retry-state", "iso22-retry-first", "iso22-retry-second", "iso22-retry-proof"],
+        "handover": "22.7 第三个进程怎样确认恢复成功"
+      },
+      {
+        "title": "22.7 第三个进程怎样确认恢复成功",
+        "lead": "用规则版本、就绪状态和失败历史判断 C 是否完整恢复",
+        "steps": ["iso22-resume-ok", "iso22-resume-ready", "iso22-resume-count", "iso22-resume-version", "iso22-resume-history"],
+        "handover": "22.8 用三个进程复现启动隔离"
+      },
+      {
+        "title": "22.8 用三个进程复现启动隔离",
+        "lead": "复跑 Windows 控制层实验，区分实测数据与 Linux 集成测试的预期结果",
+        "steps": ["iso22-lab-phases", "iso22-lab-snapshot", "iso22-lab-phaserc", "iso22-lab-block", "iso22-lab-twice", "iso22-lab-history", "iso22-lab-next"],
+        "handover": "23.1 旧进程退出后谁来清理"
+      }
+    ],
+    "related": ["shared-recovery", "process-replay", "lifecycle", "architecture"]
+  },
+  {
+    "id": "shared-recovery",
+    "title": "23.1～23.8 共享计数器异常退出与恢复",
+    "heading": "旧进程消失了，为什么不能直接再建一个 900？",
+    "example": "端口 0 · 计数器 900/3 · 快照与恢复日志",
+    "answer": "快照保存下次要重建的配置，恢复日志告诉新进程哪些操作仍需核对。外部确认设备已清理后，程序才会按原版本重建计数器，重新取得驱动句柄。",
+    "phases": [
+      {
+        "title": "23.1 旧进程退出后谁来清理",
+        "lead": "接上第 22 章，把旧进程还能处理清理命令换成创建计数器的进程突然退出",
+        "steps": ["sc23-entry-main", "sc23-entry-files", "sc23-entry-driver", "sc23-entry-object", "sc23-entry-next"],
+        "handover": "23.2 计数器 900 的版本为什么是 3"
+      },
+      {
+        "title": "23.2 计数器 900 的版本为什么是 3",
+        "lead": "从命令参数追到创建和删除，区分计数器的版本和整个集合的版本",
+        "steps": ["sc23-version-first", "sc23-version-args", "sc23-version-server", "sc23-version-allocate", "sc23-version-delete", "sc23-version-disk", "sc23-version-return"],
+        "handover": "23.3 两个文件各自记什么"
+      },
+      {
+        "title": "23.3 两个文件各自记什么",
+        "lead": "跟着一次驱动调用看恢复日志的两次写入，再对照快照真正保存的内容",
+        "steps": ["sc23-files-bind", "sc23-files-before", "sc23-files-port", "sc23-files-id", "sc23-files-intent", "sc23-files-sync", "sc23-files-call", "sc23-files-finish", "sc23-files-spec"],
+        "handover": "23.4 新进程为什么在配置网口前退出"
+      },
+      {
+        "title": "23.4 新进程为什么在配置网口前退出",
+        "lead": "拿到文件锁后仍要查登记的端口数，找出跳过网口配置的那条分支",
+        "steps": ["sc23-gate-lock", "sc23-gate-write", "sc23-gate-count", "sc23-gate-branch", "sc23-gate-skip", "sc23-gate-test"],
+        "handover": "23.5 清理候选为零说明什么"
+      },
+      {
+        "title": "23.5 清理候选为零说明什么",
+        "lead": "分开核对命令的返回码和计划里的拒绝原因，用一份空列表作对照",
+        "steps": ["sc23-plan-fields", "sc23-plan-query", "sc23-plan-call", "sc23-plan-class", "sc23-plan-result", "sc23-plan-proof"],
+        "handover": "23.6 确认清理后怎样恢复原版本"
+      },
+      {
+        "title": "23.6 确认清理后怎样恢复原版本",
+        "lead": "观察过期确认、当前确认和新进程重放，记录哪些编号保留，哪些会改变",
+        "steps": ["sc23-ack-pre", "sc23-ack-current", "sc23-ack-clear", "sc23-ack-proof", "sc23-ack-replay", "sc23-ack-new", "sc23-ack-list"],
+        "handover": "23.7 901 创建失败为什么也要核对"
+      },
+      {
+        "title": "23.7 901 创建失败为什么也要核对",
+        "lead": "对照创建失败时的快照和恢复日志，区分创建与退出清理的报错",
+        "steps": ["sc23-failure-begin", "sc23-failure-driver", "sc23-failure-guard", "sc23-failure-exit", "sc23-failure-test", "sc23-failure-restart"],
+        "handover": "23.8 复现异常退出与按原版本恢复"
+      },
+      {
+        "title": "23.8 复现异常退出与按原版本恢复",
+        "lead": "复跑 Windows 实验，检查两个文件的字节和 11 个进程的输出",
+        "steps": ["sc23-lab-script", "sc23-lab-exit", "sc23-lab-bytes", "sc23-lab-record", "sc23-lab-next"],
+        "handover": "24.1 为什么同一个计数器有两次创建记录"
+      }
+    ],
+    "related": ["shared-retry", "startup-isolation", "hardware-rules", "architecture"]
+  },
+  {
+    "id": "shared-retry",
+    "title": "24.1～24.8 同版本重试与共享对象引用",
+    "heading": "900/4 已经删除，为什么还有一次失败待核对？",
+    "example": "端口 7 · transfer · 规则 100、101 和 102",
+    "answer": "两次创建使用相同的 ID 和版本，各有自己的尝试编号。规则使用第二次创建的句柄，删除成功只更新编号 4。编号 3 的失败仍需单独核对。",
+    "phases": [
+      {
+        "title": "24.1 为什么同一个计数器有两次创建记录",
+        "lead": "先看两次创建，再回到前一组测试找出编号从 3 开始的原因",
+        "steps": ["sr24-entry-first", "sr24-entry-config", "sr24-entry-sequence", "sr24-entry-baseline", "sr24-entry-base"],
+        "handover": "24.2 第一次失败后为什么能立即重试"
+      },
+      {
+        "title": "24.2 第一次失败后为什么能立即重试",
+        "lead": "对照当前计数器和磁盘日志，解释为什么同版本重试能通过",
+        "steps": ["sr24-retry-bind", "sr24-retry-driver", "sr24-retry-intent", "sr24-retry-absent", "sr24-retry-find", "sr24-retry-live", "sr24-retry-proof"],
+        "handover": "24.3 两条规则怎样共用一个计数器"
+      },
+      {
+        "title": "24.3 两条规则怎样共用一个计数器",
+        "lead": "找出规则 100 和 101 在哪个阶段各占用一份引用",
+        "steps": ["sr24-refs-rules", "sr24-refs-batch", "sr24-refs-bind", "sr24-refs-validate", "sr24-refs-match", "sr24-refs-prepare", "sr24-refs-add", "sr24-refs-commit"],
+        "handover": "24.4 日志里有失败记录为什么还能引用"
+      },
+      {
+        "title": "24.4 日志里有失败记录为什么还能引用",
+        "lead": "把最新一次创建的状态和仍然有效的成功记录数分开检查",
+        "steps": ["sr24-journal-callback", "sr24-journal-send", "sr24-journal-latest", "sr24-journal-allow", "sr24-journal-fail", "sr24-journal-two"],
+        "handover": "24.5 删掉规则 100 为什么还不能删计数器"
+      },
+      {
+        "title": "24.5 删掉规则 100 为什么还不能删计数器",
+        "lead": "跟随删除 100 的调用，确认 -EBUSY 在驱动销毁之前返回",
+        "steps": ["sr24-busy-remove", "sr24-busy-version", "sr24-busy-dec", "sr24-busy-veto", "sr24-busy-proof"],
+        "handover": "24.6 五次创建为什么只占四个日志槽位"
+      },
+      {
+        "title": "24.6 五次创建为什么只占四个日志槽位",
+        "lead": "给新规则 102 复用旧规则 100 的槽位，分清日志下标和尝试编号",
+        "steps": ["sr24-slots-change", "sr24-slots-id", "sr24-slots-free", "sr24-slots-number", "sr24-slots-test", "sr24-slots-proof"],
+        "handover": "24.7 对象都删完了为什么清理还报错"
+      },
+      {
+        "title": "24.7 对象都删完了为什么清理还报错",
+        "lead": "把四次删除和重新打开后的记录一一对上",
+        "steps": ["sr24-clean-test", "sr24-clean-order", "sr24-clean-index", "sr24-clean-slot", "sr24-clean-confirm", "sr24-clean-reopen"],
+        "handover": "24.8 复现同版本重试与引用变化"
+      },
+      {
+        "title": "24.8 复现同版本重试与引用变化",
+        "lead": "复跑两个场景，核对 47 行输出和下一组故障的入口",
+        "steps": ["sr24-lab-build", "sr24-lab-include", "sr24-lab-run", "sr24-lab-observe", "sr24-lab-result", "sr24-lab-next"],
+        "handover": "25.1 同一个驱动错误为什么有两种返回值"
+      }
+    ],
+    "related": ["shared-faults", "shared-recovery", "hardware-rules", "architecture"]
+  },
+  {
+    "id": "shared-faults",
+    "title": "25.1～25.8 共享计数器的七种故障",
+    "heading": "驱动都报空间不足，为什么有一次还要删除对象？",
+    "example": "端口 7 · 计数器 900/4 · 先比较模式 2 和 3",
+    "answer": "驱动报错时也可能交回句柄。项目保留这个句柄供退出时销毁，禁止规则引用。删除成功后，还要单独检查日志是否确认了这次删除。",
+    "phases": [
+      {
+        "title": "25.1 同一个驱动错误为什么有两种返回值",
+        "lead": "接着第 24 章的无句柄场景，对照驱动同报 -ENOSPC 的两轮调用",
+        "steps": ["sf25-entry-first", "sf25-entry-main", "sf25-entry-bind", "sf25-entry-driver", "sf25-entry-proof"],
+        "handover": "25.2 有槽位为什么还不能引用"
+      },
+      {
+        "title": "25.2 有槽位为什么还不能引用",
+        "lead": "把驱动返回、日志写入和计数器是否可用分开判断",
+        "steps": ["sf25-slot-result", "sf25-slot-none", "sf25-slot-keep", "sf25-slot-query", "sf25-slot-fini"],
+        "handover": "25.3 驱动说成功却没有句柄怎么办"
+      },
+      {
+        "title": "25.3 驱动说成功却没有句柄怎么办",
+        "lead": "把模式 3 的创建报错却有句柄，换成模式 4 的成功却没有句柄",
+        "steps": ["sf25-missing-switch", "sf25-missing-log", "sf25-missing-reject", "sf25-missing-proof", "sf25-missing-local"],
+        "handover": "25.4 两种 EBUSY 怎样分清"
+      },
+      {
+        "title": "25.4 两种 EBUSY 怎样分清",
+        "lead": "按驱动调用次数区分规则占用和驱动拒绝销毁",
+        "steps": ["sf25-busy-before", "sf25-busy-attempt", "sf25-busy-copy", "sf25-busy-clear", "sf25-busy-proof"],
+        "handover": "25.5 三次同步失败分别卡在哪里"
+      },
+      {
+        "title": "25.5 三次同步失败分别卡在哪里",
+        "lead": "沿三个回调找到创建意图、创建结果、删除结果各自的同步点",
+        "steps": ["sf25-sync-hooks", "sf25-sync-before", "sf25-sync-skipped", "sf25-sync-create", "sf25-sync-types", "sf25-sync-remove"],
+        "handover": "25.6 为什么重新打开文件后状态变了"
+      },
+      {
+        "title": "25.6 为什么重新打开文件后状态变了",
+        "lead": "对照同步失败前的内存状态和重新打开文件读到的内容",
+        "steps": ["sf25-memory-save", "sf25-memory-inject", "sf25-memory-zero", "sf25-memory-block", "sf25-memory-one", "sf25-memory-six"],
+        "handover": "25.7 为什么只有两种模式能自动清空日志"
+      },
+      {
+        "title": "25.7 为什么只有两种模式能自动清空日志",
+        "lead": "用删除记录解释为什么只有模式 3 和 5 能自动清空日志",
+        "steps": ["sf25-clean-test", "sf25-clean-removed", "sf25-clean-gate", "sf25-clean-empty", "sf25-clean-ack"],
+        "handover": "25.8 复跑七种故障并用断点核对"
+      },
+      {
+        "title": "25.8 复跑七种故障并用断点核对",
+        "lead": "复跑七轮单测，用 GDB 确认三次同步失败，随后回到项目架构",
+        "steps": ["sf25-lab-run", "sf25-lab-include", "sf25-lab-driver", "sf25-lab-wrap", "sf25-lab-gdb", "sf25-lab-next"],
+        "handover": "26.1 从架构图找到一条规则和一个包"
+      }
+    ],
+    "related": ["udp-path", "shared-retry", "architecture", "hardware-rules"]
+  },
+  {
+    "id": "udp-path",
+    "title": "26.1～26.8 项目架构复盘 · UDP 9000",
+    "heading": "一个包命中了 DROP，为什么查计数还会看到 0？",
+    "example": "网口 0 · 规则 20 · UDP 9000 改成 9001 · COUNT 和 DROP",
+    "answer": "软件处理时先把增量暂存在批次里，提交后才查得到。网卡路径按版本查句柄。三轮实验使用两个软件场景和一个模拟驱动场景，便于对照每一步的结果。",
+    "phases": [
+      {
+        "title": "26.1 从架构图找到一条规则和一个包",
+        "lead": "从上一章的 dppctl 入口接到三轮实验，先找出固定条件和变化的开关",
+        "steps": ["udp26-start-first", "udp26-start-cases", "udp26-start-shape", "udp26-start-scope"],
+        "handover": "26.2 两条命令怎样填进同一种请求"
+      },
+      {
+        "title": "26.2 两条命令怎样填进同一种请求",
+        "lead": "对照两种端口条件、动作顺序和普通服务的请求分发",
+        "steps": ["udp26-request-acl", "udp26-request-filter", "udp26-request-order", "udp26-request-send", "udp26-request-recv", "udp26-request-apply"],
+        "handover": "26.3 谁决定最终由软件还是网卡执行"
+      },
+      {
+        "title": "26.3 谁决定最终由软件还是网卡执行",
+        "lead": "看指定软件、模拟驱动接受和校验拒绝后转软件分别走哪里",
+        "steps": ["udp26-plan-version", "udp26-plan-cpu", "udp26-plan-driver", "udp26-plan-validate", "udp26-plan-mock", "udp26-plan-again"],
+        "handover": "26.4 一个 64 字节的包怎样命中规则"
+      },
+      {
+        "title": "26.4 一个 64 字节的包怎样命中规则",
+        "lead": "先从软件表发布接到 worker，再从帧内的端口读到命中的规则",
+        "steps": ["udp26-packet-table", "udp26-packet-wild", "udp26-packet-publish", "udp26-packet-rx", "udp26-packet-parse", "udp26-packet-frame", "udp26-packet-active", "udp26-packet-select"],
+        "handover": "26.5 已经丢弃为什么查到零包"
+      },
+      {
+        "title": "26.5 已经丢弃为什么查到零包",
+        "lead": "分清丢弃报文、累计命中和批末提交的时机",
+        "steps": ["udp26-count-act", "udp26-count-batch", "udp26-count-drop", "udp26-count-stats", "udp26-count-free", "udp26-count-flush", "udp26-count-observe", "udp26-count-proof"],
+        "handover": "26.6 网卡路径怎样查到同一条规则"
+      },
+      {
+        "title": "26.6 网卡路径怎样查到同一条规则",
+        "lead": "换到 B 轮，区分真实驱动调用位置和实验注入的 7 包",
+        "steps": ["udp26-device-install", "udp26-device-action", "udp26-device-create", "udp26-device-where", "udp26-device-query", "udp26-device-fake", "udp26-device-proof"],
+        "handover": "26.7 改成 9001 以后旧计数去了哪里"
+      },
+      {
+        "title": "26.7 改成 9001 以后旧计数去了哪里",
+        "lead": "沿同一个 ID 的旧版、新版和删除结果，找出两种查询错误的来源",
+        "steps": ["udp26-update-compare", "udp26-update-remove", "udp26-update-two", "udp26-update-stale", "udp26-update-status", "udp26-update-delete", "udp26-update-proof"],
+        "handover": "26.8 从实验记录回到自己的调试入口"
+      },
+      {
+        "title": "26.8 从实验记录回到自己的调试入口",
+        "lead": "复跑 42 行输出和 8 组断点，带着旧版本错误回到客户端",
+        "steps": ["udp26-lab-build", "udp26-lab-parser", "udp26-lab-gdb", "udp26-lab-error", "udp26-lab-next"],
+        "handover": "27.1 查旧版本时终端少了什么"
+      }
+    ],
+    "related": ["count-error", "shared-faults", "architecture", "project-review"]
+  },
+  {
+    "id": "count-error",
+    "title": "27.1～27.8 独立开发 · 改进 count 版本提示",
+    "heading": "查版本 1 失败，怎样知道该查哪个版本？",
+    "example": "规则 20 · 当前版本 2 · dppctl count 20 1",
+    "answer": "从请求取出规则 20 和预期版本 1，保留原错误，再提示用 rule-status 20 查询。用预设响应核对 14 组客户端输出，Linux 双进程检查留到第 28 章。",
+    "phases": [
+      {
+        "title": "27.1 查旧版本时终端少了什么",
+        "lead": "接上 26.8，用更新后的规则复现错误，比较修改前后的终端输出",
+        "steps": ["ce27-start-first", "ce27-start-update", "ce27-start-input", "ce27-start-output"],
+        "handover": "27.2 从命令找到规则和版本"
+      },
+      {
+        "title": "27.2 从命令找到规则和版本",
+        "lead": "从原始参数到管理请求，分清规则 ID、指定版本和 any",
+        "steps": ["ce27-args-argv", "ce27-args-query", "ce27-args-any", "ce27-args-send"],
+        "handover": "27.3 服务端为什么拒绝这次查询"
+      },
+      {
+        "title": "27.3 服务端为什么拒绝这次查询",
+        "lead": "沿普通管理请求追到版本检查，分开看传输结果与服务端状态",
+        "steps": ["ce27-server-receive", "ce27-server-dispatch", "ce27-server-compare", "ce27-server-result", "ce27-server-reply"],
+        "handover": "27.4 怎样只改普通文本错误"
+      },
+      {
+        "title": "27.4 怎样只改普通文本错误",
+        "lead": "把新提示放到 JSON 返回之后，只影响指定版本的 count 冲突",
+        "steps": ["ce27-text-transport", "ce27-text-json", "ce27-text-format", "ce27-text-condition", "ce27-text-hint"],
+        "handover": "27.5 如何查到当前版本"
+      },
+      {
+        "title": "27.5 如何查到当前版本",
+        "lead": "用不带版本的 rule-status 核对当前安装记录，再按新版本查计数",
+        "steps": ["ce27-status-command", "ce27-status-query", "ce27-status-print", "ce27-status-proof", "ce27-status-zero"],
+        "handover": "27.6 用断点核对请求和响应"
+      },
+      {
+        "title": "27.6 用断点核对请求和响应",
+        "lead": "让四次查询停在相同的位置，验证只有一次进入新提示分支",
+        "steps": ["ce27-gdb-build", "ce27-gdb-socket", "ce27-gdb-once", "ce27-gdb-break", "ce27-gdb-runs", "ce27-gdb-proof"],
+        "handover": "27.7 用回归测试守住输出边界"
+      },
+      {
+        "title": "27.7 用回归测试守住输出边界",
+        "lead": "编译前后两个版本，逐项核对退出码和两个输出通道",
+        "steps": ["ce27-check-matrix", "ce27-check-capture", "ce27-check-first", "ce27-check-compare", "ce27-check-json"],
+        "handover": "27.8 从本地实验走到 Linux 双进程"
+      },
+      {
+        "title": "27.8 从本地实验走到 Linux 双进程",
+        "lead": "把单进程实验接到 Linux 集成脚本，区分旧版本失配和新版缺少计数",
+        "steps": ["ce27-native-target", "ce27-native-case", "ce27-native-change", "ce27-native-fail", "ce27-native-current", "ce27-native-next"],
+        "handover": "28.1 从一次查询看两个进程"
+      }
+    ],
+    "related": ["linux-debug", "udp-path", "count-debug", "architecture", "nic-proof", "rule-inspect"]
+  },
+  {
+    "id": "linux-debug",
+    "title": "28.1～28.8 Linux 编译、部署与 GDB",
+    "heading": "连接成功了，为什么 count 还是报错？",
+    "example": "两个 Linux 进程 · 一个临时管理 socket · 规则 20 从第 1 版更新到第 2 版",
+    "answer": "exchange 返回 0 说明客户端已收到匹配的响应。查询本身是否成功要看 response.status。沿一次旧版本查询对照两端断点，再用集成脚本检查另一种失败。",
+    "phases": [
+      {
+        "title": "28.1 从一次查询看两个进程",
+        "lead": "接上 27.8，从同一行 exchange 找到两个独立程序和它们约定的 socket 路径",
+        "steps": ["ld28-entry-first", "ld28-entry-directory", "ld28-entry-daemon", "ld28-entry-client"],
+        "handover": "28.2 怎样编译带符号的程序"
+      },
+      {
+        "title": "28.2 怎样编译带符号的程序",
+        "lead": "沿 Meson 配置找出依赖、两个程序的源码和 GDB 需要的构建目录",
+        "steps": ["ld28-build-require", "ld28-build-core", "ld28-build-dep", "ld28-build-daemon", "ld28-build-client", "ld28-build-select", "ld28-build-debug"],
+        "handover": "28.3 两个虚拟网口如何启动"
+      },
+      {
+        "title": "28.3 两个虚拟网口如何启动",
+        "lead": "跟随一次单队列测试，核对 CPU、虚拟网口、管理入口和就绪状态",
+        "steps": ["ld28-boot-cpu", "ld28-boot-ports", "ld28-boot-args", "ld28-boot-parse", "ld28-boot-listen", "ld28-boot-ready"],
+        "handover": "28.4 客户端怎样发出请求"
+      },
+      {
+        "title": "28.4 客户端怎样发出请求",
+        "lead": "用 count 20 1 观察请求字段，找到连接、发送与等待响应的边界",
+        "steps": ["ld28-send-route", "ld28-send-header", "ld28-send-connect", "ld28-send-write", "ld28-send-read"],
+        "handover": "28.5 服务端在哪里处理请求"
+      },
+      {
+        "title": "28.5 服务端在哪里处理请求",
+        "lead": "从 dppd 主循环接到客户端的 send，沿普通控制模式检查版本并返回错误",
+        "steps": ["ld28-serve-loop", "ld28-serve-accept", "ld28-serve-wait", "ld28-serve-recv", "ld28-serve-header", "ld28-serve-count", "ld28-serve-stale", "ld28-serve-result", "ld28-serve-return"],
+        "handover": "28.6 断点怎样区分两种错误"
+      },
+      {
+        "title": "28.6 断点怎样区分两种错误",
+        "lead": "在 exchange 前后对照请求编号、传输返回值和业务状态，避开连接后的短等待",
+        "steps": ["ld28-stop-script", "ld28-stop-pair", "ld28-stop-before", "ld28-stop-header", "ld28-stop-transport", "ld28-stop-status", "ld28-stop-hint", "ld28-stop-repeat", "ld28-stop-id", "ld28-stop-log"],
+        "handover": "28.7 更新规则后怎样验证"
+      },
+      {
+        "title": "28.7 更新规则后怎样验证",
+        "lead": "用集成脚本的另一组规则区分旧版冲突和新版没有 COUNT 两种结果",
+        "steps": ["ld28-verify-initial", "ld28-verify-zero", "ld28-verify-update", "ld28-verify-old", "ld28-verify-current", "ld28-verify-action", "ld28-verify-log"],
+        "handover": "28.8 从临时部署走向内存管理"
+      },
+      {
+        "title": "28.8 从临时部署走向内存管理",
+        "lead": "从重启前后检查的 mbuf 数量追到内存池，再回到 DPDK 初始化",
+        "steps": ["ld28-memory-stop", "ld28-memory-replay", "ld28-memory-log", "ld28-memory-release", "ld28-memory-create", "ld28-memory-next"],
+        "handover": "29.1 从启动参数分清三种大小"
+      }
+    ],
+    "related": ["memory-dma", "count-error", "architecture", "lifecycle", "rule-inspect"]
+  },
+  {
+    "id": "memory-dma",
+    "title": "29.1～29.8 DPDK 内存、大页与 DMA",
+    "heading": "两个网口共用一个池，发完一个包，池里还剩多少个 mbuf？",
+    "example": "64 MB · 1024 个对象 · 64 字节负载前再加 14 字节头",
+    "answer": "本章用两个 net_ring 网口跟踪同一个 mbuf。分配后池里剩 1023 个，交给 TX 和从环中取出都没有归还。最后一个引用释放后才恢复到 1024。沿途对照普通页和大页，再核对 CPU 和设备侧的地址。",
+    "phases": [
+      {
+        "title": "29.1 从启动参数分清三种大小",
+        "lead": "把 EAL 的内存大小、每池的对象数和单个对象的数据区长度分别标上单位",
+        "steps": ["mem29-size-first", "mem29-size-command", "mem29-size-parse", "mem29-size-default", "mem29-size-count", "mem29-size-buffer"],
+        "handover": "29.2 普通页和大页在哪里分开"
+      },
+      {
+        "title": "29.2 普通页和大页在哪里分开",
+        "lead": "对照实验程序的启动参数与内存段，确认 mbuf 实际落在哪种页上",
+        "steps": ["mem29-page-host", "mem29-page-mode", "mem29-page-eal", "mem29-page-segment", "mem29-page-map", "mem29-page-check"],
+        "handover": "29.3 两个网口如何共用一个池"
+      },
+      {
+        "title": "29.3 两个网口如何共用一个池",
+        "lead": "按 NUMA 节点追踪同一个池，从设备初始化跟到每个网口的配置",
+        "steps": ["mem29-pool-entry", "mem29-pool-devices", "mem29-pool-fields", "mem29-pool-node", "mem29-pool-order", "mem29-pool-reuse", "mem29-pool-pass", "mem29-pool-fixture", "mem29-pool-model", "mem29-pool-verify"],
+        "handover": "29.4 一个 mbuf 里有什么"
+      },
+      {
+        "title": "29.4 一个 mbuf 里有什么",
+        "lead": "从对象指针找到描述信息、缓冲区、报文起点和剩余空间",
+        "steps": ["mem29-layout-packet", "mem29-layout-alloc", "mem29-layout-size", "mem29-layout-room"],
+        "handover": "29.5 报文起点和长度怎么变"
+      },
+      {
+        "title": "29.5 报文起点和长度怎么变",
+        "lead": "跟着同一块缓冲区，看追加数据、调整报文头和解析分别依赖哪些字段",
+        "steps": ["mem29-move-append", "mem29-move-prepend", "mem29-move-bounds", "mem29-move-read"],
+        "handover": "29.6 CPU 和设备怎样找到同一段数据"
+      },
+      {
+        "title": "29.6 CPU 和设备怎样找到同一段数据",
+        "lead": "从 CPU 使用的虚拟地址对应到设备使用的 IOVA，区分地址计算和物理网卡 DMA",
+        "steps": ["mem29-addr-mode", "mem29-addr-base", "mem29-addr-offset", "mem29-addr-limit"],
+        "handover": "29.7 哪一刻缓冲区才归还"
+      },
+      {
+        "title": "29.7 哪一刻缓冲区才归还",
+        "lead": "沿引用和发送结果追踪一块缓冲区，最后回到可用对象数",
+        "steps": ["mem29-free-ring", "mem29-free-queued", "mem29-free-dequeue", "mem29-free-return", "mem29-free-compare", "mem29-free-send", "mem29-free-drain", "mem29-free-check", "mem29-free-destroy", "mem29-free-file"],
+        "handover": "29.8 从内存池接到收包队列"
+      },
+      {
+        "title": "29.8 从内存池接到收包队列",
+        "lead": "把建池、队列配置、虚拟网口投包和 worker 的 RX 调用连起来",
+        "steps": ["mem29-queue-prepare", "mem29-queue-desc", "mem29-queue-setup", "mem29-queue-ring", "mem29-queue-inject", "mem29-queue-next"],
+        "handover": "30.1 从收包入口认清四个参数"
+      }
+    ],
+    "related": ["linux-debug", "rx-buffer", "tx-pool-rss", "architecture", "pmd-io"]
+  },
+  {
+    "id": "pmd-io",
+    "title": "30.1～30.8 PMD 与网卡收发",
+    "heading": "提交 A、B、C，为什么出口只接管了 A？",
+    "example": "网口 0 的 RX 0 → worker → 网口 1 的 TX 0 · 出口已有 X、Y",
+    "answer": "出口环能放 3 个指针，X 和 Y 已经占了两格。驱动接管 A，worker 释放 B、C，消费者依次取回 X、Y、A。沿着同一次收发追到驱动函数，再对照物理网卡怎样写入报文和回收缓冲区。",
+    "phases": [
+      {
+        "title": "30.1 从收包入口认清四个参数",
+        "lead": "网口号和队列号决定去哪里取，指针数组和批量上限决定怎样接收",
+        "steps": ["pmd30-rx-first", "pmd30-rx-array", "pmd30-rx-limit", "pmd30-rx-pass", "pmd30-rx-empty"],
+        "handover": "30.2 端口和队列怎样找到驱动"
+      },
+      {
+        "title": "30.2 端口和队列怎样找到驱动",
+        "lead": "网口启动后，沿端口号查函数指针，再用队列号取出驱动的队列对象",
+        "steps": ["pmd30-dispatch-link", "pmd30-dispatch-ports", "pmd30-dispatch-init", "pmd30-dispatch-configure", "pmd30-dispatch-setup", "pmd30-dispatch-start", "pmd30-dispatch-port", "pmd30-dispatch-queue", "pmd30-dispatch-library"],
+        "handover": "30.3 软件环怎样交出三个包"
+      },
+      {
+        "title": "30.3 软件环怎样交出三个包",
+        "lead": "入口排好 A、B、C，用接收回调核对这一批的数量和顺序",
+        "steps": ["pmd30-ring-rings", "pmd30-ring-hooks", "pmd30-ring-tag", "pmd30-ring-feed", "pmd30-ring-run", "pmd30-ring-observe"],
+        "handover": "30.4 物理网卡怎样交出一个包"
+      },
+      {
+        "title": "30.4 物理网卡怎样交出一个包",
+        "lead": "对照 ixgbe 标量接收示例，分清网卡写好数据、驱动补位和交给应用三个时刻",
+        "steps": ["pmd30-nic-pair", "pmd30-nic-write", "pmd30-nic-status", "pmd30-nic-replace", "pmd30-nic-miss", "pmd30-nic-tail"],
+        "handover": "30.5 三个包怎样进入发送队列"
+      },
+      {
+        "title": "30.5 三个包怎样进入发送队列",
+        "lead": "回到同一批 A、B、C，逐包选择出口，再按出口提交指针数组",
+        "steps": ["pmd30-batch-parse", "pmd30-batch-decide", "pmd30-batch-port", "pmd30-batch-index", "pmd30-batch-collect", "pmd30-batch-flush", "pmd30-batch-guard", "pmd30-batch-before"],
+        "handover": "30.6 发送只接收一个包时谁来释放"
+      },
+      {
+        "title": "30.6 发送只接收一个包时谁来释放",
+        "lead": "出口已有 X、Y，只能再收 A。沿 sent 找到 B、C 的释放位置",
+        "steps": ["pmd30-short-cases", "pmd30-short-fill", "pmd30-short-tx", "pmd30-short-bytes", "pmd30-short-release", "pmd30-short-free", "pmd30-short-stats", "pmd30-short-drain", "pmd30-short-end", "pmd30-short-compare", "pmd30-short-probe", "pmd30-short-result"],
+        "handover": "30.7 网卡读完以后怎样回收"
+      },
+      {
+        "title": "30.7 网卡读完以后怎样回收",
+        "lead": "对照 ixgbe 简单发送示例，追踪描述符发布、设备完成和驱动释放引用",
+        "steps": ["pmd30-done-space", "pmd30-done-record", "pmd30-done-publish", "pmd30-done-read", "pmd30-done-dd", "pmd30-done-cleanup"],
+        "handover": "30.8 从队列分工进入多核并发"
+      },
+      {
+        "title": "30.8 从队列分工进入多核并发",
+        "lead": "回看分配线程和队列的过程，找出每个网口上由同一 worker 负责的队列",
+        "steps": ["pmd30-cores-wait", "pmd30-cores-cpus", "pmd30-cores-select", "pmd30-cores-assign", "pmd30-cores-launch", "pmd30-cores-running", "pmd30-cores-next"],
+        "handover": "31.1 两个 worker 怎样分队列"
+      }
+    ],
+    "related": ["memory-dma", "rx-buffer", "tx-pool-rss", "architecture", "multicore", "throughput"]
+  },
+  {
+    "id": "multicore",
+    "title": "31.1～31.8 多核并发与内存模型",
+    "heading": "C 已经被新规则丢弃，为什么 B 还能发出去？",
+    "example": "两个 worker · 网口 0 收包，网口 1 发包 · 运行中加入 UDP 9000 丢弃规则",
+    "answer": "B 已按旧表完成判断，实验让它等在发送回调。主线程发布新表后，另一个 worker 收到 C 并按新表丢弃。B 能继续发送，旧表何时能回收还要看两个 worker 各自的进度。",
+    "phases": [
+      {
+        "title": "31.1 两个 worker 怎样分队列",
+        "lead": "从上一章的网口扫描回到启动配置，分清网口号、队列号和执行线程",
+        "steps": ["mc31-queue-scan", "mc31-queue-rx", "mc31-queue-tx", "mc31-queue-assign", "mc31-queue-rss", "mc31-queue-config", "mc31-queue-pair", "mc31-queue-second"],
+        "handover": "31.2 主线程怎样启动两个 worker"
+      },
+      {
+        "title": "31.2 主线程怎样启动两个 worker",
+        "lead": "主线程先准备参数，再逐个提交任务。沿着同一个 worker 指针进入工作函数",
+        "steps": ["mc31-launch-shared", "mc31-launch-fields", "mc31-launch-cpu", "mc31-launch-test", "mc31-launch-reset", "mc31-launch-start", "mc31-launch-call", "mc31-launch-success", "mc31-launch-arg"],
+        "handover": "31.3 读到 RUNNING 能确定什么"
+      },
+      {
+        "title": "31.3 读到 RUNNING 能确定什么",
+        "lead": "把发布状态的线程和读取状态的线程放在一起看，分清已提交、正在运行和持续有进展",
+        "steps": ["mc31-state-register", "mc31-state-online", "mc31-state-release", "mc31-state-acquire", "mc31-state-check", "mc31-state-wait", "mc31-state-heartbeat"],
+        "handover": "31.4 为什么统计可以用 relaxed"
+      },
+      {
+        "title": "31.4 为什么统计可以用 relaxed",
+        "lead": "每个 worker 先算本批增量，再逐项写入累计值。看清一个字段和一组字段各能保证什么",
+        "steps": ["mc31-stats-local", "mc31-stats-delta", "mc31-stats-flush", "mc31-stats-merge", "mc31-stats-declare", "mc31-stats-add", "mc31-stats-read", "mc31-stats-query", "mc31-stats-sample", "mc31-stats-guard"],
+        "handover": "31.5 新规则怎样被另一个核看见"
+      },
+      {
+        "title": "31.5 新规则怎样被另一个核看见",
+        "lead": "让 B 在发送前等一下，主线程发布丢弃规则，观察另一个 worker 怎样处理 C、D",
+        "steps": ["mc31-publish-a", "mc31-publish-hold", "mc31-publish-rule", "mc31-publish-prepare", "mc31-publish-build", "mc31-publish-exchange", "mc31-publish-enter", "mc31-publish-load", "mc31-publish-match", "mc31-publish-drop", "mc31-publish-count", "mc31-publish-ad"],
+        "handover": "31.6 旧表为什么还不能释放"
+      },
+      {
+        "title": "31.6 旧表为什么还不能释放",
+        "lead": "读者在一轮结束后才报告静默。对照放行 B 前后，观察旧表何时从待回收链表移除",
+        "steps": ["mc31-qsbr-retire", "mc31-qsbr-link", "mc31-qsbr-check", "mc31-qsbr-first", "mc31-qsbr-resume", "mc31-qsbr-report", "mc31-qsbr-progress", "mc31-qsbr-destroy", "mc31-qsbr-last"],
+        "handover": "31.7 两个 worker 怎样安全退出"
+      },
+      {
+        "title": "31.7 两个 worker 怎样安全退出",
+        "lead": "从主线程发出停止请求，跟到两个任务各自返回，检查什么时候可以释放资源",
+        "steps": ["mc31-stop-join", "mc31-stop-request", "mc31-stop-loop", "mc31-stop-load", "mc31-stop-unregister", "mc31-stop-finish", "mc31-stop-wait", "mc31-stop-clear", "mc31-stop-test"],
+        "handover": "31.8 从收发计数到性能基线"
+      },
+      {
+        "title": "31.8 从收发计数到性能基线",
+        "lead": "按队列核对六个包的去向，再回到汇总入口，给下一章保留可比较的起点",
+        "steps": ["mc31-base-bytes", "mc31-base-read", "mc31-base-queue", "mc31-base-total", "mc31-base-repeat", "mc31-base-log", "mc31-base-next"],
+        "handover": "32.1 从累计计数算出速率"
+      }
+    ],
+    "related": ["pmd-io", "tx-pool-rss", "packet-stats", "burst-cost", "architecture", "throughput"]
+  },
+  {
+    "id": "throughput",
+    "title": "32.1～32.8 性能压测与瓶颈定位",
+    "heading": "入口同样收到 64 个包，为什么出口只拿到 16 个？",
+    "example": "一个 worker · 每窗 64 个 64 字节 UDP 包 · 三组条件各跑五轮",
+    "answer": "tight 的出口环只能放 16 个包，接收端要等整窗处理完才取包。第一批剩下 16 个，第二批剩下 32 个，worker 共释放 48 个。每秒送达多少还要用接收端实收数除以本轮用时。",
+    "phases": [
+      {
+        "title": "32.1 从累计计数算出速率",
+        "lead": "接上 31.8 的 worker 总计，把起点、终点和实际经过的时间放在一起",
+        "steps": ["tp32-rate-read", "tp32-rate-total", "tp32-rate-field", "tp32-rate-batch", "tp32-rate-delta", "tp32-rate-elapsed"],
+        "handover": "32.2 怎样固定一轮压测的条件"
+      },
+      {
+        "title": "32.2 怎样固定一轮压测的条件",
+        "lead": "固定一个 worker、每个网口一条队列和每窗 64 个包，与基准组相比每次只改一个参数",
+        "steps": ["tp32-setup-cases", "tp32-setup-build", "tp32-setup-cpu", "tp32-setup-knobs", "tp32-setup-size", "tp32-setup-ports", "tp32-setup-capacity", "tp32-setup-ring", "tp32-setup-start", "tp32-setup-header", "tp32-setup-number", "tp32-setup-bulk"],
+        "handover": "32.3 预热和正式计时怎样分开"
+      },
+      {
+        "title": "32.3 预热和正式计时怎样分开",
+        "lead": "预热和正式运行走相同的收发流程，按时间和计数的前后差排除预热",
+        "steps": ["tp32-timer-warm", "tp32-timer-initial", "tp32-timer-clock", "tp32-timer-measure", "tp32-timer-window", "tp32-timer-pending", "tp32-timer-done", "tp32-timer-wait"],
+        "handover": "32.4 出口究竟收到了多少包"
+      },
+      {
+        "title": "32.4 出口究竟收到了多少包",
+        "lead": "从驱动接受的数量追到接收端实际取出的包，再核对两个数能否对上",
+        "steps": ["tp32-deliver-send", "tp32-deliver-drain", "tp32-deliver-identity", "tp32-deliver-sum", "tp32-deliver-balance", "tp32-deliver-pool"],
+        "handover": "32.5 只改收包上限会怎样"
+      },
+      {
+        "title": "32.5 只改收包上限会怎样",
+        "lead": "只比较 base 与 small，观察每窗非空收包批次和逐包处理次数",
+        "steps": ["tp32-burst-rx", "tp32-burst-count", "tp32-burst-empty", "tp32-burst-parse", "tp32-burst-flush", "tp32-burst-check"],
+        "handover": "32.6 出口拥塞时包丢在哪里"
+      },
+      {
+        "title": "32.6 出口拥塞时包丢在哪里",
+        "lead": "只比较 base 与 tight，逐批算清出口接管和 worker 释放的包数",
+        "steps": ["tp32-drop-queued", "tp32-drop-first", "tp32-drop-second", "tp32-drop-overlap", "tp32-drop-loss"],
+        "handover": "32.7 五轮数据怎样比较"
+      },
+      {
+        "title": "32.7 五轮数据怎样比较",
+        "lead": "从原始 CSV 重算各轮速率，先核对每组条件和包数，再比较中位数和波动",
+        "steps": ["tp32-compare-row", "tp32-compare-collect", "tp32-compare-rotate", "tp32-compare-csv", "tp32-compare-offline", "tp32-compare-unique", "tp32-compare-validate", "tp32-compare-mpps", "tp32-compare-median"],
+        "handover": "32.8 从软件计数走向硬件验证"
+      },
+      {
+        "title": "32.8 从软件计数走向硬件验证",
+        "lead": "软件环只能验证收发路径。接下来跟一条带 COUNT 的规则，找到查询网卡计数的入口",
+        "steps": ["tp32-hardware-generation", "tp32-hardware-software", "tp32-hardware-handle", "tp32-hardware-query", "tp32-hardware-ready", "tp32-hardware-support", "tp32-hardware-next"],
+        "handover": "33.1 查到命中就能确认卸载吗"
+      }
+    ],
+    "related": ["multicore", "packet-stats", "burst-cost", "pmd-io", "flow-query", "architecture", "nic-proof"]
+  },
+  {
+    "id": "nic-proof",
+    "title": "33.1～33.8 真机硬件卸载",
+    "heading": "规则命中 100 次，能证明网卡丢了这 100 个包吗？",
+    "example": "UDP 9000 · 110 个包 · 先强制网卡，再允许回退到软件",
+    "answer": "本次 net_ring 实验中，worker 收到全部 110 个包，按规则丢了 100 个，出口收到 10 个。COUNT 来自软件表。真机预检没有发现可用的 PCI 网卡，后面的 16 帧对照只检验判断逻辑。",
+    "phases": [
+      {
+        "title": "33.1 查到命中就能确认卸载吗",
+        "lead": "接上 32.8 的查询回调。把同一条规则的命中次数和实际安装位置对照起来",
+        "steps": ["np33-query-entry", "np33-query-bind", "np33-query-read", "np33-query-valid", "np33-query-software", "np33-query-output", "np33-query-where"],
+        "handover": "33.2 强制网卡执行时谁拒绝了规则"
+      },
+      {
+        "title": "33.2 强制网卡执行时谁拒绝了规则",
+        "lead": "对 net_ring 提交一条必须由网卡执行的规则，找到驱动返回错误的位置",
+        "steps": ["np33-require-ports", "np33-require-rule", "np33-require-probe", "np33-require-dispatch", "np33-require-miss", "np33-require-driver", "np33-require-wrap", "np33-require-record", "np33-require-cache", "np33-require-apply", "np33-require-plan", "np33-require-call", "np33-require-validate", "np33-require-ordinary", "np33-require-failed", "np33-require-rejected"],
+        "handover": "33.3 允许回退后规则装在哪里"
+      },
+      {
+        "title": "33.3 允许回退后规则装在哪里",
+        "lead": "保持匹配条件和动作不变，改成优先网卡执行，跟到第二次事务和最终安装记录",
+        "steps": ["np33-prefer-again", "np33-prefer-policy", "np33-prefer-constraint", "np33-prefer-plan", "np33-prefer-rerun", "np33-prefer-run", "np33-prefer-records", "np33-prefer-result", "np33-prefer-confirm", "np33-prefer-calls"],
+        "handover": "33.4 用 110 个包核对软件路径"
+      },
+      {
+        "title": "33.4 用 110 个包核对软件路径",
+        "lead": "观察同一批包的入口、命中、丢弃和出口，找出实际执行 DROP 的线程",
+        "steps": ["np33-packets-config", "np33-packets-base", "np33-packets-begin", "np33-packets-ids", "np33-packets-rx", "np33-packets-drop", "np33-packets-flush", "np33-packets-wait", "np33-packets-verify", "np33-packets-balance", "np33-packets-baseline", "np33-packets-filtered"],
+        "handover": "33.5 真机预检为什么停在这里"
+      },
+      {
+        "title": "33.5 真机预检为什么停在这里",
+        "lead": "从软件实验切回 Linux 的 PCI 设备清单，区分本轮停止的位置和后面尚未执行的检查",
+        "steps": ["np33-gate-preflight", "np33-gate-scan", "np33-gate-classify", "np33-gate-blocked", "np33-gate-report", "np33-gate-observed", "np33-gate-protect", "np33-gate-readonly"],
+        "handover": "33.6 怎样证明报文由网卡转发"
+      },
+      {
+        "title": "33.6 怎样证明报文由网卡转发",
+        "lead": "换到 M3 单向交换验收。沿源码看外部收发、网卡计数和暂停的 worker 如何互相印证",
+        "steps": ["np33-transfer-peer", "np33-transfer-ports", "np33-transfer-create", "np33-transfer-begin", "np33-transfer-frames", "np33-transfer-pause", "np33-transfer-send", "np33-transfer-receive", "np33-transfer-resume"],
+        "handover": "33.7 哪一项不符会推翻结论"
+      },
+      {
+        "title": "33.7 哪一项不符会推翻结论",
+        "lead": "核对同一轮的帧内容、包数、字节数和 worker 增量，再看离线对照能证明什么",
+        "steps": ["np33-evidence-fixture", "np33-evidence-pcap", "np33-evidence-count", "np33-evidence-worker", "np33-evidence-cases", "np33-evidence-verify", "np33-evidence-log"],
+        "handover": "33.8 从验收结果到独立开发"
+      },
+      {
+        "title": "33.8 从验收结果到独立开发",
+        "lead": "读懂报告的适用范围，带着“规则在哪里执行、命中了多少”回到命令行入口",
+        "steps": ["np33-design-stage", "np33-design-cleanup", "np33-design-exit", "np33-design-review", "np33-design-status", "np33-design-count", "np33-design-next"],
+        "handover": "34.1 从两次查询提炼需求"
+      }
+    ],
+    "related": ["throughput", "flow-query", "transfer-review", "hardware-rules", "count-error", "architecture", "rule-inspect"]
+  },
+  {
+    "id": "rule-inspect",
+    "title": "34.1～34.8 独立设计与开发业务模块",
+    "heading": "安装位置和命中数，怎样确认它们属于同一版规则？",
+    "example": "dppctl rule-inspect 20 1 · 从一条命令跟到管理服务和计数来源",
+    "answer": "一次请求先确定实际安装位置和版本，再按该版本读取普通 COUNT。规则 20 第 1 版开启了计数，零命中时显示 hits=0 bytes=0。第 2 版取消计数，只显示 count=no。仍指定第 1 版会收到 -ESTALE。",
+    "phases": [
+      {
+        "title": "34.1 从两次查询提炼需求",
+        "lead": "从第 33 章的规则 20 出发，对照 rule-status 和 count 两份输出，找出必须绑定的字段",
+        "steps": ["ri34-need-entry", "ri34-need-status", "ri34-need-where", "ri34-need-count", "ri34-need-numbers"],
+        "handover": "34.2 为什么选择一次请求"
+      },
+      {
+        "title": "34.2 为什么选择一次请求",
+        "lead": "从两次连接可能读到不同规则的例子，推导一次请求需要携带和返回的内容",
+        "steps": ["ri34-design-connections", "ri34-design-restore", "ri34-design-replan", "ri34-design-one", "ri34-design-operation", "ri34-design-request", "ri34-design-response", "ri34-design-size"],
+        "handover": "34.3 命令怎样变成请求"
+      },
+      {
+        "title": "34.3 命令怎样变成请求",
+        "lead": "沿着 rule-inspect 20 1 的三个参数，从命令行跟到普通模式的管理服务",
+        "steps": ["ri34-parse-command", "ri34-parse-header", "ri34-parse-range", "ri34-parse-generation", "ri34-parse-format", "ri34-parse-exchange", "ri34-parse-send", "ri34-parse-dispatch", "ri34-parse-managed", "ri34-parse-check", "ri34-parse-guard"],
+        "handover": "34.4 服务端怎样固定规则版本"
+      },
+      {
+        "title": "34.4 服务端怎样固定规则版本",
+        "lead": "先核对安装记录，再用查到的精确版本读取普通 COUNT",
+        "steps": ["ri34-version-case", "ri34-version-first", "ri34-version-expected", "ri34-version-locations", "ri34-version-plain", "ri34-version-settings", "ri34-version-installed", "ri34-version-exact", "ri34-version-recheck", "ri34-version-software", "ri34-version-hardware"],
+        "handover": "34.5 没有计数和零命中怎样区分"
+      },
+      {
+        "title": "34.5 没有计数和零命中怎样区分",
+        "lead": "对照没配 COUNT、计数为零和驱动没有返回完整读数三种情况",
+        "steps": ["ri34-output-zero", "ri34-output-valid", "ri34-output-commit", "ri34-output-send", "ri34-output-header", "ri34-output-error", "ri34-output-identity", "ri34-output-numbers"],
+        "handover": "34.6 测试怎样覆盖失败分支"
+      },
+      {
+        "title": "34.6 测试怎样覆盖失败分支",
+        "lead": "用单元测试核对参数边界、版本冲突和驱动查询失败，检查有没有输出半份结果",
+        "steps": ["ri34-test-arguments", "ri34-test-limits", "ri34-test-invalid", "ri34-test-fixture", "ri34-test-software", "ri34-test-hit", "ri34-test-guard", "ri34-test-fake", "ri34-test-driver", "ri34-test-empty", "ri34-test-none"],
+        "handover": "34.7 在 Linux 运行真实命令"
+      },
+      {
+        "title": "34.7 在 Linux 运行真实命令",
+        "lead": "对照实际进程、管理连接和命令结果，逐步验证规则创建、修改以及查询失败",
+        "steps": ["ri34-linux-start", "ri34-linux-client", "ri34-linux-fixture", "ri34-linux-initial", "ri34-linux-replace", "ri34-linux-compare", "ri34-linux-parallel", "ri34-linux-last", "ri34-linux-before", "ri34-linux-stale", "ri34-linux-disabled", "ri34-linux-old", "ri34-linux-end"],
+        "handover": "34.8 回到项目整体架构"
+      },
+      {
+        "title": "34.8 回到项目整体架构",
+        "lead": "把管理面的一行输出追到控制面、worker 与网卡，明确下一次真机验证的起点",
+        "steps": ["ri34-review-cli", "ri34-review-control", "ri34-review-worker", "ri34-review-metrics", "ri34-review-driver", "ri34-review-evidence", "ri34-review-next"],
+        "handover": "补验物理网卡卸载"
+      }
+    ],
+    "related": ["nic-proof", "count-error", "linux-debug", "flow-query", "architecture"]
   },
   {
     "id": "project-review",
     "title": "UDP 9000 规则全流程复盘",
     "heading": "收到 UDP 9000 就丢弃，这条规则是怎样生效的？",
     "example": "7.1 · 网口 0 · 规则 20 · 对照软件查表和驱动安装",
-    "answer": "从命令跟到安装，再找报文在哪里丢弃。最后沿设备复位路径查看已安装的驱动规则怎样重建。",
+    "answer": "从命令跟到规则安装、报文命中与丢弃，再对照驱动复位或软件规则从磁盘恢复。",
     "phases": [
       {
         "title": "命令进入 dppd",
@@ -66,10 +1252,17 @@
       {
         "title": "复位后恢复驱动规则",
         "lead": "保存原定义，重新取得句柄，等 worker 就绪",
-        "steps": ["review-capture", "review-rebuild", "review-resume"]
+        "steps": ["review-capture", "review-rebuild", "review-resume"],
+        "handover": "7.2 用 UDP 9000 接回软件规则与进程重启"
+      },
+      {
+        "title": "7.2 UDP 9000 从规则安装到新进程恢复",
+        "lead": "用同一匹配条件串起命令、规则计数与新进程的发包结果",
+        "steps": ["review-restart-cli-actions", "review-restart-count-action", "review-restart-store-load", "review-restart-worker-result"],
+        "handover": "7.3 从启动到退出看三个包的去向"
       }
     ],
-    "related": ["architecture", "online", "packet", "hardware-rules"]
+    "related": ["udp-path", "packet-lifecycle", "architecture", "online", "packet", "hardware-rules", "managed-release"]
   },
   {
     "id": "acl",
@@ -169,7 +1362,7 @@
         "tone": "denied"
       }
     ],
-    "related": ["tunnel"]
+    "related": ["rx-buffer", "tx-pool-rss", "burst-cost", "tunnel"]
   },
   {
     "id": "tunnel",
@@ -252,6 +1445,7 @@
   {
     "id": "lifecycle",
     "title": "程序从启动到退出",
+    "related": ["linux-debug", "startup-isolation", "process-replay", "architecture", "packet-lifecycle"],
     "heading": "dppd 从启动到退出做了什么？",
     "example": "普通启动路径 · 主线程管理，worker 收发",
     "answer": "看网口什么时候准备好、worker 什么时候启动、退出时资源为什么按顺序释放。",
@@ -509,7 +1703,7 @@
         "steps": ["stats-cleanup-ack-final", "stats-cleanup-ack-revision", "stats-cleanup-ack-clear", "stats-cleanup-ack-save", "stats-cleanup-ack-reread", "stats-cleanup-ack-monitor", "stats-cleanup-ack-business"]
       }
     ],
-    "related": ["ipv4-arp", "packet", "architecture"]
+    "related": ["burst-cost", "ipv4-arp", "packet", "architecture", "multicore", "throughput"]
   },
   {
     "id": "transfer",
@@ -584,7 +1778,7 @@
         "steps": ["transfer-evidence-baseline", "transfer-evidence-paused-window", "transfer-evidence-delivery", "transfer-evidence-hit-delta", "transfer-evidence-worker", "transfer-evidence-shared-directions"]
       }
     ],
-    "related": ["hardware-rules", "online", "architecture", "durable-request"]
+    "related": ["transfer-review", "transfer-rollback", "flow-query", "hardware-rules", "online", "architecture", "durable-request"]
   },
   {
     "id": "durable-request",
@@ -810,9 +2004,213 @@
         "lead": "跟着同一个启动编号，从写入启动意图读到 execv、ready 和版本切换",
         "steps": ["managed-release-launch-intent", "managed-release-launch-supervisor", "managed-release-launch-verify-intent", "managed-release-launch-exec", "managed-release-launch-match-record", "managed-release-socket-register", "managed-release-launch-switch", "managed-release-launch-late-test"],
         "handover": "14.6 升级中断后，怎样决定继续切换还是恢复旧版本"
+      },
+      {
+        "title": "14.6 升级中断后，怎样决定继续切换还是恢复旧版本",
+        "lead": "从升级记录走到候选就绪时的提交，以及恢复旧版本时的当前策略预检",
+        "steps": ["managed-release-recover-record", "managed-release-recover-candidate", "managed-release-recover-keep-old", "managed-release-recover-restart-old", "managed-release-recover-committed", "managed-release-recover-candidate-test", "managed-release-recover-policy-test"],
+        "handover": "14.7 滚动升级怎样确认还有足够实例就绪"
+      },
+      {
+        "title": "14.7 滚动升级怎样确认还有足够实例就绪",
+        "lead": "看三个实例怎样取锁、预检，并在每一轮重新计算其余实例的就绪数",
+        "steps": ["managed-release-rolling-input", "managed-release-rolling-locks", "managed-release-rolling-status", "managed-release-rolling-threshold", "managed-release-rolling-upgrade", "managed-release-rolling-gate-test"],
+        "handover": "14.8 安装前怎样核对发布包的摘要和内容"
+      },
+      {
+        "title": "14.8 安装前怎样核对发布包的摘要和内容",
+        "lead": "从安装调用读到整包摘要、成员清单和发布 ID，再对照单个文件校验失败的用例",
+        "steps": ["managed-release-bundle-install-input", "managed-release-bundle-pack-digests", "managed-release-bundle-expected-digest", "managed-release-bundle-members", "managed-release-bundle-manifest", "managed-release-bundle-return", "managed-release-bundle-member-test"],
+        "handover": "14.9 校验通过的版本怎样写入发布目录"
+      },
+      {
+        "title": "14.9 校验通过的版本怎样写入发布目录",
+        "lead": "对照同版本复查、临时目录写入和一次改名发布的时机",
+        "steps": ["managed-release-install-lock", "managed-release-bundle-install-input", "managed-release-install-present", "managed-release-install-verify-existing", "managed-release-install-temp", "managed-release-install-publish", "managed-release-install-test"],
+        "handover": "14.10 怎样用两次独立构建验证二进制可复现"
+      },
+      {
+        "title": "14.10 怎样用两次独立构建验证二进制可复现",
+        "lead": "从两套独立目录读到三个正式程序的摘要比较与结果报告",
+        "steps": ["managed-release-reproduce-directories", "managed-release-reproduce-compile", "managed-release-reproduce-build-checks", "managed-release-reproduce-report", "managed-release-reproduce-test"],
+        "handover": "14.11 两次构建怎样统一路径并记录工具链"
+      },
+      {
+        "title": "14.11 两次构建怎样统一路径并记录工具链",
+        "lead": "沿路径映射、Meson 实际选项和配置日志核对构建环境",
+        "steps": ["managed-release-build-environment", "managed-release-build-options", "managed-release-build-toolchain"],
+        "handover": "14.12 源码归档怎样生成，报告里的两种源码摘要有什么用"
+      },
+      {
+        "title": "14.12 源码归档怎样生成，报告里的两种源码摘要有什么用",
+        "lead": "从源码收集和 tar 生成读到完整归档摘要和逐文件代码摘要",
+        "steps": ["managed-release-source-select", "managed-release-source-normalize", "managed-release-source-tar", "managed-release-source-report-digests", "managed-release-source-archive-test"],
+        "handover": "14.13 发布生命周期测试怎样验证切换和回滚"
+      },
+      {
+        "title": "14.13 发布生命周期测试怎样验证切换和回滚",
+        "lead": "从测试包和持久策略读到正常升级与两种失败的断言",
+        "steps": ["managed-release-lifecycle-variants", "managed-release-lifecycle-package-pair", "managed-release-lifecycle-policy", "managed-release-lifecycle-healthy", "managed-release-lifecycle-failed"],
+        "handover": "14.14 怎样区分控制进程中断和 daemon 崩溃"
+      },
+      {
+        "title": "14.14 怎样区分控制进程中断和 daemon 崩溃",
+        "lead": "沿两种故障的实际起点对照 recover 的结果",
+        "steps": ["managed-release-lifecycle-interrupt-controller", "managed-release-lifecycle-finish-switch", "managed-release-lifecycle-rolling-result", "managed-release-lifecycle-restart-daemon"],
+        "handover": "14.15 TAP 验收怎样确认升级后 DROP 仍生效"
+      },
+      {
+        "title": "14.15 TAP 验收怎样确认升级后 DROP 仍生效",
+        "lead": "用 TAP 入口和出口以及 worker RX 指标验证策略实际生效",
+        "steps": ["managed-release-lifecycle-tap-setup", "managed-release-lifecycle-tap-assertions", "managed-release-lifecycle-tap-counts"],
+        "handover": "14.16 联合验收怎样核对发布测试报告"
+      },
+      {
+        "title": "14.16 联合验收怎样核对发布测试报告",
+        "lead": "逐项核对发布报告的源码、二进制、步骤及证据范围",
+        "steps": ["managed-release-evidence-source", "managed-release-evidence-steps-and-binaries", "managed-release-evidence-packet-counts", "managed-release-evidence-release-scope", "managed-release-evidence-release-scope-test"],
+        "handover": "14.17 普通和 TAP 发布报告怎样对应到同一套构建"
+      },
+      {
+        "title": "14.17 普通和 TAP 发布报告怎样对应到同一套构建",
+        "lead": "用三个程序摘要找到同一套构建，再比较普通和 TAP 的包摘要",
+        "steps": ["managed-release-evidence-build-matrix", "managed-release-evidence-match-tap", "managed-release-evidence-match-package", "managed-release-evidence-tap-test"],
+        "handover": "14.18 复现报告怎样与正式发布输入对齐"
+      },
+      {
+        "title": "14.18 复现报告怎样与正式发布输入对齐",
+        "lead": "分别核对两类源码摘要、两组程序结果与参考构建元数据",
+        "steps": ["managed-release-evidence-repro-source", "managed-release-evidence-repro-binaries", "managed-release-evidence-repro-metadata", "managed-release-evidence-repro-test"],
+        "handover": "14.19 性能报告的五轮样本怎样复算"
+      },
+      {
+        "title": "14.19 性能报告的五轮样本怎样复算",
+        "lead": "先核对场景和五轮数据，再分别复算队列和控制面的中位数",
+        "steps": ["managed-release-performance-input", "managed-release-performance-queue-median", "managed-release-performance-control-median", "managed-release-performance-report-test"],
+        "handover": "14.20 四份性能报告怎样合成八项门槛结果"
+      },
+      {
+        "title": "14.20 四份性能报告怎样合成八项门槛结果",
+        "lead": "对照冻结契约以及两种路径、两个规模怎样汇总八项结果",
+        "steps": ["managed-release-performance-delegate-m4", "managed-release-performance-contract", "managed-release-performance-control-gates", "managed-release-performance-coverage", "managed-release-performance-all-gates-test"],
+        "handover": "14.21 软件验收报告怎样写出最终结论"
+      },
+      {
+        "title": "14.21 软件验收报告怎样写出最终结论",
+        "lead": "从初始报告开始，查看输入证据和最终通过或失败的结论",
+        "steps": ["managed-release-software-report-initial", "managed-release-software-report-inputs", "managed-release-software-report-complete", "managed-release-software-report-final", "managed-release-software-report-test"],
+        "handover": "14.22 单套构建怎样生成联合验收的输入报告"
+      },
+      {
+        "title": "14.22 单套构建怎样生成联合验收的输入报告",
+        "lead": "从构建身份和五个顶层命令入手，跟到基线的四个子步骤",
+        "steps": ["managed-release-profile-command-order", "managed-release-profile-command-results", "managed-release-profile-compile-identity", "managed-release-profile-baseline"],
+        "handover": "14.23 怎样确认单测没少跑并检查 sanitizer 日志"
+      },
+      {
+        "title": "14.23 怎样确认单测没少跑并检查 sanitizer 日志",
+        "lead": "对照 Meson 注册清单、实际状态和日志中的异常",
+        "steps": ["managed-release-profile-unit-log", "managed-release-profile-unit-results", "managed-release-profile-sanitizer-logs", "managed-release-profile-unit-inventory-test", "managed-release-profile-unit-output-test"],
+        "handover": "14.24 验收怎样核对运行前后的源码和程序"
+      },
+      {
+        "title": "14.24 验收怎样核对运行前后的源码和程序",
+        "lead": "对照运行前后的摘要，并跟到重启子报告的状态文件检查",
+        "steps": ["managed-release-profile-rehash", "managed-release-profile-validate-identity", "managed-release-profile-child-evidence", "managed-release-profile-restart-evidence", "managed-release-profile-identity-test"],
+        "handover": "14.25 重启测试怎样用两个全新进程验证规则恢复"
+      },
+      {
+        "title": "14.25 重启测试怎样用两个全新进程验证规则恢复",
+        "lead": "对照两个新 EAL 进程、同一状态文件和更新后的 UDP 规则",
+        "steps": ["managed-release-restart-launch", "managed-release-restart-open", "managed-release-restart-swap-rules", "managed-release-restart-traffic", "managed-release-restart-exit", "managed-release-restart-report"],
+        "handover": "14.26 持久规则批量更新怎样把两条变更一起发布"
+      },
+      {
+        "title": "14.26 持久规则批量更新怎样把两条变更一起发布",
+        "lead": "沿 UDP 9000、9001 核对旧版本、提交一个任务并一次切换软件匹配表",
+        "steps": ["managed-release-batch-expected", "managed-release-batch-submit", "managed-release-batch-admit", "managed-release-batch-versions", "managed-release-batch-handle", "managed-release-batch-wait", "managed-release-batch-changes", "managed-release-batch-snapshot", "managed-release-batch-exchange"],
+        "handover": "14.27 软件规则已发布后，怎样确认这一批已经写盘"
+      },
+      {
+        "title": "14.27 软件规则已发布后，怎样确认这一批已经写盘",
+        "lead": "沿 UDP 9000、9001 对照当前版本 49、已保存版本 47，以及写盘失败后的补写",
+        "steps": ["managed-release-save-poll", "managed-release-save-revision", "managed-release-save-snapshot", "managed-release-save-sync", "managed-release-save-saved", "managed-release-save-worker", "managed-release-save-fault-test", "managed-release-save-repair"],
+        "handover": "14.28 重启时怎样用原版本恢复两条规则"
+      },
+      {
+        "title": "14.28 重启时怎样用原版本恢复两条规则",
+        "lead": "从磁盘的整体版本 49 和规则 48、49 跟到分批重放、一次发布与计数从零开始",
+        "steps": ["managed-release-replay-load", "managed-release-replay-decode", "managed-release-replay-begin", "managed-release-replay-queue", "managed-release-replay-keep", "managed-release-replay-record", "managed-release-replay-finish", "managed-release-replay-fresh-count", "managed-release-replay-verify"],
+        "handover": "14.29 重放中途失败，已恢复的规则怎样清理"
+      },
+      {
+        "title": "14.29 重放中途失败，已恢复的规则怎样清理",
+        "lead": "从第 70 次创建失败跟到本批句柄、前面批次的规则和文件锁",
+        "steps": ["managed-release-replay-fail-fixture", "managed-release-replay-fail-inject", "managed-release-replay-fail-cleanup", "managed-release-replay-fail-batch", "managed-release-replay-fail-previous", "managed-release-replay-fail-outcome", "managed-release-replay-fail-retry", "managed-release-replay-fail-proof"],
+        "handover": "14.30 状态文件怎样挡住第二个写入进程"
+      },
+      {
+        "title": "14.30 状态文件怎样挡住第二个写入进程",
+        "lead": "区分状态文件和独立锁文件，沿第二个写入进程跟到 -EBUSY",
+        "steps": ["managed-release-lock-store", "managed-release-lock-acquire", "managed-release-lock-identity", "managed-release-lock-rename", "managed-release-lock-save", "managed-release-lock-release", "managed-release-lock-contender", "managed-release-lock-busy"],
+        "handover": "14.31 状态文件损坏时，启动会在哪一步拒绝"
+      },
+      {
+        "title": "14.31 状态文件损坏时，启动会在哪一步拒绝",
+        "lead": "沿实际的坏文件用例对照格式版本、CRC32、规则有效性和重新编码检查",
+        "steps": ["managed-release-decode-open", "managed-release-decode-read", "managed-release-decode-header", "managed-release-decode-crc", "managed-release-decode-rules", "managed-release-decode-compare", "managed-release-decode-mutated", "managed-release-decode-invalid"],
+        "handover": "14.32 状态文件怎样选择格式版本并读取旧文件"
+      },
+      {
+        "title": "14.32 状态文件怎样选择格式版本并读取旧文件",
+        "lead": "从文件头回看规则之后的数据，对照 v1 到 v6 的读取顺序和三组兼容性用例",
+        "steps": ["managed-release-format-header", "managed-release-format-write", "managed-release-format-routing", "managed-release-format-conntrack", "managed-release-format-nd6", "managed-release-format-requests", "managed-release-format-legacy", "managed-release-format-skip", "managed-release-format-coexist"],
+        "handover": "14.33 单条规则怎样写进状态文件并读回"
+      },
+      {
+        "title": "14.33 单条规则怎样写进状态文件并读回",
+        "lead": "用 UDP 9000 的字节位置串起表键、队列号和规则，再沿解码路径读回同一条记录",
+        "steps": ["managed-release-record-entry", "managed-release-record-example", "managed-release-record-wire", "managed-release-record-size", "managed-release-record-encoder", "managed-release-record-header", "managed-release-record-udp", "managed-release-record-mark", "managed-release-record-read", "managed-release-record-decoder", "managed-release-record-restore", "managed-release-record-unused", "managed-release-record-proof"],
+        "handover": "14.34 重启时怎样核对规则和所属模板"
+      },
+      {
+        "title": "14.34 重启时怎样核对规则和所属模板",
+        "lead": "沿表键 200 找到示例端口 9001，跟着规则副本判断 UDP 9000 和 MARK 参数能否通过",
+        "steps": ["managed-release-template-decode", "managed-release-template-tables", "managed-release-template-example", "managed-release-template-sample", "managed-release-template-entry", "managed-release-template-lookup", "managed-release-template-guard", "managed-release-template-copy", "managed-release-template-ports", "managed-release-template-actions", "managed-release-template-equal", "managed-release-template-mask", "managed-release-template-proof", "managed-release-template-count"],
+        "handover": "14.35 规则都匹配模板，为什么还会返回 -ENOSPC"
+      },
+      {
+        "title": "14.35 规则都匹配模板，为什么还会返回 -ENOSPC",
+        "lead": "从两张表共用队列 0 开始，算出模板引用、资源凭据和各类资源的用量，再看容量不足怎样报错",
+        "steps": ["managed-release-capacity-count", "managed-release-capacity-pair", "managed-release-capacity-config", "managed-release-capacity-limits", "managed-release-capacity-required", "managed-release-capacity-window", "managed-release-capacity-tickets", "managed-release-capacity-owner", "managed-release-capacity-flow", "managed-release-capacity-quotas", "managed-release-capacity-fixture", "managed-release-capacity-short", "managed-release-capacity-decode"],
+        "handover": "14.36 重启时怎样检查路由和网口绑定"
+      },
+      {
+        "title": "14.36 重启时怎样检查路由和网口绑定",
+        "lead": "从安装口 7 和路由出口 9、11 读到启动时核对设备，看看为什么换序能通过，接口改名会被拒绝",
+        "steps": ["managed-release-routing-branch", "managed-release-routing-ports", "managed-release-routing-exits", "managed-release-routing-records", "managed-release-routing-probe", "managed-release-routing-compile", "managed-release-routing-ipv4", "managed-release-routing-ipv6", "managed-release-routing-install", "managed-release-routing-open", "managed-release-routing-before", "managed-release-routing-read", "managed-release-routing-input", "managed-release-routing-match", "managed-release-routing-after", "managed-release-routing-test", "managed-release-routing-restart"],
+        "handover": "14.37 重启时怎样核对连接跟踪策略"
+      },
+      {
+        "title": "14.37 重启时怎样核对连接跟踪策略",
+        "lead": "路由表建好后，沿 SNAT 和 DNAT 的内外网口检查，区分网口编号与转换后的源端口",
+        "steps": ["managed-release-nat-start", "managed-release-nat-ports", "managed-release-nat-example", "managed-release-nat-enabled", "managed-release-nat-capacity", "managed-release-nat-match", "managed-release-nat-snat-test", "managed-release-nat-bad", "managed-release-nat-version"],
+        "handover": "14.38 重启时怎样核对 ND 和 ARP 的本机地址"
+      },
+      {
+        "title": "14.38 重启时怎样核对 ND 和 ARP 的本机地址",
+        "lead": "对照 IPv6 与 IPv4 的本机地址，分清同一网口上的重复地址与文件中缺少的网口",
+        "steps": ["managed-release-local-start", "managed-release-local-ipv6", "managed-release-local-vlan", "managed-release-local-nd", "managed-release-local-v4", "managed-release-local-policy", "managed-release-local-arp", "managed-release-local-bad"],
+        "handover": "14.39 重启时怎样核对请求回执"
+      },
+      {
+        "title": "14.39 重启时怎样核对请求回执",
+        "lead": "用一条 ARP 配置请求串起配置块、客户端序号、遗留回执和重启后的取消结果",
+        "steps": ["managed-release-receipt-start", "managed-release-receipt-reserve", "managed-release-receipt-structure", "managed-release-receipt-clients", "managed-release-receipt-fields", "managed-release-receipt-pair", "managed-release-receipt-decode", "managed-release-receipt-cancel"],
+        "handover": "7.3 从启动到退出看三个包的去向"
       }
     ],
-    "related": ["managed-health", "durable-request"]
+    "related": ["packet-lifecycle", "managed-health", "durable-request", "project-review"]
   },
   {
     "id": "hardware-rules",
@@ -869,6 +2267,6 @@
         "steps": ["update-check", "update-create", "update-delete-old", "update-publish", "update-query", "update-clean", "update-restore"]
       }
     ],
-    "related": ["architecture", "online"]
+    "related": ["architecture", "online", "count-debug", "flow-query", "shared-recovery", "shared-retry", "shared-faults", "nic-proof"]
   }
 ]

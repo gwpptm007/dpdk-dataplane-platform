@@ -32,7 +32,7 @@ def command(arguments, cwd=None, environment=None):
 
 
 def source_files(root):
-    """只收集明确的源码和文档目录，发布机无需携带 Git 元数据或私有运行配置"""
+    """按白名单收集源码和文档，统一文本换行后返回文件内容与权限"""
     names = {name for name in ("meson.build", "meson_options.txt", "README.md", "LICENSE") if (root / name).is_file()}
     for directory in ("app", "include", "lib", "scripts", "tests", "docs"):
         source_directory = root / directory
@@ -59,7 +59,7 @@ def source_files(root):
 
 
 def archive(files):
-    """不记录操作者、构建目录和当前时间，避免无关环境改变发布包摘要"""
+    """固定成员顺序、时间和属主，返回可重复生成的 tar 字节"""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w", format=tarfile.USTAR_FORMAT) as output:
         for name, (data, mode) in sorted(files.items()):
@@ -72,6 +72,7 @@ def archive(files):
 
 
 def build_metadata(build):
+    """从 Meson 信息与日志读取构建选项、依赖版本和实际工具链"""
     metadata = {}
     for name in ("intro-buildoptions.json", "intro-dependencies.json"):
         path = build / "meson-info" / name
@@ -79,7 +80,7 @@ def build_metadata(build):
             raise ValueError("缺少 Meson 构建信息：" + str(path))
         information = json.loads(path.read_text(encoding="utf-8"))
         if name == "intro-buildoptions.json":
-            # 只保留影响二进制的可移植选项，安装目录等绝对路径不进入可复现信息
+            # 保留与构建相关的选项，路径映射的本机根目录统一记为 <build-root>
             names = {"buildtype", "optimization", "debug", "b_ndebug", "b_lto", "b_sanitize", "werror", "tests", "c_std",
                      "c_args", "c_link_args"}
             metadata["options"] = {item["name"]: item["value"] for item in information if item["name"] in names}
@@ -139,7 +140,8 @@ def pack(root, build, output):
 
 
 def verify_bundle(path, expected_sha256):
-    """先验证调用者持有的摘要，再检查每个成员，禁止链接、路径越界和重复成员"""
+    """校验发布包，返回清单摘要作为发布 ID，以及清单和待安装文件"""
+    # 比对调用方提供的包摘要 → 检查 tar 成员 → 按清单核对文件
     if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
         raise ValueError("必须提供完整的小写 SHA256")
     if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_PACKAGE:
@@ -148,6 +150,7 @@ def verify_bundle(path, expected_sha256):
     if digest(data) != expected_sha256:
         raise ValueError("发布包 SHA256 与预期不符")
     payload, total = {}, 0
+    # 合规成员只读入内存，安装时再写入发布目录
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as source:
         for member in source:
             name = member.name
@@ -183,13 +186,14 @@ def verify_bundle(path, expected_sha256):
 
 
 def reproduce(root, work, report, meson_arguments, jobs=None):
-    """同一份源码在两个新目录各自编译，只有正式程序逐字节相同才通过"""
+    """用同一源码快照独立构建两次，比较正式程序摘要并写出报告"""
     # Ninja 默认可能按整机核数启动任务，显式并发避免突破本轮分配的 CPU 预算
     if jobs is None:
         jobs = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
     if type(jobs) is not int or jobs < 1:
         raise ValueError("构建并发必须是正整数")
     files = source_files(root)
+    # 完整归档摘要用于核对发布输入，逐文件摘要便于定位代码变化
     source_sha256 = digest(archive(files))
     code_source = {name: digest(data.replace(b"\r\n", b"\n")) for name, (data, _) in files.items()
                    if name in ("meson.build", "meson_options.txt") or
@@ -199,6 +203,7 @@ def reproduce(root, work, report, meson_arguments, jobs=None):
         raise ValueError("复现工作目录必须尚不存在，避免覆盖已有产物")
     work.mkdir(parents=True)
     results = []
+    # 同一份快照 → 两套 source/build 目录 → 分别编译并记录摘要
     for index in range(2):
         base = work / str(index)
         source, build = base / "source", base / "build"
@@ -208,6 +213,7 @@ def reproduce(root, work, report, meson_arguments, jobs=None):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
             path.chmod(mode)
+        # 固定构建环境的几个值，两轮路径统一映射到 /dppd-build
         environment = dict(os.environ, SOURCE_DATE_EPOCH="0", TZ="UTC", LC_ALL="C", PYTHONHASHSEED="0")
         mapping = f"-ffile-prefix-map={base}=/dppd-build -fdebug-prefix-map={base}=/dppd-build"
         environment["CFLAGS"] = (environment.get("CFLAGS", "") + " " + mapping).strip()
@@ -221,6 +227,7 @@ def reproduce(root, work, report, meson_arguments, jobs=None):
         if (options.get("tests") is not True or options.get("werror") is not True or
                 options.get("b_ndebug") != "false" or options.get("buildtype") != "debugoptimized"):
             raise ValueError("复现构建必须开启 tests、werror、断言并使用 debugoptimized")
+    # 三个程序的摘要一致，且原始源码归档摘要未变 → 通过复现检查
     result = {"schema": 1, "success": results[0] == results[1] and digest(archive(source_files(root))) == source_sha256,
               "scope": "two_independent_build_directories", "code_source_sha256": code_source,
               "source_sha256": source_sha256, "builds": results, "build_jobs": jobs,

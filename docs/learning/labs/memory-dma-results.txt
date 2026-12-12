@@ -1,0 +1,57 @@
+===booted===
+Linux dppd 6.1.0-50-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.176-1 (2026-07-02) x86_64 GNU/Linux
+MemTotal:        2014160 kB
+vCPUs=2
+gcc gcc (Debian 12.2.0-14+deb12u1) 12.2.0
+python3 Python 3.11.2
+meson 1.0.1
+ninja 1.11.1
+gdb GNU gdb (Debian 13.1-3) 13.1
+pkg-config 1.8.1
+libdpdk 22.11.11
+===before===
+HugePages_Total:      64
+HugePages_Free:       64
+HugePages_Rsvd:        0
+HugePages_Surp:        0
+Hugepagesize:       2048 kB
+Hugetlb:          131072 kB
+===build===
+cb9da940328382183140e714c746ba634cb87c2c2edcbbb9aa0717f0ae807396  docs/learning/labs/memory_dma.c
+e3c2753eb1477dcc6cb5460d616879d6908890c064db88333e93e898514bde63  docs/learning/labs/run_memory_dma.py
+9b2583838a383300e5427bfec331550e58e8a48ed7ca2b6c68ba738f8103c74e  lib/device/device.c
+57701ff1efb172155cb23ab25cb4c0705043864e6408515b564ce5b9c362ade9  app/dppd/main.c
+87b22dc7c505f2c47f9d1ee6a031f826bc4bf80fc45721755047af097c75eb63  lib/dataplane/worker.c
+lab-exit=0
+mode=normal eal_mb=64
+ports=2 shared_pool=dppd_mbuf_s0 capacity=1024 available=1024
+huge=0 segment_page=4096 kernel_kb=4 iova=VA
+mbuf=128 private=0 buf_len=2176 element=2304 available=1023
+alloc off=128 len=0 tail=2048 va_delta=128 iova_delta=128
+append off=128 len=64 tail=1984 va_delta=128 iova_delta=128
+prepend off=114 len=78 tail=1984 va_delta=114 iova_delta=114
+bounds rejected=2 payload_unchanged=yes
+tx queued=1 available=1023
+dequeue same_mbuf=yes len=78 available=1023
+free available=1024
+mode=huge eal_mb=64
+ports=2 shared_pool=dppd_mbuf_s0 capacity=1024 available=1024
+huge=1 segment_page=2097152 kernel_kb=2048 iova=VA
+mbuf=128 private=0 buf_len=2176 element=2304 available=1023
+alloc off=128 len=0 tail=2048 va_delta=128 iova_delta=128
+append off=128 len=64 tail=1984 va_delta=128 iova_delta=128
+prepend off=114 len=78 tail=1984 va_delta=114 iova_delta=114
+bounds rejected=2 payload_unchanged=yes
+tx queued=1 available=1023
+dequeue same_mbuf=yes len=78 available=1023
+free available=1024
+hugetlbfs files=32 bytes=67108864
+huge_free before=64 after_exit=32 after_cleanup=64
+comparison=matched
+===after===
+HugePages_Total:      64
+HugePages_Free:       64
+HugePages_Rsvd:        0
+HugePages_Surp:        0
+Hugepagesize:       2048 kB
+Hugetlb:          131072 kB

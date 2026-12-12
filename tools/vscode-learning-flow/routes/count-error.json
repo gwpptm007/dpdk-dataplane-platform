@@ -1,0 +1,402 @@
+[
+  {
+    "id": "ce27-start-first",
+    "title": "沿用原来的错误首行",
+    "summary": "接上 26.8 的输出位置",
+    "symbol": "main()",
+    "detail": "规则 20 已从版本 1 更新到 2。这里仍然原样打印服务端错误。只看这一行，用户不知道之前要求的是哪个版本。",
+    "file": "app/dppctl/main.c",
+    "start": "fprintf(stderr, \"dppctl: request failed: %s (%d)\\n\",",
+    "end": "status < 0 && status >= -4095 ? strerror(-status) : \"unknown error\", status);"
+  },
+  {
+    "id": "ce27-start-update",
+    "title": "先复现旧版本查询",
+    "summary": "目的端口从 9000 改为 9001",
+    "symbol": "run()",
+    "detail": "上一章更新成功后仍用第 1 版查询。断言同时检查 -ESTALE 和驱动查询次数，确认拒绝发生在查计数之前。",
+    "file": "docs/learning/labs/udp_path.c",
+    "start": "apply(&control, scenario, 1, 9001);",
+    "end": "check_status(&control, scenario);"
+  },
+  {
+    "id": "ce27-start-input",
+    "title": "让两版客户端收到同一个错误",
+    "summary": "客户端实验固定返回 -ESTALE",
+    "symbol": "lab_recv()",
+    "detail": "上一处用项目代码确认了错误来源。现在单独比较客户端，复制请求头并只写入失败状态，让两版程序面对相同响应。",
+    "file": "docs/learning/labs/count_error.c",
+    "start": "memset(response, 0, size);",
+    "end": "response->status = -ESTALE;"
+  },
+  {
+    "id": "ce27-start-output",
+    "title": "新旧输出只差第二行",
+    "summary": "退出码 1，stdout 为空",
+    "symbol": "stale",
+    "detail": "本机首行为 Unknown error (-116)。下一行给出 ID、请求版本和查询方法。要显示这两个数字，先回到构造请求的地方。",
+    "file": "docs/learning/labs/count-error-results.txt",
+    "start": "{\"case\":\"stale\",\"command\":\"dppctl count 20 1\",\"exit\":1,\"stdout\":\"\",\"stderr\":\"dppctl: request failed: Unknown error (-116)\\ndppctl: count rule_id=20 expected_generation=1 does not match. Check the current generation with 'dppctl rule-status 20'\\n\"}",
+    "end": "{\"case\":\"stale\",\"command\":\"dppctl count 20 1\",\"exit\":1,\"stdout\":\"\",\"stderr\":\"dppctl: request failed: Unknown error (-116)\\ndppctl: count rule_id=20 expected_generation=1 does not match. Check the current generation with 'dppctl rule-status 20'\\n\"}"
+  },
+  {
+    "id": "ce27-args-argv",
+    "title": "全局参数留在命令前",
+    "summary": "传入 count、20 和 1",
+    "symbol": "main()",
+    "detail": "去掉程序名及可选的 --socket 路径，build_request 收到三个参数。命令和两个数字都还保留在本次请求中。",
+    "file": "app/dppctl/main.c",
+    "start": "rc = build_request(argc - argument, argv + argument, &request);",
+    "end": "return EXIT_FAILURE;"
+  },
+  {
+    "id": "ce27-args-query",
+    "title": "区分 count 和 rule-age",
+    "summary": "参数相同，操作类型不同",
+    "symbol": "build_request()",
+    "detail": "argv[0] 决定 operation。argv[1] 的 20 填入 rule_id，argv[2] 的 1 填入 expected_generation。诊断要先确认这是 count。",
+    "file": "app/dppctl/main.c",
+    "start": "if (argc == 3 && (strcmp(argv[0], \"count\") == 0 || strcmp(argv[0], \"rule-age\") == 0)) {",
+    "end": "return 0;"
+  },
+  {
+    "id": "ce27-args-any",
+    "title": "认出 any 的内部表示",
+    "summary": "数字 0 也算指定版本",
+    "symbol": "parse_expected()",
+    "detail": "any 用预留的最大无符号整数表示。普通数字上限比它小 1，0 也能通过解析，不能用非零判断是否指定版本。",
+    "file": "app/dppctl/main.c",
+    "start": "static int parse_expected(const char *text, uint64_t *generation)",
+    "end": "return parse_u64(text, 0, UINT64_MAX - 1U, generation);"
+  },
+  {
+    "id": "ce27-args-send",
+    "title": "从请求跨到服务端",
+    "summary": "send 发出整个 request",
+    "symbol": "exchange()",
+    "detail": "客户端仍持有自己的请求。服务端从 socket 收到同样的操作类型、规则 ID 和预期版本。下一步沿普通控制模式看它如何响应。",
+    "file": "app/dppctl/main.c",
+    "start": "bytes = send(fd, request, sizeof(*request), MSG_NOSIGNAL);",
+    "end": "bytes = recv(fd, response, sizeof(*response), 0);"
+  },
+  {
+    "id": "ce27-server-receive",
+    "title": "确定请求走哪条路径",
+    "summary": "普通控制模式走 else",
+    "symbol": "dppd_management_poll()",
+    "detail": "收到长度正确的请求后，server->flows 为空才进入 dppd_management_handle。本例走这个分支。",
+    "file": "lib/management/server.c",
+    "start": "received = recv(client, &request, sizeof(request), MSG_TRUNC);",
+    "end": "handled_rc = dppd_management_handle(server->control, server->devices, server->runtime, &request, &response);"
+  },
+  {
+    "id": "ce27-server-dispatch",
+    "title": "把 20 和 1 传给控制面",
+    "summary": "请求字段作为入参",
+    "symbol": "dppd_management_handle()",
+    "detail": "两项输入都来自 count_query，最后一个参数指向响应中的 count，用于接收成功结果。",
+    "file": "lib/management/server.c",
+    "start": "case DPPD_MANAGEMENT_RULE_COUNT_QUERY:",
+    "end": "break;"
+  },
+  {
+    "id": "ce27-server-compare",
+    "title": "先按 ID 找到第 2 版",
+    "summary": "请求 1，实际 2，立即返回",
+    "symbol": "dppd_control_query_count()",
+    "detail": "开始时清空 result。按 ID 查不到就返回查询错误，找到后才比较版本。1 与 2 不同，函数在查软件表和网卡前就返回 -ESTALE。",
+    "file": "lib/control/control.c",
+    "start": "if (service == NULL || rule_id == 0 || result == NULL)",
+    "end": "return -ESTALE;"
+  },
+  {
+    "id": "ce27-server-result",
+    "title": "当前版本何时写进响应",
+    "summary": "成功才填 rule_id 和 generation",
+    "symbol": "dppd_control_query_count()",
+    "detail": "旧版本在前面已返回，走不到这里。错误时不能从这个输出参数推断当前版本，也不能把里面的零当成零命中。",
+    "file": "lib/control/control.c",
+    "start": "result->rule_id = rule.id;",
+    "end": "return 0;"
+  },
+  {
+    "id": "ce27-server-reply",
+    "title": "把业务错误带回客户端",
+    "summary": "函数返回 0，响应内保留错误",
+    "symbol": "dppd_management_handle()",
+    "detail": "服务端成功构造响应，response.status 才是 count 的查询结果。这样客户端能分开处理传输问题和版本不匹配。",
+    "file": "lib/management/server.c",
+    "start": "response->status = rc;",
+    "end": "return 0;"
+  },
+  {
+    "id": "ce27-text-transport",
+    "title": "排除通信失败",
+    "summary": "exchange 失败时直接返回",
+    "symbol": "main()",
+    "detail": "连接失败或响应头不匹配时，先打印 transport failed。这里还没有可信的业务结果，不显示版本提示。",
+    "file": "app/dppctl/main.c",
+    "start": "rc = exchange(socket_path, &request, &response);",
+    "end": "return EXIT_FAILURE;"
+  },
+  {
+    "id": "ce27-text-json",
+    "title": "先分出 JSON",
+    "summary": "输出 JSON 后直接返回",
+    "symbol": "main()",
+    "detail": "JSON 用户读取结构化状态。此分支在通用文本错误之前结束，新增提示不会混入标准错误。",
+    "file": "app/dppctl/main.c",
+    "start": "if (json_output) {",
+    "end": "int status = response.status;"
+  },
+  {
+    "id": "ce27-text-format",
+    "title": "JSON 失败保留空 data",
+    "summary": "保留原来的 status 字段",
+    "symbol": "dppctl_json_response()",
+    "detail": "count 的状态非零时去 finish 补齐 JSON，跳过成功计数字段。回到 main 里的普通文本分支，检查要改的三个条件。",
+    "file": "app/dppctl/json.c",
+    "start": "printf(\"{\\\"api_version\\\":\\\"v1\\\",\\\"status\\\":%d,\\\"data\\\":{\", response->status);",
+    "end": "goto finish;"
+  },
+  {
+    "id": "ce27-text-condition",
+    "title": "限定提示的三个条件",
+    "summary": "count、-ESTALE、明确版本",
+    "symbol": "main()",
+    "detail": "只有这三项同时满足才读请求中的规则 ID。共享参数的 rule-age、缺失规则和 any 都跳过。",
+    "file": "app/dppctl/main.c",
+    "start": "if (request.operation == DPPD_MANAGEMENT_RULE_COUNT_QUERY && status == -ESTALE &&",
+    "end": "uint64_t id = request.payload.count_query.rule_id;"
+  },
+  {
+    "id": "ce27-text-hint",
+    "title": "把查询方法写到 stderr",
+    "summary": "原始 ID 和预期版本保留 64 位",
+    "symbol": "main()",
+    "detail": "两个整数使用 PRIu64。自定义 socket 还会提醒沿用原路径。这里没有再次发送请求，也没有把失败改成成功。",
+    "file": "app/dppctl/main.c",
+    "start": "\"dppctl: count rule_id=%\" PRIu64 \" expected_generation=%\" PRIu64",
+    "end": "strcmp(socket_path, DPPD_MANAGEMENT_DEFAULT_SOCKET) == 0 ? \"\" : \" (use the same --socket path)\");"
+  },
+  {
+    "id": "ce27-status-command",
+    "title": "省略旧版本再查询",
+    "summary": "rule-status 20 默认使用 ANY",
+    "symbol": "build_request()",
+    "detail": "提示中的命令只有规则 ID。给它附上原来的 1，服务端还会检查那一版，无法查到更新后的状态。",
+    "file": "app/dppctl/main.c",
+    "start": "if ((argc == 2 || argc == 3) && strcmp(argv[0], \"rule-status\") == 0) {",
+    "end": "return 0;"
+  },
+  {
+    "id": "ce27-status-query",
+    "title": "读取当前安装记录",
+    "summary": "核对当前规则和实际安装位置",
+    "symbol": "dppd_control_rule_status()",
+    "detail": "按 ID 取得规则后，ANY 跳过指定版本比较。查询安装信息可同时知道实际版本和有没有 COUNT。",
+    "file": "lib/control/control.c",
+    "start": "if (service == NULL || rule_id == 0 || expected_generation == 0 || result == NULL)",
+    "end": "software_rc = dppd_software_backend_install_info(&service->software, rule.id, rule.generation, &software);"
+  },
+  {
+    "id": "ce27-status-print",
+    "title": "先读 generation 和 count",
+    "summary": "generation=2 且 count=yes",
+    "symbol": "print_response()",
+    "detail": "generation 对应这条规则。末尾的 repository-generation 是整个集合的版本，不能拿它代替规则版本。",
+    "file": "app/dppctl/main.c",
+    "start": "printf(\"rule-status rule=%\" PRIu64 \" generation=%\" PRIu64",
+    "end": "installed->commit_rule_count > 1 ? \"batch\" : \"rule\", installed->commit_rule_count);"
+  },
+  {
+    "id": "ce27-status-proof",
+    "title": "回到上一章验证",
+    "summary": "同一条规则确实更新到了 2",
+    "symbol": "check_status()",
+    "detail": "从命令构造到控制面查询都用实际函数验证。这里检查安装记录为 20/2，而且有 COUNT 动作。",
+    "file": "docs/learning/labs/udp_path.c",
+    "start": "char *args[] = {\"rule-status\", \"20\"};",
+    "end": "assert(status.installation.rule_id == 20 && status.installation.generation == 2 && status.installation.has_count);"
+  },
+  {
+    "id": "ce27-status-zero",
+    "title": "指定第 2 版查询",
+    "summary": "成功读到 hits=0",
+    "symbol": "zero",
+    "detail": "本条客户端记录的退出码为 0，有标准输出，错误输出为空。没查到任何命中和查询失败可据此区分。",
+    "file": "docs/learning/labs/count-error-results.txt",
+    "start": "{\"case\":\"zero\",\"command\":\"dppctl count 20 2\",\"exit\":0,\"stdout\":\"count rule=20 generation=2 hits=0 bytes=0\\n\",\"stderr\":\"\"}",
+    "end": "{\"case\":\"zero\",\"command\":\"dppctl count 20 2\",\"exit\":0,\"stdout\":\"count rule=20 generation=2 hits=0 bytes=0\\n\",\"stderr\":\"\"}"
+  },
+  {
+    "id": "ce27-gdb-build",
+    "title": "用真实客户端做对照",
+    "summary": "MinGW 保留调试信息",
+    "symbol": "build()",
+    "detail": "用临时目录中的 main.c、原有 JSON 和命令处理模块编译实验程序。-O0 和 -g 方便在调试器中看到请求和返回值。",
+    "file": "docs/learning/labs/run_count_error.py",
+    "start": "shutil.copyfile(source, temp / \"main.c\")",
+    "end": "return exe"
+  },
+  {
+    "id": "ce27-gdb-socket",
+    "title": "明确模拟在哪里发生",
+    "summary": "只替换通信相关调用",
+    "symbol": "count_error.c",
+    "detail": "实验发送给 lab_send，由 lab_recv 构造响应。客户端原有的 exchange、响应校验和输出仍会执行，没有连接 Linux 服务。",
+    "file": "docs/learning/labs/count_error.c",
+    "start": "#define socket(...) 42",
+    "end": "#include \"main.c\""
+  },
+  {
+    "id": "ce27-gdb-once",
+    "title": "防止悄悄多查一次",
+    "summary": "每个进程只允许发一次请求",
+    "symbol": "lab_send()",
+    "detail": "如果实现提示时偷偷请求一次 rule-status，就会再次进入 lab_send。这里要求 sent 为空，能检测额外的发送。",
+    "file": "docs/learning/labs/count_error.c",
+    "start": "static ssize_t lab_send(const struct dppd_management_request *request, size_t size)",
+    "end": "return size;"
+  },
+  {
+    "id": "ce27-gdb-break",
+    "title": "把断点放在分流前后",
+    "summary": "先读状态，再看是否进入提示",
+    "symbol": "verify_breakpoints()",
+    "detail": "脚本在当前源码查找两个位置，不依赖历史行号。第一个断点同时显示传输结果、服务端状态、JSON 开关、规则 ID 和预期版本。",
+    "file": "docs/learning/labs/run_count_error.py",
+    "start": "def verify_breakpoints(exe):",
+    "end": "printf \"trace hint\\\\n\""
+  },
+  {
+    "id": "ce27-gdb-runs",
+    "title": "同一个客户端运行四次",
+    "summary": "旧版、JSON、any、零命中",
+    "symbol": "GDB run",
+    "detail": "前三次用同一条错误响应，其中 any 的错误是刻意注入的。最后一次让第 2 版查询成功，观察哪一次会进入新分支。",
+    "file": "docs/learning/labs/run_count_error.py",
+    "start": "set environment DPPD_LAB_RESPONSE stale",
+    "end": "run count 20 2"
+  },
+  {
+    "id": "ce27-gdb-proof",
+    "title": "检查五条断点记录",
+    "summary": "四次响应，只有一次提示",
+    "symbol": "verify_breakpoints()",
+    "detail": "第一条 trace 有 rc=0 和 status=-116，紧接着才有 trace hint。JSON、any 和成功查询后都没有这个标记。",
+    "file": "docs/learning/labs/run_count_error.py",
+    "start": "trace = [line for line in proc.stdout.splitlines() if line.startswith(\"trace \")]",
+    "end": "print(*trace, sep=\"\\n\", file=sys.stderr)"
+  },
+  {
+    "id": "ce27-check-matrix",
+    "title": "准备十四组命令",
+    "summary": "覆盖额外选项和边界值",
+    "symbol": "cases()",
+    "detail": "输入包含自定义 socket、64 位上限、显式数字 0、其他命令、JSON 和传输失败，避免只验证演示用的 20 和 1。",
+    "file": "docs/learning/labs/run_count_error.py",
+    "start": "def cases():",
+    "end": "yield \"json-hits\", \"hits\", \"--json count 20 2\""
+  },
+  {
+    "id": "ce27-check-capture",
+    "title": "分别保留三项结果",
+    "summary": "退出码、stdout 和 stderr",
+    "symbol": "run()",
+    "detail": "每个用例启动一个独立子进程。即使显示的内容一样，输出通道错了或程序错误地返回成功，检查也应当失败。",
+    "file": "docs/learning/labs/run_count_error.py",
+    "start": "def run(exe, scenario, command):",
+    "end": "\"stdout\": process.stdout, \"stderr\": process.stderr}"
+  },
+  {
+    "id": "ce27-check-first",
+    "title": "用相同错误保留第一行",
+    "summary": "以 rule-age 对照平台文案",
+    "symbol": "verify()",
+    "detail": "先检查通用首行和错误码，再按命令生成预期第二行。仅四个显式指定版本的 count 冲突允许增加提示。",
+    "file": "docs/learning/labs/run_count_error.py",
+    "start": "stale = results[\"age\"][\"stderr\"]",
+    "end": "stderr = stale"
+  },
+  {
+    "id": "ce27-check-compare",
+    "title": "按命令对照修改前后",
+    "summary": "三项结果逐个验证",
+    "symbol": "verify()",
+    "detail": "先匹配完整预期。若提供旧文件，移除预期中的新增提示后，还要与旧进程输出完全相同。",
+    "file": "docs/learning/labs/run_count_error.py",
+    "start": "code = 0 if name in (\"hits\", \"zero\", \"status\", \"json-hits\") else 1",
+    "end": "raise AssertionError(f\"{name} before {baseline[name]!r} after {record!r}\")"
+  },
+  {
+    "id": "ce27-check-json",
+    "title": "确认 JSON 失败没有额外输出",
+    "summary": "status=-116，data 为空",
+    "symbol": "json-stale",
+    "detail": "错误保留在 stdout 的 JSON 里，stderr 为空，退出码为 1。依赖 JSON 的程序仍能照原格式读取。",
+    "file": "docs/learning/labs/count-error-results.txt",
+    "start": "{\"case\":\"json-stale\",\"command\":\"dppctl --json count 20 1\",\"exit\":1,\"stdout\":\"{\\\"api_version\\\":\\\"v1\\\",\\\"status\\\":-116,\\\"data\\\":{}}\\n\",\"stderr\":\"\"}",
+    "end": "{\"case\":\"json-stale\",\"command\":\"dppctl --json count 20 1\",\"exit\":1,\"stdout\":\"{\\\"api_version\\\":\\\"v1\\\",\\\"status\\\":-116,\\\"data\\\":{}}\\n\",\"stderr\":\"\"}"
+  },
+  {
+    "id": "ce27-native-target",
+    "title": "切换到 Linux 构建目标",
+    "summary": "Meson 编译正式 dppctl",
+    "symbol": "executable()",
+    "detail": "前面的客户端实验用预设响应。在 Linux 上，这里列出的目标直接编译正式源文件，下一步由集成脚本驱动实际进程。",
+    "file": "meson.build",
+    "start": "'dppctl',",
+    "end": "'app/dppctl/transfer_cli.c',"
+  },
+  {
+    "id": "ce27-native-case",
+    "title": "看真实的调用参数",
+    "summary": "临时 socket 对应独立的 dppd",
+    "symbol": "run_case()",
+    "detail": "集成脚本将同一路径传给每次调用。错误命令要退出 1，stdout 为空，并且 stderr 必须包含指定的错误码。",
+    "file": "tests/integration/rule_status.py",
+    "start": "\"\"\"成功时返回标准输出，预期失败时核对退出码并返回错误提示\"\"\"",
+    "end": "return result.stderr"
+  },
+  {
+    "id": "ce27-native-change",
+    "title": "批量替换时移除 COUNT",
+    "summary": "更新到只执行 DROP 的规则",
+    "symbol": "run_case()",
+    "detail": "用原规则的版本提交更新，再从每条返回结果读取新版本。此时查询旧版本和查询新版本会遇到两种不同的错误。",
+    "file": "tests/integration/rule_status.py",
+    "start": "rows = ctl(\"update-drop-batch\", 1, 20, \"prefer\", *pairs).splitlines()[1:]",
+    "end": "value[\"commit-rules\"] == str(count), str(value))"
+  },
+  {
+    "id": "ce27-native-fail",
+    "title": "同一个旧版本，两条命令",
+    "summary": "只有 count 增加提示",
+    "symbol": "run_case()",
+    "detail": "rule-status 与 count 都应返回 -ESTALE。把前者的原始错误加上提示，与后者完整比较，并核对自定义 socket 提醒。",
+    "file": "tests/integration/rule_status.py",
+    "start": "old = original[rule_id][\"generation\"]",
+    "end": "check(stale == failure + hint, stale)"
+  },
+  {
+    "id": "ce27-native-current",
+    "title": "按提示读版本，再查计数",
+    "summary": "新版本没有 COUNT，返回 -ENODATA",
+    "symbol": "run_case()",
+    "detail": "省略版本查状态，核对返回的 generation。再查这个版本，应该只收到一行缺少计数的错误。28.7 会展开这组 Linux 集成断言。",
+    "file": "tests/integration/rule_status.py",
+    "start": "current = fields(ctl(\"rule-status\", rule_id))[\"generation\"]",
+    "end": "check(len(missing.splitlines()) == 1, missing)"
+  },
+  {
+    "id": "ce27-native-next",
+    "title": "带着这组断言进入第 28 章",
+    "summary": "Linux 编译、部署与 GDB",
+    "symbol": "main()",
+    "detail": "28.1 从同一行进入 Linux 双进程调试，跟随一次 count 查询，核对客户端的传输返回值和服务端写入的业务状态。",
+    "file": "app/dppctl/main.c",
+    "start": "rc = exchange(socket_path, &request, &response);",
+    "end": "rc = exchange(socket_path, &request, &response);"
+  }
+]

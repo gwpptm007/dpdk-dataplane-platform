@@ -1,0 +1,592 @@
+[
+  {
+    "id": "tp32-rate-read",
+    "title": "接上 31.8 的累计包数",
+    "summary": "每个 worker 读一次，再把同名字段相加",
+    "symbol": "dppd_runtime_stats_read()",
+    "detail": "上章用总数追踪六个包。本章想知道每秒处理多少包。即使读到 RX 为 64000，也还缺少起点和经过的时间。",
+    "file": "lib/runtime/runtime.c",
+    "start": "dppd_stats_read(&runtime->workers[i].stats, &values);",
+    "end": "dppd_stats_accumulate(total, &values);"
+  },
+  {
+    "id": "tp32-rate-total",
+    "title": "清零的是哪一份计数",
+    "summary": "total 仅保存本次汇总结果",
+    "symbol": "dppd_runtime_stats_read()",
+    "detail": "每次查询都从零开始求和，worker 自己的计数一直累加。要排除预热期间的包，保留前后两次读数再相减。",
+    "file": "lib/runtime/runtime.c",
+    "start": "void dppd_runtime_stats_read(const struct dppd_runtime *runtime, struct dppd_stats_values *total)",
+    "end": "struct dppd_stats_values values;"
+  },
+  {
+    "id": "tp32-rate-field",
+    "title": "为什么要等一批包处理完",
+    "summary": "RX 和 TX 分别读取，采样时刻可能不同",
+    "symbol": "READ_FIELD / ACCUMULATE_FIELD",
+    "detail": "刚更新 RX、还没更新 TX 时读一次，看起来就像少发了一批包。实验会等本窗口的包都有了去向，再核对收发差。",
+    "file": "lib/observability/stats.c",
+    "start": "#define READ_FIELD(field) values->field = atomic_load_explicit(&stats->field, memory_order_relaxed);",
+    "end": "#define ACCUMULATE_FIELD(field) total->field += values->field;"
+  },
+  {
+    "id": "tp32-rate-batch",
+    "title": "追到本批包写入统计的位置",
+    "summary": "入口加 RX，出口加 TX 和丢弃，最后更新 worker",
+    "symbol": "process_batch()",
+    "detail": "同一包会出现在端口统计和 worker 总计里。算速率时选定一处，不能把这两份记录再加一遍。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_stats_add(&worker->port_stats[ingress - runtime->devices.ports], &delta);",
+    "end": "dppd_stats_add(&worker->stats, &delta);"
+  },
+  {
+    "id": "tp32-rate-delta",
+    "title": "隔了多久，计数增加了多少",
+    "summary": "同一轮结束值减起始值",
+    "symbol": "main()",
+    "detail": "本次实验预热后 RX 为 16384，整轮结束为 278528，相减得到正式收包量 262144。TX 和发送队列丢弃也分别用各自的读数相减。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "uint64_t input = after.rx_packets - before.rx_packets;",
+    "end": "uint64_t lost = after.tx_queue_drops - before.tx_queue_drops;"
+  },
+  {
+    "id": "tp32-rate-elapsed",
+    "title": "用实际耗时换算每秒包数",
+    "summary": "每秒包数 = 包数 × 10⁹ ÷ elapsed",
+    "symbol": "main()",
+    "detail": "本次 base 首轮耗时 55374929 纳秒，出口实收 262144 个包，折合每秒约 473 万个包。换成拥塞场景，分子也要用出口实收数。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "uint64_t start = now_ns();",
+    "end": "uint64_t elapsed = now_ns() - start;"
+  },
+  {
+    "id": "tp32-setup-cases",
+    "title": "三组实验只改一个条件",
+    "summary": "括号里依次是收包上限、出口容量",
+    "symbol": "CASES",
+    "detail": "base（32，64）是对照。small（16，64）只改收包上限，tight（32，16）只改出口容量。直接比较 small 和 tight 会把两个变化混在一起。",
+    "file": "docs/learning/labs/run_throughput.py",
+    "start": "CASES = {\"base\": (32, 64), \"small\": (16, 64), \"tight\": (32, 16)}",
+    "end": "CASES = {\"base\": (32, 64), \"small\": (16, 64), \"tight\": (32, 16)}"
+  },
+  {
+    "id": "tp32-setup-build",
+    "title": "这段实验跑的是哪个 worker",
+    "summary": "链接项目的 libdppd_core.a 和虚拟网口驱动",
+    "symbol": "compile_lab()",
+    "detail": "throughput.c 负责构包、计时和验收。处理这些报文的 worker 来自项目本身，因此能直接对照 lib/dataplane/worker.c。",
+    "file": "docs/learning/labs/run_throughput.py",
+    "start": "subprocess.run([\"cc\", \"-std=gnu11\", \"-O3\", \"-Wall\", \"-Wextra\", \"-pthread\",",
+    "end": "build / \"libdppd_core.a\", ring, *shlex.split(pkg_config(\"--libs\")), \"-o\", exe], check=True)"
+  },
+  {
+    "id": "tp32-setup-cpu",
+    "title": "参数怎样从脚本传给实验",
+    "summary": "主线程和 worker 分别绑定两个 CPU",
+    "symbol": "run()",
+    "detail": "每个样本启动一个进程，始终使用选好的两个 CPU。脚本通过 LAB_BURST 和 LAB_CAPACITY 传参。--no-pci 禁用物理 PCI 设备探测。",
+    "file": "docs/learning/labs/run_throughput.py",
+    "start": "burst, capacity = CASES[name]",
+    "end": "result = subprocess.run(command, cwd=exe.parent, env=env, timeout=60, capture_output=True, text=True)"
+  },
+  {
+    "id": "tp32-setup-knobs",
+    "title": "C 程序怎样接收这两个数",
+    "summary": "环境变量转成 burst 和 capacity",
+    "symbol": "main()",
+    "detail": "从 base 开始，burst 为 32，capacity 为 64。顺着两个变量往下看，前者进入 worker 收包配置，后者决定出口环能放几个包。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "assert(getenv(\"LAB_BURST\") && getenv(\"LAB_CAPACITY\"));",
+    "end": "assert((burst == 16 || burst == 32) && (capacity == 16 || capacity == WINDOW));"
+  },
+  {
+    "id": "tp32-setup-size",
+    "title": "两个 64 的含义不同",
+    "summary": "WINDOW 按包计，FRAME 按字节计",
+    "symbol": "WINDOW / FRAME",
+    "detail": "一次送入 64 个包，等处理完再收回，这一来一回称为一窗。每包 64 字节，一窗交给入口的报文共 4096 字节。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "enum { WINDOW = 64, WARMUP = 256, WINDOWS = 4096, FRAME = 64, PAYLOAD = 42, POOL = 1024 };",
+    "end": "enum { WINDOW = 64, WARMUP = 256, WINDOWS = 4096, FRAME = 64, PAYLOAD = 42, POOL = 1024 };"
+  },
+  {
+    "id": "tp32-setup-ports",
+    "title": "两个网口各用几条队列",
+    "summary": "网口 0 收，网口 1 发，一个 worker 负责队列 0",
+    "symbol": "main()",
+    "detail": "三组共用相同的端口和内存池配置。burst 控制一次最多收几个包，既不改变包长，也不改变一窗总量。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "cfg.nb_ports = 2;",
+    "end": "cfg.promiscuous = false;"
+  },
+  {
+    "id": "tp32-setup-capacity",
+    "title": "出口真的能容纳 64 个包吗",
+    "summary": "RING_F_EXACT_SZ 指定实际可用格数",
+    "symbol": "main()",
+    "detail": "普通 64 槽环可用 63 格。这里让入口能放下整窗 64 个包，按场景把 tx[1] 的可用容量设为 64 或 16。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "unsigned flags = RING_F_SP_ENQ | RING_F_SC_DEQ | RING_F_EXACT_SZ;",
+    "end": "assert(rx[i] && tx[i] && rte_ring_get_capacity(rx[i]) == WINDOW);"
+  },
+  {
+    "id": "tp32-setup-ring",
+    "title": "内存环怎样接到项目代码",
+    "summary": "rte_eth_from_rings 创建虚拟网口",
+    "symbol": "main()",
+    "detail": "网口 0 的接收队列连着 rx[0]，网口 1 的发送队列连着 tx[1]。两端都在内存里，worker 仍按项目原来的收发流程工作。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "int port = rte_eth_from_rings(i ? \"out\" : \"in\", &rx[i], 1, &tx[i], 1, rte_socket_id());",
+    "end": "assert(dppd_runtime_init(&runtime, &cfg) == 0);"
+  },
+  {
+    "id": "tp32-setup-start",
+    "title": "在启动前接入观察点",
+    "summary": "只在网口 0 的队列 0 注册 after_rx",
+    "symbol": "main()",
+    "detail": "回调能看到驱动每次实际交出的包数，还要负责通知主线程何时可以取包。接下来从主线程追一窗数据。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "const struct rte_eth_rxtx_callback *reader = rte_eth_add_rx_callback(0, 0, after_rx, &progress);",
+    "end": "assert(reader && dppd_runtime_start(&runtime) == 0);"
+  },
+  {
+    "id": "tp32-setup-header",
+    "title": "每个包的报文头保持一致",
+    "summary": "IPv4 / UDP，目的端口 9000",
+    "symbol": "inject()",
+    "detail": "整包偏移 23 处的协议号 17 表示 UDP。目的端口占偏移 36、37 两个字节，0x2328 就是十进制的 9000。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "static const uint8_t frame[FRAME] = {",
+    "end": "};"
+  },
+  {
+    "id": "tp32-setup-number",
+    "title": "把编号写在负载开头",
+    "summary": "负载偏移为 14 + 20 + 8 = 42 字节",
+    "symbol": "inject()",
+    "detail": "首窗编号 0～63，下一窗 64～127。接收端读出编号，就能分清哪一批包到了、顺序是否正确。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "assert(rte_pktmbuf_alloc_bulk(pool, packets, WINDOW) == 0);",
+    "end": "objects[i] = packets[i];"
+  },
+  {
+    "id": "tp32-setup-bulk",
+    "title": "整窗一起放入入口",
+    "summary": "一次 bulk 入环 64 个包",
+    "symbol": "inject()",
+    "detail": "先把每个包都准备好，再一次送入 rx[0]。worker 不会因为主线程还在构包就提前取走半批。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "assert(rte_ring_enqueue_bulk(rx, objects, WINDOW, NULL) == WINDOW);",
+    "end": "assert(rte_ring_enqueue_bulk(rx, objects, WINDOW, NULL) == WINDOW);"
+  },
+  {
+    "id": "tp32-timer-warm",
+    "title": "先走完 256 窗预热",
+    "summary": "预热 RX 为 256 × 64 = 16384",
+    "symbol": "main()",
+    "detail": "预热也会产生真实收发计数。tight 每窗只交付 16 个，预热 TX 为 4096，另外两组预热 TX 为 16384。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "assert(run_windows(rx[0], tx[1], pool, &progress, 0, WARMUP) == WARMUP * capacity);",
+    "end": "assert(before.rx_packets == WARMUP * WINDOW && before.tx_packets == WARMUP * capacity);"
+  },
+  {
+    "id": "tp32-timer-initial",
+    "title": "非空批次也要留起点",
+    "summary": "initial 单独记录回调已见到的非空批数",
+    "symbol": "main()",
+    "detail": "batches 在实验自己的 progress 里。只给 worker 的 RX、TX 做差，预热期间的批次仍会混进正式结果。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "unsigned initial = atomic_load_explicit(&progress.batches, memory_order_relaxed);",
+    "end": "unsigned initial = atomic_load_explicit(&progress.batches, memory_order_relaxed);"
+  },
+  {
+    "id": "tp32-timer-clock",
+    "title": "从哪只时钟读时间",
+    "summary": "CLOCK_MONOTONIC 按纳秒换算",
+    "symbol": "now_ns()",
+    "detail": "把秒换算为纳秒再加上剩余纳秒。前后两次读数相减，得到这一次实验的实际耗时。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "assert(clock_gettime(CLOCK_MONOTONIC, &t) == 0);",
+    "end": "return (uint64_t)t.tv_sec * UINT64_C(1000000000) + t.tv_nsec;"
+  },
+  {
+    "id": "tp32-timer-measure",
+    "title": "从第 256 号窗口开始计时",
+    "summary": "4096 窗合计 262144 个入口包",
+    "symbol": "main()",
+    "detail": "窗口编号从 0 开始。正式运行从编号 256 接上，run_windows 返回后就停止计时，随后读累计值并请求 worker 退出。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "unsigned received = run_windows(rx[0], tx[1], pool, &progress, WARMUP, WINDOWS);",
+    "end": "assert(dppd_runtime_wait(&runtime) == 0);"
+  },
+  {
+    "id": "tp32-timer-window",
+    "title": "哪些工作被算进用时",
+    "summary": "构包入环 → 等 worker 处理 → 取包核对并释放",
+    "symbol": "run_windows()",
+    "detail": "一窗结束才会开始下一窗。算出的速率包含主线程与 worker 两端的耗时，不能直接当作 worker 单独处理报文的速度。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "for (unsigned i = start; i < start + windows; ++i) {",
+    "end": "received += drain(tx, i * WINDOW);"
+  },
+  {
+    "id": "tp32-timer-pending",
+    "title": "收到第 64 个包就能取走出口数据吗",
+    "summary": "回调执行时最后一批还没交给 process_batch",
+    "symbol": "after_rx()",
+    "detail": "第二批把 pending 从 32 加到 64，这时只能确定入口已经收齐。回调先把 count 交回，worker 还要处理并发送这批包。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "if (count) {",
+    "end": "return count;"
+  },
+  {
+    "id": "tp32-timer-done",
+    "title": "下一次轮询才报告完成",
+    "summary": "发现上次留下的 pending 为 64，再发布 completed",
+    "symbol": "after_rx()",
+    "detail": "worker 再次进入入口 0 的回调，表明最后一批已经处理完。release 发布完成窗数，即使这次收到 0 个包也会通知。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "if (p->pending == WINDOW) {",
+    "end": "atomic_store_explicit(&p->completed, ++p->finished, memory_order_release);"
+  },
+  {
+    "id": "tp32-timer-wait",
+    "title": "主线程何时可以清空出口",
+    "summary": "acquire 读到 i + 1 后才调用 drain",
+    "symbol": "run_windows()",
+    "detail": "第 0 窗完成时计数为 1。每 4096 次等待检查一次超时，避免 worker 停住后一直空等。这个顺序也决定了拥塞场景能否复现。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "while (atomic_load_explicit(&p->completed, memory_order_acquire) != i + 1) {",
+    "end": "received += drain(tx, i * WINDOW);"
+  },
+  {
+    "id": "tp32-deliver-send",
+    "title": "TX 包数由哪个返回值决定",
+    "summary": "sent 是驱动本次接管的包数",
+    "symbol": "flush_egress()",
+    "detail": "把 32 个包交给 net_ring，若返回 16，tx_packets 只加 16。这些包可能还在出口环里，继续跟到实验的接收端。",
+    "file": "lib/dataplane/worker.c",
+    "start": "output->tx_packets += sent;",
+    "end": "output->tx_bytes += lengths[i];"
+  },
+  {
+    "id": "tp32-deliver-drain",
+    "title": "实收数在哪里产生",
+    "summary": "先读出口环里有多少包，再一次取出",
+    "symbol": "drain()",
+    "detail": "本实验每窗收齐 64 个包才允许读取出口，三组的出口容量都不超过 64。这里要验证环已装满，且 n 个对象都成功出环。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "unsigned n = rte_ring_count(tx);",
+    "end": "assert(rte_ring_dequeue_bulk(tx, objects, n, NULL) == n);"
+  },
+  {
+    "id": "tp32-deliver-identity",
+    "title": "包数相同，怎样确认是这批包",
+    "summary": "校验长度和编号，再逐个归还 mbuf",
+    "symbol": "drain()",
+    "detail": "正式首窗从 256 × 64 = 16384 开始。base 应收到编号 16384～16447，tight 只收到 16384～16399。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "assert(rte_pktmbuf_data_len(m) == FRAME);",
+    "end": "rte_pktmbuf_free(m);"
+  },
+  {
+    "id": "tp32-deliver-sum",
+    "title": "各窗实收数加到哪里",
+    "summary": "received 累加每次 drain 返回的 n",
+    "symbol": "run_windows()",
+    "detail": "每次调用 run_windows 都单独累加。正式跑满 4096 窗，出口每窗收 64 个得到 262144，每窗收 16 个得到 65536。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "received += drain(tx, i * WINDOW);",
+    "end": "return received;"
+  },
+  {
+    "id": "tp32-deliver-balance",
+    "title": "让 TX 和出口实收相互核对",
+    "summary": "sent = received，入口包数 = sent + lost",
+    "symbol": "main()",
+    "detail": "sent 来自 worker 累计值之差，received 来自出环实收。两处各自计数，再用每包 64 字节核对收发字节数。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "assert(sent == received && input == sent + lost && lost == after.tx_drops - before.tx_drops);",
+    "end": "assert(after.rx_bytes - before.rx_bytes == input * FRAME && after.tx_bytes - before.tx_bytes == sent * FRAME);"
+  },
+  {
+    "id": "tp32-deliver-pool",
+    "title": "包都处理完后内存还剩多少",
+    "summary": "检查策略丢弃未增加，1024 个 mbuf 全部可用",
+    "symbol": "main()",
+    "detail": "成功入环的包由接收端释放，未被接管的包由 worker 释放。停下 worker 后检查池中数量，两条路径都要归还。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "assert(after.policy_drops == before.policy_drops && available == POOL);",
+    "end": "assert(after.policy_drops == before.policy_drops && available == POOL);"
+  },
+  {
+    "id": "tp32-burst-rx",
+    "title": "收包上限在哪里生效",
+    "summary": "burst_size 限制一次调用最多取多少包",
+    "symbol": "process_ingress()",
+    "detail": "实际取到多少看 count。实验把 64 个包一起放好，上限 32 时取两批，上限 16 时取四批。零散到达的流量不保证每批都满。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t count = rte_eth_rx_burst(ingress->port_id, worker->queue_id, packets, worker->runtime->config.burst_size);",
+    "end": "process_batch(worker, ingress, packets, count, false, 0);"
+  },
+  {
+    "id": "tp32-burst-count",
+    "title": "实验怎样数批次",
+    "summary": "每次 count 非零，batches 加 1",
+    "symbol": "after_rx()",
+    "detail": "同一窗里返回 32、32，计两次。返回 16、16、16、16，计四次。主线程等到整窗处理结束才读取结果。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "p->pending += count;",
+    "end": "return count;"
+  },
+  {
+    "id": "tp32-burst-empty",
+    "title": "轮询次数与非空批次为什么有差别",
+    "summary": "收到 0 个包就返回",
+    "symbol": "process_batch()",
+    "detail": "实验只数实际收到包的批次。两批之间可能还有空轮询，不能用非空批次推算 worker 循环了多少次。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (received == 0)",
+    "end": "delta.rx_packets = retry ? 0 : received;"
+  },
+  {
+    "id": "tp32-burst-parse",
+    "title": "按批收包后还要逐包解析吗",
+    "summary": "每个 rx[i] 都交给 dppd_packet_parse_mbuf",
+    "symbol": "process_batch()",
+    "detail": "一窗分两批还是四批，正常转发路径都要解析 64 个包。改变的是每批分摊一次的工作量。",
+    "file": "lib/dataplane/worker.c",
+    "start": "for (uint16_t i = 0; i < received; ++i) {",
+    "end": "int parsed = dppd_packet_parse_mbuf(rx[i], &packet);"
+  },
+  {
+    "id": "tp32-burst-flush",
+    "title": "哪些操作每批做一次",
+    "summary": "批末提交规则计数，再按出口发送",
+    "symbol": "process_batch()",
+    "detail": "本例只向一个出口发包。每窗两批改为四批，发送调用也从两次变成四次。用时会变多少还要实测。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_software_count_batch_flush(&rule_counts);",
+    "end": "&outputs[index]);"
+  },
+  {
+    "id": "tp32-burst-check",
+    "title": "把一窗的推算放大到一轮",
+    "summary": "base 应有 8192 批，small 应有 16384 批",
+    "symbol": "main()",
+    "detail": "正式输入都是 262144 个包。这里能用输入量除以 burst，是因为入口一次放足 64 个，两个上限又都能整除 64。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "unsigned batches = atomic_load_explicit(&progress.batches, memory_order_relaxed) - initial;",
+    "end": "assert(elapsed && input == WINDOWS * WINDOW && batches == input / burst);"
+  },
+  {
+    "id": "tp32-drop-queued",
+    "title": "64 个包都通过了转发判断",
+    "summary": "按出口暂存 mbuf，等待本批结束",
+    "symbol": "process_batch()",
+    "detail": "tight 仍按 32 个一批处理。没有规则丢包，两批各有 32 个待发。下一步看驱动能接管多少。",
+    "file": "lib/dataplane/worker.c",
+    "start": "tx_lengths[index][counts[index]] = length;",
+    "end": "tx[index][counts[index]++] = rx[i];"
+  },
+  {
+    "id": "tp32-drop-first",
+    "title": "第一批只装下 16 个",
+    "summary": "count = 32，sent = 16",
+    "symbol": "flush_egress()",
+    "detail": "出口环开始为空，可用位置有 16 个。驱动接管前 16 个，TX 包数和字节数也只统计这部分。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t sent = rte_eth_tx_burst(egress->port_id, worker->queue_id, packets, count);",
+    "end": "output->tx_bytes += lengths[i];"
+  },
+  {
+    "id": "tp32-drop-second",
+    "title": "第二批为什么一个也没送进环",
+    "summary": "第一批剩 16 个，第二批剩 32 个",
+    "symbol": "flush_egress()",
+    "detail": "接收端要等全窗处理完才取包。第二批到来时出口仍满，sent 为 0。两批共释放 16 + 32 = 48 个未被接管的 mbuf。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (sent < count) {",
+    "end": "free_packets(packets + sent, (uint16_t)(count - sent));"
+  },
+  {
+    "id": "tp32-drop-overlap",
+    "title": "两列丢包数为什么不能相加",
+    "summary": "tx_queue_drops 已包含在 tx_drops 中",
+    "symbol": "flush_egress()",
+    "detail": "每次发送没被接管的包都给两列加同一个差值。核对本窗只需算一次，64 个入口包 = 16 个接管 + 48 个队列丢弃。",
+    "file": "lib/dataplane/worker.c",
+    "start": "output->tx_drops += count - sent;",
+    "end": "output->tx_queue_drops += count - sent;"
+  },
+  {
+    "id": "tp32-drop-loss",
+    "title": "把 48 个丢包累加到全轮",
+    "summary": "4096 × 48 = 196608",
+    "symbol": "main()",
+    "detail": "扣掉预热后，tight 应记录 196608 个发送队列丢包。加上出口收到的 65536 个包，正好回到入口 262144 个。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "uint64_t lost = after.tx_queue_drops - before.tx_queue_drops;",
+    "end": "uint64_t lost = after.tx_queue_drops - before.tx_queue_drops;"
+  },
+  {
+    "id": "tp32-compare-row",
+    "title": "C 程序给每个样本留了哪些数",
+    "summary": "保留 elapsed、收发数、丢弃数、实收数、批数和池余量",
+    "symbol": "main()",
+    "detail": "先保留原始包数和纳秒数，后面才能独立复算。sample 行还缺场景名称和轮次，这两项由启动进程的脚本补上。",
+    "file": "docs/learning/labs/throughput.c",
+    "start": "printf(\"sample=%u,%u,%u,%\" PRIu64 \",%\" PRIu64 \",%\" PRIu64 \",%\" PRIu64 \",%u,%u,%u\\n\",",
+    "end": "burst, capacity, WINDOWS, elapsed, input, sent, lost, received, batches, available);"
+  },
+  {
+    "id": "tp32-compare-collect",
+    "title": "哪一行可以进入 CSV",
+    "summary": "进程成功退出且只输出一条 sample",
+    "symbol": "run()",
+    "detail": "脚本把场景和轮次加在样本前面。某轮运行失败，不能拿上一轮的结果补上。",
+    "file": "docs/learning/labs/run_throughput.py",
+    "start": "lines = [line[7:] for line in result.stdout.splitlines() if line.startswith(\"sample=\")]",
+    "end": "return [name, str(number), *lines[0].split(\",\")]"
+  },
+  {
+    "id": "tp32-compare-rotate",
+    "title": "为什么第二轮先跑 small",
+    "summary": "每轮三组各跑一次，下一轮轮换起点",
+    "symbol": "collect()",
+    "detail": "第一轮依次跑 base、small、tight，第二轮从 small 开始。轮换能分散固定顺序的影响，仍需查看每组自身的波动。",
+    "file": "docs/learning/labs/run_throughput.py",
+    "start": "names = list(CASES)",
+    "end": "names = names[1:] + names[:1]"
+  },
+  {
+    "id": "tp32-compare-csv",
+    "title": "怎样读一行原始记录",
+    "summary": "认准 case、round、elapsed_ns 和 received",
+    "symbol": "throughput-results.csv",
+    "detail": "看 tight 第 1 轮。rx 为 262144，tx 和 received 都是 65536。用实收数 65536 除以这轮的 65062282 纳秒，再换算单位。",
+    "file": "docs/learning/labs/throughput-results.csv",
+    "start": "case,round,burst,capacity,windows,elapsed_ns,rx,tx,queue_drops,received,rx_batches,available",
+    "end": "case,round,burst,capacity,windows,elapsed_ns,rx,tx,queue_drops,received,rx_batches,available"
+  },
+  {
+    "id": "tp32-compare-offline",
+    "title": "只复算已有记录需要网卡吗",
+    "summary": "给出 CSV 文件即可在本地读表",
+    "symbol": "--analyze",
+    "detail": "脚本核对表头和顺序后把记录交给 analyze。这个分支直接读取保存的实验数据，不会启动 EAL。",
+    "file": "docs/learning/labs/run_throughput.py",
+    "start": "if args.analyze:",
+    "end": "analyze(list(reader), args.rounds)"
+  },
+  {
+    "id": "tp32-compare-unique",
+    "title": "同一轮出现两次怎么办",
+    "summary": "按场景检查轮次，重复或越界就拒绝",
+    "symbol": "analyze()",
+    "detail": "同样是第 1 轮，base 和 small 各有一行很正常。若两行都是 base 的第 1 轮，就不能当成两个独立样本。",
+    "file": "docs/learning/labs/run_throughput.py",
+    "start": "number, burst, capacity, windows, ns, rx, tx, drops, received, batches, available = map(int, row[1:])",
+    "end": "raise ValueError(f\"轮次越界或重复 {row}\")"
+  },
+  {
+    "id": "tp32-compare-validate",
+    "title": "先核对条件和包数，再比较快慢",
+    "summary": "入口数 = 批数 × 收包上限 = TX + 队列丢弃",
+    "symbol": "analyze()",
+    "detail": "本实验每窗一次放入整组，出口要等窗口完成才取包。因此还可以要求实收数等于窗数乘出口容量。这两条等式只适用于这里的条件。",
+    "file": "docs/learning/labs/run_throughput.py",
+    "start": "if not ((burst, capacity) == CASES[name] and ns > 0 and windows == 4096 and available == 1024",
+    "end": "raise ValueError(f\"收发记录与实验条件不一致 {row}\")"
+  },
+  {
+    "id": "tp32-compare-mpps",
+    "title": "为什么公式里乘 1000",
+    "summary": "实收 Mpps = received × 1000 ÷ ns",
+    "symbol": "analyze()",
+    "detail": "把每纳秒的包数换成每秒包数要乘 10⁹，换成每秒百万包再除 10⁶。tight 首轮为 65536 × 1000 ÷ 65062282 ≈ 1.007 Mpps。",
+    "file": "docs/learning/labs/run_throughput.py",
+    "start": "rates[name][number] = received * 1000 / ns",
+    "end": "rates[name][number] = received * 1000 / ns"
+  },
+  {
+    "id": "tp32-compare-median",
+    "title": "怎样读五轮汇总",
+    "summary": "从小到大排列，看第 3 个数和两端的范围",
+    "symbol": "analyze()",
+    "detail": "本次五轮实收速率的中位数分别为 base 4.690、small 3.980、tight 1.176 Mpps。每组还有最小值和最大值。结果只描述这次闭环实验，换机器或流量后要重新测量。",
+    "file": "docs/learning/labs/run_throughput.py",
+    "start": "for name, samples in rates.items():",
+    "end": "file=sys.stderr)"
+  },
+  {
+    "id": "tp32-hardware-generation",
+    "title": "从端口收发转向一条规则",
+    "summary": "先锁定规则 ID 和版本",
+    "symbol": "dppd_control_query_count()",
+    "detail": "net_ring 实验能核对包的去向。要证明哪条规则命中，还要查它的 COUNT。若同一 ID 已换版本，用旧版本查询会收到 -ESTALE。",
+    "file": "lib/control/control.c",
+    "start": "int dppd_control_query_count(struct dppd_control_service *service, uint64_t rule_id, uint64_t expected_generation,",
+    "end": "return -ESTALE;"
+  },
+  {
+    "id": "tp32-hardware-software",
+    "title": "先检查这版规则是否由软件执行",
+    "summary": "软件表找到同一版本就读取软件计数",
+    "symbol": "dppd_control_query_count()",
+    "detail": "即使配置要求优先使用网卡，实际安装也可能转到软件。这里读到的命中次数不能用来证明硬件卸载。",
+    "file": "lib/control/control.c",
+    "start": "if (dppd_software_backend_contains_version(&service->software, rule.id, rule.generation)) {",
+    "end": "&result->bytes);"
+  },
+  {
+    "id": "tp32-hardware-handle",
+    "title": "能找到网卡上的同版本规则吗",
+    "summary": "查句柄，再确认是否带有 COUNT 动作",
+    "symbol": "dppd_control_query_count()",
+    "detail": "软件表中没有该版本，网卡句柄也缺失，返回 -EUCLEAN。找到句柄但未安装 COUNT，返回 -ENODATA。两者都不能解释为命中零次。",
+    "file": "lib/control/control.c",
+    "start": "handle = dppd_rte_flow_backend_find_version(&service->rte_flow, rule.id, rule.generation);",
+    "end": "return -ENODATA;"
+  },
+  {
+    "id": "tp32-hardware-query",
+    "title": "将命中数和字节数交给驱动填写",
+    "summary": "rule.id 和 rule.generation 一起传下去",
+    "symbol": "dppd_control_query_count()",
+    "detail": "沿调用进入 rte_flow_backend.c。result->hits 和 result->bytes 接收查询结果，先检查返回码再看数值。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_rte_flow_backend_query_count(&service->rte_flow, rule.id, rule.generation, &result->hits,",
+    "end": "&result->bytes, &flow_error);"
+  },
+  {
+    "id": "tp32-hardware-ready",
+    "title": "查询时再检查设备和规则",
+    "summary": "驱动可用后按同一 ID 和版本取得句柄",
+    "symbol": "dppd_rte_flow_backend_query_count()",
+    "detail": "规则记录和可供驱动查询的对象分开保存。设备检查失败就直接返回，这次找不到句柄则返回 -ENOENT。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "int dppd_rte_flow_backend_query_count(const struct dppd_rte_flow_backend *backend, uint64_t rule_id,",
+    "end": "return -ENOENT;"
+  },
+  {
+    "id": "tp32-hardware-support",
+    "title": "有 COUNT 就一定能读吗",
+    "summary": "还要有 query_count 回调",
+    "symbol": "dppd_rte_flow_backend_query_count()",
+    "detail": "句柄没有 COUNT 时返回 -ENODATA。即使句柄带 COUNT，缺少驱动查询函数也会返回 -ENOTSUP。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "if (!handle->has_count)",
+    "end": "return -ENOTSUP;"
+  },
+  {
+    "id": "tp32-hardware-next",
+    "title": "接到下一章的真机硬件卸载",
+    "summary": "从 query_count 回调追到实际驱动",
+    "symbol": "dppd_rte_flow_backend_query_count()",
+    "detail": "这里是下一章的入口。本章只测了软件环。真机还要确认使用的驱动、规则安装位置，并对照发包前后同一条规则的命中增量。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "return backend->api.query_count(handle, hits, bytes, error);",
+    "end": "return backend->api.query_count(handle, hits, bytes, error);"
+  }
+]

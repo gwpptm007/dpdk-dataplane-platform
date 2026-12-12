@@ -27,13 +27,13 @@ static inline const char *dppd_transfer_template_name(unsigned int type)
 
 /** 一次交换规则请求，单向生成一条规则，双向生成两条 */
 struct dppd_transfer_spec {
-    /** 正向规则 ID 和 apply 要求的规则集合版本 */
+    /** 正向使用 first_rule_id，反向加 1，安装时带回规划读到的集合版本 */
     uint64_t first_rule_id, expected_repository_generation;
     /** 共享计数对象的 ID 和精确版本，两者均为零表示不使用共享计数 */
     uint64_t shared_count_id, shared_count_generation;
     /** 规则优先级和闲置超时秒数，超时为零表示关闭 AGE */
     uint32_t priority, age_timeout_seconds;
-    /** 规则安装口、请求正向的源口和目标口 */
+    /** 两个方向共用安装口，反向规则交换源口和目标口 */
     uint16_t install_port_id, source_port_id, destination_port_id;
     /** 端点模板、是否双向、是否为每条规则分别计数 */
     uint8_t scenario, bidirectional, with_count;
@@ -47,7 +47,7 @@ struct dppd_transfer_graph {
     uint64_t repository_generation;
     /** 所有端点所属的交换域和图中规则条数 */
     uint16_t switch_domain_id, count;
-    /** rules[i] 和 plans[i] 对应同一条规则 */
+    /** 相同下标的规则和执行计划配对，0 为正向，双向时 1 为反向 */
     struct dppd_rule rules[DPPD_TRANSFER_MAX_EDGES];
     struct dppd_execution_plan plans[DPPD_TRANSFER_MAX_EDGES];
 };

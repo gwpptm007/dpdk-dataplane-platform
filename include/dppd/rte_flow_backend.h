@@ -55,9 +55,11 @@ struct dppd_rte_flow_backend {
     struct dppd_rte_flow_object *objects;
     /** 精确版本及最新版本都按索引查找，槽位地址保持不变供事务凭据继续引用 */
     struct dppd_slot_index index;
+    /** 共享计数器占用独立槽位，多条规则可以指向同一个对象 */
     struct dppd_shared_count_object *shared_counts;
+    /** 当前占用的计数器槽位数，包含尚待清理的对象 */
     uint32_t shared_count_count;
-    /** 本地仓库槽位上限，不代表网卡还能安装多少条规则 */
+    /** 本进程可同时占用的网卡规则槽位上限 */
     uint32_t capacity;
     /** 已占用槽位数，包含准备阶段的预留项和已安装对象 */
     uint32_t count;
@@ -73,19 +75,21 @@ struct dppd_rte_flow_backend {
     /** 只由控制面记录成功 create 的历史，后续删除和回滚不抹掉已经发生的安装 */
     struct dppd_rule_latency_histogram latency;
     /**
-     * 可选的安装前保护，只在控制面调用，成功后才允许进入驱动 create
-     * daemon 用它先持久化可能残留的端口，context 必须存活到 backend 清理完成
+     * 规则安装前保存创建意图，成功后才调用驱动
+     * 共享计数器启用日志时须配齐以下六个回调，清理结束前 context 必须有效
      */
     int (*before_create)(void *context, uint16_t port_id, const struct dppd_rule *rule, uint64_t *attempt,
         uint8_t cookie[DPPD_TAP_COOKIE_SIZE]);
     void *before_create_context;
-    /** 创建结果记录失败时向事务返回错误，真实 handle 仍保留供回滚删除 */
+    /** 记录失败时向事务返回错误，保留驱动句柄供回滚使用 */
     int (*after_create)(void *context, uint64_t attempt, int create_error);
-    /** 删除通知不替代驱动结果，记录故障由保护层锁存并阻止后续安装和自动清理确认 */
+    /** 记录删除结果，写入失败会阻止后续安装和自动清理确认 */
     void (*after_remove)(void *context, uint64_t attempt, int remove_error);
-    /** 共享对象也先写意图再调用驱动，三个回调必须与规则保护回调一起完整配置 */
+    /** 创建前保存意图并返回尝试编号，失败时跳过驱动调用 */
     int (*before_shared_create)(void *context, const struct dppd_shared_count_spec *spec, uint64_t *attempt);
+    /** 保存驱动的创建结果，返回值表示日志是否写入成功 */
     int (*after_shared_create)(void *context, uint64_t attempt, int create_error);
+    /** 记录删除结果，日志同步失败由恢复模块记下，驱动返回值保持不变 */
     void (*after_shared_remove)(void *context, uint64_t attempt, int remove_error);
 };
 

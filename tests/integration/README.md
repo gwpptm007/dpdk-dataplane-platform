@@ -264,10 +264,13 @@ sudo python3 tests/integration/capability_probe.py --build-dir build --tap
 
 ```bash
 python3 tests/integration/rule_status.py --build-dir build
+python3 tests/integration/rule_inspect.py --build-dir build
 sudo python3 tests/integration/rule_status.py --build-dir build --tap
 ```
 
-当前管理协议 v15。普通用户场景使用独立 ring 端口，验证 2/4 条规则的只读状态、prefer
+`rule_inspect.py` 在独立的 net_ring 进程中验证位置和普通 COUNT 的联合查询。包括未配置、零命中、旧版本和 12 轮并发更新与查询，标准输出为 JSON 测试记录。
+
+当前管理协议 v34。普通用户场景使用独立 ring 端口，验证 2/4 条规则的只读状态、prefer
 降级、共享整批耗时、旧版本拒绝、dirty/flush、重放和删除。`--tap` 单独执行需要 root
 的真实 rte_flow 场景，验证创建、更新安装端口、删除、平台软件对象共存和快照重放。
 临时 TAP 和 8191 个 mbuf 在退出后全部回收，不操作物理网卡。

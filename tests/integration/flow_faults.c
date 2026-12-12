@@ -1,10 +1,6 @@
 /**
- * 这是测试专用的故障注入库，用来稳定重现平时很难遇到的创建、删除和补偿失败
- * recovery_isolation.py 只向自己启动的独立 daemon 显式加载本库
- * 本库不链接到生产程序，返回的 handle 只是小块测试内存，不会安装网卡规则或处理报文
- *
- * 测试仍运行真实 daemon、工作线程、管理接口和持久化代码，只替换 DPDK flow API 边界
- * 因此可以证明隔离和重启流程正确，不能据此证明某块物理网卡的故障行为
+ * 用内存对象模拟网卡规则，在指定的创建或删除调用上返回错误
+ * recovery_isolation.py 只给测试用的 dppd 加载此库，重启后计数从零开始
  */
 #include <errno.h>
 #include <stdint.h>
@@ -19,13 +15,14 @@ struct test_flow {
     uint16_t port;
 };
 
-/** 创建和删除调用次数用于定位注入时机，live 统计仍未释放的测试 handle 数量 */
+/** creates 和 destroys 统计尝试次数，live 只统计尚未释放的句柄 */
 static unsigned int creates, destroys, live;
 
 /**
- * 由测试进程的环境变量选择场景，未显式指定支持的值时返回零
- * 场景一模拟“新版本创建失败且撤销失败”，场景二模拟“旧版本删除失败且恢复失败”
- * 场景三从第二次创建开始失败，用来验证非空快照启动重放中的恢复隔离和诊断
+ * 根据环境变量选择失败场景，未指定或无法识别时返回 0
+ * 1 → 创建新版本失败，撤销也失败
+ * 2 → 删除旧版本失败，补回旧规则也失败
+ * 3 → 启动时重放第二条规则失败，首条撤销失败
  */
 static int mode(void)
 {
@@ -57,9 +54,7 @@ static int fail(struct rte_flow_error *error, int code, const char *message)
 }
 
 /**
- * 测试开启时允许规则进入创建阶段，以便后续精确注入事务错误
- * 这不是硬件能力探测，传入的匹配条件和动作不会被用于任何真实网卡安装
- * 未开启测试场景时返回不支持，避免把没有配置的测试库误当成可用的网卡规则安装实现
+ * 测试场景放行校验，把失败留到创建或删除阶段，未选场景时返回 -ENOTSUP
  */
 int rte_flow_validate(uint16_t port, const struct rte_flow_attr *attr, const struct rte_flow_item pattern[],
     const struct rte_flow_action actions[], struct rte_flow_error *error)
@@ -74,10 +69,11 @@ int rte_flow_validate(uint16_t port, const struct rte_flow_attr *attr, const str
 }
 
 /**
- * 第一次和第二次调用创建两条基线旧规则，第三次开始尝试本批新版本
- * 场景一在第四次调用失败，表示第二条新版本没有建成
- * 场景二让两个新版本都建成，在第五次调用失败，表示删除失败后的旧版本恢复没有成功
- * 其他创建调用只分配一个带端口号的测试对象，由 destroy 负责归还
+ * 创建测试句柄，失败时设置 rte_errno 并返回 NULL
+ * 在线更新时按调用顺序创建，斜线后是规则版本
+ *   第 1、2 次 → 原规则 700/1、701/2
+ *   第 3、4 次 → 新规则 700/3、701/4，场景 1 在第 4 次失败
+ *   第 5 次    → 场景 2 尝试补回 700/1 时失败
  */
 struct rte_flow *rte_flow_create(uint16_t port, const struct rte_flow_attr *attr, const struct rte_flow_item pattern[],
     const struct rte_flow_action actions[], struct rte_flow_error *error)
@@ -105,10 +101,9 @@ struct rte_flow *rte_flow_create(uint16_t port, const struct rte_flow_attr *attr
 }
 
 /**
- * 按删除调用顺序注入错误，失败时保留对象，使恢复重试仍能使用同一个 handle
- * 场景一：第一次删除是撤销新版本，第二次删除是首次清理重试，两次都失败
- * 场景二：第二次删除是删除第二条旧版本，第五次删除是首次清理重试，两次都失败
- * 后面的删除恢复正常，从而验证第二次清理重试能够真正清空全部残留对象
+ * 删除成功释放句柄并返回 0，失败保留句柄供下次重试
+ * 场景 1 → 第 1 次撤销 700/3 失败，第 2 次在首次清理时失败
+ * 场景 2 → 第 2 次删除 701/2 失败，第 3、4 次撤销新版本，第 5 次清理仍失败
  */
 int rte_flow_destroy(uint16_t port, struct rte_flow *handle, struct rte_flow_error *error)
 {
@@ -116,13 +111,13 @@ int rte_flow_destroy(uint16_t port, struct rte_flow *handle, struct rte_flow_err
     int selected = mode();
 
     ++destroys;
-    /** 重放隔离也保留 handle，第一次回滚和第一次专用重试失败，第二次重试才释放 */
+    /**
+     * 场景 3 只创建了 700 的句柄，三次删除针对同一个对象
+     * 自动撤销 → 失败　首次重试 → 失败　再次重试 → 释放
+     */
     if (selected == 3 && creates >= 2 && destroys <= 2)
         return fail(error, EFAULT, "injected replay destroy failure");
-    /**
-     * 创建调用达到第四次才开启删除故障，保证错误确实出现在在线更新期间
-     * 重启后只重放两条旧规则，此条件不会满足，因此重放验证可以正常退出
-     */
+    /** 重启后只重放两条旧规则，创建次数达不到 4，退出清理时不会再触发在线故障 */
     if (creates >= 4 &&
         ((selected == 1 && (destroys == 1 || destroys == 2)) || (selected == 2 && (destroys == 2 || destroys == 5))))
         return fail(error, EFAULT, "injected flow destroy failure");

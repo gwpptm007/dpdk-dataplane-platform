@@ -46,6 +46,7 @@ static int allocate_owner(uint64_t *owner)
     return -EOVERFLOW;
 }
 
+/** 检查容量和示例规则，动态参数标记只能指向已有动作 */
 static bool spec_valid(const struct dppd_flow_template_spec *spec)
 {
     char error[128];
@@ -54,6 +55,10 @@ static bool spec_valid(const struct dppd_flow_template_spec *spec)
         (spec->dynamic_actions >> spec->example.nb_actions) == 0;
 }
 
+/**
+ * 判断规则能否使用该模板，匹配返回 true
+ * 复制规则 → 将允许变化的字段换成示例值 → 比较剩余字段
+ */
 bool dppd_flow_template_matches(const struct dppd_flow_template_spec *spec, const struct dppd_rule *rule)
 {
     struct dppd_rule expected, candidate;
@@ -65,7 +70,7 @@ bool dppd_flow_template_matches(const struct dppd_flow_template_spec *spec, cons
     expected = spec->example;
     candidate = *rule;
     candidate.id = expected.id;
-    /** generation 本就不参与规则语义相等判断，匹配掩码和安装属性则必须相同 */
+    /** IP 地址和单个端口值可以变，掩码保留原值参与比较 */
     for (i = 0; i < candidate.nb_matches && i < expected.nb_matches; ++i) {
         if (candidate.matches[i].type != expected.matches[i].type)
             return false;
@@ -80,6 +85,7 @@ bool dppd_flow_template_matches(const struct dppd_flow_template_spec *spec, cons
             break;
         case DPPD_MATCH_UDP:
         case DPPD_MATCH_TCP:
+            /** 例如规则端口 9000、示例端口 9001，只把副本改成 9001，原规则仍匹配 9000 */
             candidate.matches[i].spec.l4.src_be = expected.matches[i].spec.l4.src_be;
             candidate.matches[i].spec.l4.dst_be = expected.matches[i].spec.l4.dst_be;
             break;
@@ -90,10 +96,16 @@ bool dppd_flow_template_matches(const struct dppd_flow_template_spec *spec, cons
             candidate.matches[i].spec.ethdev_port_id = expected.matches[i].spec.ethdev_port_id;
             break;
         default:
-            /** 范围和连接状态本身定义匹配集合，首期保留固定值，不猜测其模板掩码 */
+            /** 端口范围和连接状态必须与示例一致 */
             break;
         }
     }
+    /**
+     * 动作类型必须一致，例如 ALLOW 换成 DROP 会直接失败
+     * 若第一个动作从 MARK(42) 改为 MARK(77)
+     * 第 0 位为 1 → 副本换成 MARK(42)，允许参数不同
+     * 第 0 位为 0 → 保留 MARK(77)，最终比较失败
+     */
     for (i = 0; i < candidate.nb_actions && i < expected.nb_actions; ++i) {
         if (candidate.actions[i].type != expected.actions[i].type)
             return false;

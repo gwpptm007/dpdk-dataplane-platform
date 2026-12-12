@@ -58,6 +58,7 @@ def complete_software(source, contract, profiles, tap, benchmarks):
             [step["name"] for step in tap["steps"]] != expected_tap or
             any(step.get("returncode") != 0 or "error" in step for step in tap["steps"])):
         raise ValueError("缺少完整十二步 TAP 回归")
+    # 按路径和规模核对四份报告 → 汇总并检查八项冻结门槛
     passed, kinds = {}, set()
     for benchmark in benchmarks:
         matching(benchmark, source)

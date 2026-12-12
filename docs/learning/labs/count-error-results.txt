@@ -1,0 +1,14 @@
+{"case":"stale","command":"dppctl count 20 1","exit":1,"stdout":"","stderr":"dppctl: request failed: Unknown error (-116)\ndppctl: count rule_id=20 expected_generation=1 does not match. Check the current generation with 'dppctl rule-status 20'\n"}
+{"case":"socket","command":"dppctl --socket /tmp/other.sock count 20 1","exit":1,"stdout":"","stderr":"dppctl: request failed: Unknown error (-116)\ndppctl: count rule_id=20 expected_generation=1 does not match. Check the current generation with 'dppctl rule-status 20' (use the same --socket path)\n"}
+{"case":"wide","command":"dppctl count 18446744073709551615 18446744073709551614","exit":1,"stdout":"","stderr":"dppctl: request failed: Unknown error (-116)\ndppctl: count rule_id=18446744073709551615 expected_generation=18446744073709551614 does not match. Check the current generation with 'dppctl rule-status 18446744073709551615'\n"}
+{"case":"version-zero","command":"dppctl count 20 0","exit":1,"stdout":"","stderr":"dppctl: request failed: Unknown error (-116)\ndppctl: count rule_id=20 expected_generation=0 does not match. Check the current generation with 'dppctl rule-status 20'\n"}
+{"case":"json-stale","command":"dppctl --json count 20 1","exit":1,"stdout":"{\"api_version\":\"v1\",\"status\":-116,\"data\":{}}\n","stderr":""}
+{"case":"missing","command":"dppctl count 99 2","exit":1,"stdout":"","stderr":"dppctl: request failed: No such file or directory (-2)\n"}
+{"case":"transport","command":"dppctl count 20 1","exit":1,"stdout":"","stderr":"dppctl: transport failed: No such file or directory (-2)\n"}
+{"case":"any-stale","command":"dppctl count 20 any","exit":1,"stdout":"","stderr":"dppctl: request failed: Unknown error (-116)\n"}
+{"case":"age","command":"dppctl rule-age 20 1","exit":1,"stdout":"","stderr":"dppctl: request failed: Unknown error (-116)\n"}
+{"case":"delete","command":"dppctl delete 20 1","exit":1,"stdout":"","stderr":"dppctl: request failed: Unknown error (-116)\n"}
+{"case":"status","command":"dppctl rule-status 20","exit":0,"stdout":"rule-status rule=20 generation=2 port=0 backend=software fallback=software-only count=yes install-scope=rule commit-rules=1 install-ns=unknown persistence=disabled dirty=no persisted-generation=0 repository-generation=2 last-error=0\n","stderr":""}
+{"case":"zero","command":"dppctl count 20 2","exit":0,"stdout":"count rule=20 generation=2 hits=0 bytes=0\n","stderr":""}
+{"case":"hits","command":"dppctl count 20 any","exit":0,"stdout":"count rule=20 generation=2 hits=1 bytes=64\n","stderr":""}
+{"case":"json-hits","command":"dppctl --json count 20 2","exit":0,"stdout":"{\"api_version\":\"v1\",\"status\":0,\"data\":{\"id\":\"20\",\"generation\":\"2\",\"hits\":\"1\",\"bytes\":\"64\"}}\n","stderr":""}

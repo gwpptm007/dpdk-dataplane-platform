@@ -3,13 +3,15 @@
 
 #include <stdint.h>
 
-/** 核编号来自用户允许的 EAL 集合，负 socket 表示拓扑未知 */
+/** 一个可供 worker 使用的 EAL 逻辑核 */
 struct dppd_numa_cpu {
-    unsigned int lcore_id;  //DPDK 逻辑核心编号
-    int socket_id;          //NUMA 节点编号，负值表示未知
+    /** EAL 的逻辑核编号，例如 2、5，编号可以不连续 */
+    unsigned int lcore_id;
+    /** 逻辑核所在的 NUMA 节点，负值表示未知 */
+    int socket_id;
 };
 
-/** 每个 worker 都扫描全部端口，先选本地端口最多的核，同分时均衡 socket */
+/** 为每个队列编号选一个逻辑核，成功后 selected[q] 对应各网口的队列 q */
 int dppd_numa_select(const struct dppd_numa_cpu *cpus, uint32_t cpu_count, const int *port_sockets, uint16_t port_count,
     uint16_t workers, struct dppd_numa_cpu *selected);
 

@@ -1,0 +1,46 @@
+process=normal
+intent id=900 generation=1 attempt=1 revision=2
+phase=created live=1 revision=3
+get id=900 generation=1 hits=0 bytes=0
+state.bin shared_revision=1 count=1
+phase=removed live=0 revision=4
+state.bin shared_revision=2 count=0
+clean revision=5
+process=crash
+intent id=900 generation=3 attempt=2 revision=7
+phase=created live=1 revision=8
+get id=900 generation=3 hits=0 bytes=0
+state.bin shared_revision=3 count=1
+exit=23 without cleanup
+process=blocked
+open id=900 writable=no clean=-EUCLEAN revision=8
+plan candidates=0 reason=indirect-object-requires-external-cleanup
+process=stale
+ack requested=7 current=8 rc=-ESTALE
+process=ack
+ack requested=8 rc=0 revision=9
+ack state.bin=unchanged recovery.bin=updated
+process=restore
+intent id=900 generation=3 attempt=3 revision=11
+phase=created live=1 revision=12
+get id=900 generation=3 hits=0 bytes=0
+state.bin shared_revision=3 count=1
+phase=removed live=0 revision=13
+state.bin shared_revision=4 count=0
+clean revision=14
+process=fail
+intent id=901 generation=5 attempt=4 revision=16
+phase=create-failed live=0 revision=17
+state.bin shared_revision=4 count=0
+create=-ENOSPC live=0 clean=-EUCLEAN
+failed-create state.bin=unchanged
+process=blocked
+open id=901 writable=no clean=-EUCLEAN revision=17
+plan candidates=0 reason=indirect-object-requires-external-cleanup
+process=stale
+ack requested=16 current=17 rc=-ESTALE
+process=ack
+ack requested=17 rc=0 revision=18
+ack state.bin=unchanged recovery.bin=updated
+process=reopen
+open writable=yes attempts=0

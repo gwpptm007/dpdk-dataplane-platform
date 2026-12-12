@@ -1,0 +1,92 @@
+#shared-faults-lab {
+  container-type: inline-size;
+  margin: 18px 0;
+  padding: clamp(8px, 2vw, 18px);
+  background: #f4f8fc;
+  border: 1px solid #c6d7e8;
+  border-radius: 10px;
+  font-size: 15px;
+  line-height: 1.55;
+}
+#shared-faults-lab .faults-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+#shared-faults-lab strong { font-size: 17px; }
+#shared-faults-lab .faults-head span { color: #8a3709; font-size: 13px; }
+#shared-faults-lab .faults-pairs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+#shared-faults-lab :is(select, button) {
+  min-height: 38px;
+  padding: 6px 10px;
+  background: white;
+  color: #254b72;
+  border: 1px solid #aabfd1;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+}
+#shared-faults-lab button:hover { border-color: #185cab; }
+#shared-faults-lab button[aria-pressed="true"] {
+  background: #185cab;
+  color: white;
+  border-color: #185cab;
+}
+#shared-faults-lab :is(select, button):focus-visible { outline: 2px solid #185cab; outline-offset: 2px; }
+#shared-faults-lab select { width: min(100%, 160px); text-align: center; }
+#shared-faults-lab table {
+  display: table;
+  width: 100%;
+  margin: 12px 0;
+  background: white;
+  table-layout: fixed;
+  font-variant-numeric: tabular-nums;
+}
+#shared-faults-lab th,
+#shared-faults-lab td {
+  padding: 5px;
+  vertical-align: middle;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+#shared-faults-lab th:first-child { width: min(27%, 150px); }
+#shared-faults-lab tbody tr:first-child { text-wrap: balance; }
+#shared-faults-lab tbody th { color: #435b75; background: #f8fbff; font-weight: 500; }
+#shared-faults-lab .different td,
+#shared-faults-lab .different th {
+  background: #fff3e7;
+  color: #833606;
+  font-weight: 600;
+}
+#shared-faults-lab .different span { margin-left: 5px; }
+#shared-faults-lab [role="status"] { display: grid; gap: 6px; }
+#shared-faults-lab [role="status"] b { margin-right: 8px; color: #185593; white-space: nowrap; }
+#shared-faults-lab .faults-hint {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid #c6d7e8;
+  font-size: 14px;
+  color: #536579;
+}
+@container (max-width: 530px) {
+  #shared-faults-lab .faults-pairs { gap: 4px; }
+  #shared-faults-lab button { flex: 1 1 auto; font-size: 13px; padding: 4px; }
+  #shared-faults-lab select { padding: 3px; }
+  #shared-faults-lab table { font-size: 14px; }
+  #shared-faults-lab td,
+  #shared-faults-lab th { padding: 5px 2px; }
+  #shared-faults-lab .different span { margin-left: 2px; }
+  #shared-faults-lab [role="status"] { font-size: 14px; }
+}
+@container (max-width: 305px) {
+  #shared-faults-lab table { font-size: 12px; }
+  #shared-faults-lab th:first-child { width: 64px; }
+  #shared-faults-lab strong { font-size: 15px; }
+}

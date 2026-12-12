@@ -1,0 +1,762 @@
+[
+  {
+    "id": "np33-query-entry",
+    "title": "接上 32.8 的网卡查询",
+    "summary": "前提是这个版本已有带 COUNT 的网卡句柄",
+    "symbol": "dppd_rte_flow_backend_query_count()",
+    "detail": "沿着第 32 章最后一行往下看。这里把句柄和两个输出地址交给查询函数。只有走到这个分支，才会向网卡驱动读取普通 COUNT。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "return backend->api.query_count(handle, hits, bytes, error);",
+    "end": "return backend->api.query_count(handle, hits, bytes, error);"
+  },
+  {
+    "id": "np33-query-bind",
+    "title": "这次会调哪个函数",
+    "summary": "默认的 query_count 指向 dppd_flow_query_count",
+    "symbol": "dppd_rte_flow_backend_init()",
+    "detail": "这是初始化时登记的函数指针。其他代码可以传入替代实现，判断一份测试结果前要确认调用的是哪套函数。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": ".query_count = dppd_flow_query_count,",
+    "end": ".query_count = dppd_flow_query_count,"
+  },
+  {
+    "id": "np33-query-read",
+    "title": "驱动按什么查计数",
+    "summary": "用安装口和 flow 句柄定位这条规则",
+    "symbol": "dppd_flow_query_count()",
+    "detail": "port_id 是向驱动发起操作的端口。交换规则还会涉及来源端点和目的端点，后面要把这三个角色分开。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "rc = rte_flow_query(handle->port_id, handle->flow, &action, &query, &flow_error);",
+    "end": "return report_error(error, rc, \"query count\", &flow_error);"
+  },
+  {
+    "id": "np33-query-valid",
+    "title": "查询返回零还要看什么",
+    "summary": "包数、字节数两项都有效才写回",
+    "symbol": "dppd_flow_query_count()",
+    "detail": "返回码为 0 说明驱动完成了查询。若只给了包数，项目仍返回 -ENODATA。字段缺失和有效的 0 字节代表两种情况。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "if (!query.hits_set || !query.bytes_set) {",
+    "end": "*bytes = query.bytes;"
+  },
+  {
+    "id": "np33-query-software",
+    "title": "同一个 count 命令还可能读到谁",
+    "summary": "当前版本在软件表中就读软件计数",
+    "symbol": "dppd_control_query_count()",
+    "detail": "回到调用者。这条分支也会填入 hits 和 bytes。只看这两个数，两种执行路径可能完全一样。",
+    "file": "lib/control/control.c",
+    "start": "if (dppd_software_backend_contains_version(&service->software, rule.id, rule.generation)) {",
+    "end": "&result->bytes);"
+  },
+  {
+    "id": "np33-query-output",
+    "title": "终端只显示了四个字段",
+    "summary": "规则 ID、版本、包数和字节数",
+    "symbol": "print_response()",
+    "detail": "假设看到 hits=100、bytes=6400，这只能说明该版本记录了这些命中。还要拿相同的 ID 和版本查一次 rule-status。",
+    "file": "app/dppctl/main.c",
+    "start": "case DPPD_MANAGEMENT_RULE_COUNT_QUERY:",
+    "end": "response->payload.count.bytes);"
+  },
+  {
+    "id": "np33-query-where",
+    "title": "怎样判断规则装在哪里",
+    "summary": "backend 给出安装位置，fallback 给出配置偏好",
+    "symbol": "print_response()",
+    "detail": "backend=software 表示软件执行，backend=rte_flow 表示通过网卡接口安装。后者还要用实际流量验证。接下来先看硬件路径被拒绝会发生什么。",
+    "file": "app/dppctl/main.c",
+    "start": "printf(\"rule-status rule=%\" PRIu64 \" generation=%\" PRIu64",
+    "end": "installed->commit_rule_count > 1 ? \"batch\" : \"rule\", installed->commit_rule_count);"
+  },
+  {
+    "id": "np33-require-ports",
+    "title": "先认清实验使用的网口",
+    "summary": "网口 0 和网口 1 都接在内存环上",
+    "symbol": "main()",
+    "detail": "net_ring 让真实 worker 能收发报文。它提供的收发能力和 rte_flow 能力分开判断。",
+    "file": "docs/learning/labs/nic_proof.c",
+    "start": "int port = rte_eth_from_rings(i ? \"out\" : \"in\", &rx[i], 1, &tx[i], 1, rte_socket_id());",
+    "end": "cfg.ports[i] = (uint16_t)port;"
+  },
+  {
+    "id": "np33-require-rule",
+    "title": "把规则 20 的要求固定下来",
+    "summary": "IPv4 / UDP，目的端口 9000，命中计数并丢弃",
+    "symbol": "install()",
+    "detail": "先指定 REQUIRE_HARDWARE。这条规则要么由网卡安装成功，要么返回错误。此时还不允许改用软件。",
+    "file": "docs/learning/labs/nic_proof.c",
+    "start": ".id = RULE, .fallback = DPPD_FALLBACK_REQUIRE_HARDWARE,",
+    "end": "rule.actions[1].type = DPPD_ACTION_DROP;"
+  },
+  {
+    "id": "np33-require-probe",
+    "title": "为什么探测成功却显示不支持",
+    "summary": "探测函数返回 0 表示取得了答复",
+    "symbol": "install()",
+    "detail": "refresh=true 要求本次实际询问驱动。另读 probe.status 才知道这条规则是否受支持，validation_code 保存校验结果。",
+    "file": "docs/learning/labs/nic_proof.c",
+    "start": "assert(dppd_control_probe_rule(control, 0, &rule, true, &probe) == 0);",
+    "end": "assert(probe.validation_code == driver_code && probe.software_equivalent);"
+  },
+  {
+    "id": "np33-require-dispatch",
+    "title": "探测把哪一个函数传给缓存",
+    "summary": "把驱动校验回调交给查询函数",
+    "symbol": "dppd_control_probe_rule()",
+    "detail": "首次探测要求刷新。稍后马上用相同条件再问一次，两次调用都经过同一个缓存入口。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_flow_probe_cache_query(service->rte_flow.probes, install_port_id, &candidate, refresh,",
+    "end": "service->rte_flow.api.validate, result);"
+  },
+  {
+    "id": "np33-require-miss",
+    "title": "第一次把规则交给驱动",
+    "summary": "validate 的返回值决定 status 和 validation_code",
+    "symbol": "dppd_flow_probe_cache_query()",
+    "detail": "缓存没有可复用的答复，转到 dppd_flow_validate，继续看它编译规则后调用的 DPDK 接口。",
+    "file": "lib/offload/capability.c",
+    "start": "code = validate(port_id, &candidate, &error);",
+    "end": "result->validation_code = code;"
+  },
+  {
+    "id": "np33-require-driver",
+    "title": "驱动在哪里表态",
+    "summary": "rte_flow_validate 只问是否支持",
+    "symbol": "flow_validate()",
+    "detail": "项目把规则编译成属性、匹配条件和动作。这里返回的是端口驱动对这个组合的答复，尚未调用 rte_flow_create。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "rc = rte_flow_validate(port_id, &compiled.attr, compiled.pattern, compiled.actions, &flow_error);",
+    "end": "return report_error(error, rc, \"validate\", &flow_error);"
+  },
+  {
+    "id": "np33-require-wrap",
+    "title": "从哪里看到校验次数",
+    "summary": "--wrap=rte_flow_validate 把调用引到实验记录函数",
+    "symbol": "compile_lab()",
+    "detail": "脚本把实验程序与项目的 dppd_core 链接在一起。包装函数只用来观察这个接口，不改返回结果。",
+    "file": "docs/learning/labs/run_nic_proof.py",
+    "start": "subprocess.run([\"cc\", \"-std=gnu11\", \"-O2\", \"-Wall\", \"-Wextra\", \"-pthread\", \"-I\", ROOT / \"include\",",
+    "end": "\"-Wl,--wrap=rte_flow_validate\", ring, *shlex.split(pkg_config(\"--libs\")), \"-o\", exe], check=True)"
+  },
+  {
+    "id": "np33-require-record",
+    "title": "实验如何记录校验次数",
+    "summary": "每进入一次 DPDK 校验，validations 就加一",
+    "symbol": "__wrap_rte_flow_validate()",
+    "detail": "链接时用包装函数记录调用。__real_rte_flow_validate 执行真正的 DPDK 校验，原始返回码直接传回项目。",
+    "file": "docs/learning/labs/nic_proof.c",
+    "start": "++validations;",
+    "end": "return driver_code;"
+  },
+  {
+    "id": "np33-require-cache",
+    "title": "第二次探测怎样少调一次驱动",
+    "summary": "不要求刷新，立即复查同一条规则",
+    "symbol": "install()",
+    "detail": "第二次返回 cached=true，累计校验次数仍为 1。接下来正式安装时要重新验证，不能直接取这个旧答复。",
+    "file": "docs/learning/labs/nic_proof.c",
+    "start": "assert(dppd_control_probe_rule(control, 0, &rule, false, &probe) == 0);",
+    "end": "printf(\"calls_after_cache=%u\\n\", validations);"
+  },
+  {
+    "id": "np33-require-apply",
+    "title": "现在申请创建规则",
+    "summary": "安装口为 0，预期旧版本为 0",
+    "symbol": "install()",
+    "detail": "这次调用 dppd_control_apply，目标是实际装入规则 20。预期旧版本 0 表示仅允许创建。",
+    "file": "docs/learning/labs/nic_proof.c",
+    "start": "int rc = dppd_control_apply(control, 0, &rule, 0, &applied);",
+    "end": "int rc = dppd_control_apply(control, 0, &rule, 0, &applied);"
+  },
+  {
+    "id": "np33-require-plan",
+    "title": "先读计划中的两个字段",
+    "summary": "选中 rte_flow，同时要求验证",
+    "symbol": "dppd_plan_rule()",
+    "detail": "看见 HARDWARE_SELECTED 只能判断下一步会把规则交给谁。此时还没有安装句柄，后面的校验仍可能失败。",
+    "file": "lib/control/planner.c",
+    "start": "plan->backend = DPPD_PLAN_BACKEND_RTE_FLOW;",
+    "end": "return 0;"
+  },
+  {
+    "id": "np33-require-call",
+    "title": "从事务进入网卡校验",
+    "summary": "validate 由本条规则的安装计划选出",
+    "symbol": "dppd_transaction_run()",
+    "detail": "这里只有一个条目。validate 接收的是这个条目，里面已经有规则、候选版本和安装口。",
+    "file": "lib/control/transaction.c",
+    "start": "rc = backend->validate(backend->context, item);",
+    "end": "if (rc != 0) {"
+  },
+  {
+    "id": "np33-require-validate",
+    "title": "校验针对哪个网口",
+    "summary": "带上计划里的安装口和候选规则",
+    "symbol": "transaction_validate()",
+    "detail": "上一步的函数指针落到这里。接着进入同文件的 dppd_rte_flow_backend_validate_rule，检查驱动是否接受这组匹配和动作。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "return dppd_rte_flow_backend_validate_rule(backend, item->plan.install_port_id, &item->rule, &error);",
+    "end": "return dppd_rte_flow_backend_validate_rule(backend, item->plan.install_port_id, &item->rule, &error);"
+  },
+  {
+    "id": "np33-require-ordinary",
+    "title": "普通 COUNT 走哪条路",
+    "summary": "这条规则不需要绑定共享计数器",
+    "symbol": "dppd_rte_flow_backend_validate_rule()",
+    "detail": "普通规则走 api.validate，仍会询问刚才看到的 rte_flow_validate。正式安装时要重新校验，即使前面探测过也不会沿用旧答复。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "rc = backend->api.validate(port_id, rule, error);",
+    "end": "return rc;"
+  },
+  {
+    "id": "np33-require-failed",
+    "title": "错误回到事务的哪一阶段",
+    "summary": "失败阶段为 VALIDATE，尚未准备资源",
+    "symbol": "dppd_transaction_run()",
+    "detail": "校验失败后条目和整个事务都标记为失败。还没轮到 prepare 预留资源，也没有调用 commit 创建规则。",
+    "file": "lib/control/transaction.c",
+    "start": "transaction->failure_stage = DPPD_RULE_STAGE_VALIDATE;",
+    "end": "return rc;"
+  },
+  {
+    "id": "np33-require-rejected",
+    "title": "强制安装失败后留下了什么",
+    "summary": "校验累计 2 次，规则数和版本仍是 0",
+    "symbol": "install()",
+    "detail": "本次错误与驱动校验返回值相同。没有生成已安装版本，接下来可以用相同的规则 ID 再申请创建。",
+    "file": "docs/learning/labs/nic_proof.c",
+    "start": "assert(validations == 2 && rc == driver_code && rc == probe.validation_code && rc < 0);",
+    "end": "printf(\"require_code=%d\\ncalls_after_require=%u\\n\", rc, validations);"
+  },
+  {
+    "id": "np33-prefer-again",
+    "title": "只把强制网卡改为优先网卡",
+    "summary": "沿用原端口、匹配条件、动作和规则 ID",
+    "symbol": "install()",
+    "detail": "本次仍会先询问驱动。驱动的回答没变，接下来有差别的是控制面怎样处理这个错误。",
+    "file": "docs/learning/labs/nic_proof.c",
+    "start": "rule.fallback = DPPD_FALLBACK_PREFER_HARDWARE;",
+    "end": "assert(dppd_control_apply(control, 0, &rule, 0, &applied) == 0);"
+  },
+  {
+    "id": "np33-prefer-policy",
+    "title": "哪种失败才允许再试",
+    "summary": "优先网卡、事务和条目失败、无 token、软件能执行",
+    "symbol": "control_apply_impl()",
+    "detail": "上次强制网卡执行，到这里直接跳过重试。优先网卡执行还要满足下两行。这里通过后将 hardware_available 设为 false，重新规划。",
+    "file": "lib/control/control.c",
+    "start": "if (rc != 0 && candidate.fallback == DPPD_FALLBACK_PREFER_HARDWARE &&",
+    "end": "item.backend_token == 0 && dppd_software_backend_rule_supported(&candidate)) {"
+  },
+  {
+    "id": "np33-prefer-constraint",
+    "title": "所有规则都能改用软件吗",
+    "summary": "强制硬件、语义不等价或交换规则会被拒绝",
+    "symbol": "dppd_plan_rule()",
+    "detail": "这条入口规则在软件中也能表示。后面真机验收用的是 transfer 交换规则，不能照搬这个入口规则的回退结果。",
+    "file": "lib/control/planner.c",
+    "start": "if (rule->fallback == DPPD_FALLBACK_REQUIRE_HARDWARE)",
+    "end": "if (rule->domain == DPPD_RULE_DOMAIN_TRANSFER)"
+  },
+  {
+    "id": "np33-prefer-plan",
+    "title": "区分主动选软件和校验失败后回退",
+    "summary": "SOFTWARE_FALLBACK 并置位 fallback_used",
+    "symbol": "dppd_plan_rule()",
+    "detail": "这次是在尝试网卡失败后改选软件。直接指定 SOFTWARE_ONLY 会走前面的软件分支，返回另一个原因。",
+    "file": "lib/control/planner.c",
+    "start": "plan->reason = DPPD_PLAN_REASON_SOFTWARE_FALLBACK;",
+    "end": "return 0;"
+  },
+  {
+    "id": "np33-prefer-rerun",
+    "title": "重试怎样把新计划交回事务",
+    "summary": "重新规划，替换 item.plan，再运行一次事务",
+    "symbol": "control_apply_impl()",
+    "detail": "规划器返回后把 fallback_rules 加一。此时仅决定改由软件执行，还要核对第二次运行的返回值和安装记录。",
+    "file": "lib/control/control.c",
+    "start": "planner_context.software_equivalent = true;",
+    "end": "rc = dppd_transaction_run(&transaction, &backends);"
+  },
+  {
+    "id": "np33-prefer-run",
+    "title": "如何确认重试成功",
+    "summary": "累计校验 3 次，重新规划后安装成功",
+    "symbol": "install()",
+    "detail": "另一次校验同样被驱动拒绝。安装结果却带有 fallback_used 标记并获得版本 1。现在拿这条规则和版本去查实际位置。",
+    "file": "docs/learning/labs/nic_proof.c",
+    "start": "assert(validations == 3 && driver_code == probe.validation_code);",
+    "end": "assert(dppd_control_rule_status(control, RULE, applied.generation, &status) == 0);"
+  },
+  {
+    "id": "np33-prefer-records",
+    "title": "同一版本应该出现在哪一边",
+    "summary": "软件表和网卡记录必须恰好有一处匹配",
+    "symbol": "dppd_control_rule_status()",
+    "detail": "两个查询都成功会出现两份安装记录，都找不到则无法解释规则去了哪里。任一情况都会返回 -EUCLEAN。",
+    "file": "lib/control/control.c",
+    "start": "hardware_rc = dppd_rte_flow_backend_install_info(&service->rte_flow, rule.id, rule.generation, &hardware);",
+    "end": "installed = hardware_rc == 0 ? &hardware : &software;"
+  },
+  {
+    "id": "np33-prefer-result",
+    "title": "把实际位置和用户偏好分开",
+    "summary": "backend 由查到的记录决定，fallback 取自原规则",
+    "symbol": "dppd_control_rule_status()",
+    "detail": "这两个字段可以同时表示“优先网卡”和“实际用软件”。接下来用这条规则接收真实的实验报文。",
+    "file": "lib/control/control.c",
+    "start": "result->installation = *installed;",
+    "end": "dppd_control_persistence_status(service, &result->persistence);"
+  },
+  {
+    "id": "np33-prefer-confirm",
+    "title": "回到实验核对两个字段",
+    "summary": "优先网卡执行，实际装在软件表中",
+    "symbol": "install()",
+    "detail": "规则保留了 COUNT 动作。网卡侧的规则数仍为 0，稍后读到的 100 次命中来自软件。",
+    "file": "docs/learning/labs/nic_proof.c",
+    "start": "assert(status.fallback == DPPD_FALLBACK_PREFER_HARDWARE && status.backend == DPPD_PLAN_BACKEND_SOFTWARE);",
+    "end": "printf(\"calls_after_prefer=%u\\ngeneration=%\" PRIu64 \"\\ninstalled=software\\n\", validations, applied.generation);"
+  },
+  {
+    "id": "np33-prefer-calls",
+    "title": "对照 Linux 实际记录",
+    "summary": "校验次数依次为 1、2、3，最终安装位置是 software",
+    "symbol": "prefer",
+    "detail": "探测后复读缓存不增加次数。强制网卡和优先网卡各自再校验一次，只有后者允许在驱动拒绝后改用软件。",
+    "file": "docs/learning/labs/nic-proof-results.json",
+    "start": "\"name\": \"prefer\",",
+    "end": "\"installed\": \"software\","
+  },
+  {
+    "id": "np33-packets-config",
+    "title": "两轮只改变是否进入安装实验",
+    "summary": "baseline 不安装规则，prefer 跑完两种安装策略",
+    "symbol": "run()",
+    "detail": "两个独立进程都指定 --no-pci。这里核对的是内存环中的真实收发，接下来再独立盘点物理设备。",
+    "file": "docs/learning/labs/run_nic_proof.py",
+    "start": "env.pop(\"LAB_PREFER\", None)",
+    "end": "result = subprocess.run(cmd, cwd=exe.parent, env=env, capture_output=True, text=True, timeout=60)"
+  },
+  {
+    "id": "np33-packets-base",
+    "title": "做两次独立收发对照",
+    "summary": "不安装规则，再用允许软件回退的规则 20",
+    "symbol": "main()",
+    "detail": "两个进程都将 worker 接入软件表。generation 为 0 时没有规则，另一轮使用刚刚得到的版本。两轮输入完全相同。",
+    "file": "docs/learning/labs/nic_proof.c",
+    "start": "assert(dppd_control_init(&control, &runtime.devices.topology, cfg.rule_capacity, NULL) == 0);",
+    "end": "replay(&runtime, &control, generation, rx[0], tx[1], pool);"
+  },
+  {
+    "id": "np33-packets-begin",
+    "title": "发包前读一次命中数",
+    "summary": "有已安装版本才查询初值",
+    "symbol": "replay()",
+    "detail": "主线程先准备好所有报文，再让 worker 开始收包。后面还要查一次同一版本，扣掉起始累计值。",
+    "file": "docs/learning/labs/nic_proof.c",
+    "start": "assert(dppd_control_query_count(control, RULE, generation, &first) == 0);",
+    "end": "assert(dppd_runtime_start(runtime) == 0);"
+  },
+  {
+    "id": "np33-packets-ids",
+    "title": "为什么单看出口序号就知道有没有错",
+    "summary": "每 11 个包里最后一个发往 UDP 9001",
+    "symbol": "inject()",
+    "detail": "目的端口的两个字节原本是 0x23、0x28，即 9000。第 11、22、33 个包依次把低字节改成 0x29。共 10 个包应绕过规则。",
+    "file": "docs/learning/labs/nic_proof.c",
+    "start": "if (id % 11 == 0)",
+    "end": "assert(rte_ring_enqueue(rx, m) == 0);"
+  },
+  {
+    "id": "np33-packets-rx",
+    "title": "worker 实际收到了多少",
+    "summary": "两轮都是 110 个新包进入软件处理",
+    "symbol": "process_batch()",
+    "detail": "这一步在逐包判断之前。若有 100 个包已经在网卡上被丢弃，在相同输入条件下 worker 应当只收到其余 10 个。",
+    "file": "lib/dataplane/worker.c",
+    "start": "delta.rx_packets = retry ? 0 : received;",
+    "end": "runtime->ipv4_router == NULL ? dppd_devices_find(&runtime->devices, ingress->peer_port_id) : NULL;"
+  },
+  {
+    "id": "np33-packets-drop",
+    "title": "哪一项能表明规则丢包",
+    "summary": "DPPD_DROP_POLICY 计入 rule_drops",
+    "symbol": "process_batch()",
+    "detail": "规则命中后作出 DROP 决定，worker 在这里登记丢弃原因。rule_drops 已经包含在 policy_drops 中，两项不能相加。",
+    "file": "lib/dataplane/worker.c",
+    "start": "else if (decision.drop_reason == DPPD_DROP_POLICY)",
+    "end": "delta.rule_drops++;"
+  },
+  {
+    "id": "np33-packets-flush",
+    "title": "DROP 的命中还会记下来吗",
+    "summary": "批末提交软件计数，再处理剩下的发送包",
+    "symbol": "process_batch()",
+    "detail": "被规则丢弃的包也能增加 COUNT。是否记一次命中和最终能否从出口取到是两件事。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_software_count_batch_flush(&rule_counts);",
+    "end": "&outputs[index]);"
+  },
+  {
+    "id": "np33-packets-wait",
+    "title": "何时再查一次规则和 worker",
+    "summary": "等 worker 退出后读取结束值",
+    "symbol": "replay()",
+    "detail": "收齐 110 个包还不代表所有统计项都已更新。等任务返回后再查 COUNT，前后都要对应同一版本。",
+    "file": "docs/learning/labs/nic_proof.c",
+    "start": "dppd_runtime_request_stop(runtime);",
+    "end": "assert(first.generation == generation && last.generation == generation);"
+  },
+  {
+    "id": "np33-packets-verify",
+    "title": "逐个核对出口的编号和目的端口",
+    "summary": "无规则收齐 1～110，回退后只取到 11 的倍数",
+    "symbol": "receive()",
+    "detail": "装好规则后，出口的首包应是 11，末包应是 110。每个包还得是 UDP 9001。总数相同但包不同也会被发现。",
+    "file": "docs/learning/labs/nic_proof.c",
+    "start": "unsigned expected = ++n * (filtered ? 11 : 1);",
+    "end": "rte_pktmbuf_free(m);"
+  },
+  {
+    "id": "np33-packets-balance",
+    "title": "把两份统计和出口实收合起来",
+    "summary": "入口 110 = 规则丢弃 100 + 出口实收 10",
+    "symbol": "replay()",
+    "detail": "命中 100 个 64 字节的包，共 6400 字节。tx_drops 为 0，排除发送失败。两个进程各自归还 1024 个 mbuf，控制面记录和实际去向一致。",
+    "file": "docs/learning/labs/nic_proof.c",
+    "start": "unsigned received = receive(tx, generation != 0);",
+    "end": "assert(rte_mempool_avail_count(pool) == POOL);"
+  },
+  {
+    "id": "np33-packets-baseline",
+    "title": "先确认不装规则时的出口",
+    "summary": "收 110 个，发 110 个，出口收齐 110 个",
+    "symbol": "baseline",
+    "detail": "无规则时没有发起 COUNT 查询，报告中的 0 来自实验程序的初始值。本轮用于检查收发路径本身是否正常。",
+    "file": "docs/learning/labs/nic-proof-results.json",
+    "start": "\"name\": \"baseline\",",
+    "end": "\"available\": 1024"
+  },
+  {
+    "id": "np33-packets-filtered",
+    "title": "再读回退后的实际收发",
+    "summary": "worker 收 110 个，丢 100 个，发 10 个",
+    "symbol": "prefer",
+    "detail": "出口实收 11、22 直到 110。若 100 个包在网卡上已经被丢弃，worker 不会收到它们。这个对照解释了为什么 100 次命中不能单独证明硬件卸载。",
+    "file": "docs/learning/labs/nic-proof-results.json",
+    "start": "\"ids\": \"11,22,33,44,55,66,77,88,99,110\",",
+    "end": "\"available\": 1024"
+  },
+  {
+    "id": "np33-gate-preflight",
+    "title": "换一条路径，看这台 Linux 能否验收真机",
+    "summary": "项目预检命令没有带 --execute",
+    "symbol": "preflight()",
+    "detail": "前面软件实验关闭了 PCI 探测。预检是独立进程，直接盘点 Linux 能看到的设备，不受实验进程 EAL 参数影响。",
+    "file": "docs/learning/labs/run_nic_proof.py",
+    "start": "cmd = [sys.executable, \"-B\", ROOT / \"scripts/verify_m3_hardware.py\", \"--build-dir\", build,",
+    "end": "if run.returncode != 2 or report[\"in_progress\"] or report[\"status\"] != \"blocked\":"
+  },
+  {
+    "id": "np33-gate-scan",
+    "title": "盘点实际可见的 PCI 网络设备",
+    "summary": "读取 sysfs 里的 PCI 类别，只保留网络设备",
+    "symbol": "inspect_environment()",
+    "detail": "net_ring 由进程创建，不能充当这里的物理设备。虚拟机读到的是来宾系统能看到的设备。",
+    "file": "scripts/inspect_m3_environment.py",
+    "start": "pci_entries = files.entries(\"/sys/bus/pci/devices\")",
+    "end": "if number >> 16 != 0x02:"
+  },
+  {
+    "id": "np33-gate-classify",
+    "title": "为什么发现设备也只能算候选",
+    "summary": "分类结果和验收结果分开保存",
+    "symbol": "classify_device()",
+    "detail": "设备身份能帮助排除已知虚拟设备。即使出现 physical_candidate，是否支持当前规则、是否接线正确仍待验证。",
+    "file": "scripts/inspect_m3_environment.py",
+    "start": "return {\"kind\": kind, \"role\": role, \"reason\": reason, \"hardware_acceptance\": \"not_run\"}",
+    "end": "return {\"kind\": kind, \"role\": role, \"reason\": reason, \"hardware_acceptance\": \"not_run\"}"
+  },
+  {
+    "id": "np33-gate-blocked",
+    "title": "缺少物理候选时停在哪里",
+    "summary": "这一步早于构建、接线配置和实际流量检查",
+    "symbol": "main()",
+    "detail": "本轮 Linux 虚拟机看到的 PCI 网卡为 0，预检在这里返回 blocked。尚未进入后续步骤，不能据此判断某个型号的网卡一定不支持卸载。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "if not any(device[\"classification\"][\"kind\"] == \"physical_candidate\"",
+    "end": "raise Blocked(\"本机只观察到虚拟/未知网络设备，没有可用于实机验收的 PCI 候选\")"
+  },
+  {
+    "id": "np33-gate-report",
+    "title": "预检结果中的 0 和未知有何区别",
+    "summary": "先看 pci_scan，再看 candidates 和 blockers",
+    "symbol": "preflight()",
+    "detail": "盘点成功后才有候选数量。若未成功观察到设备清单，脚本用空值表示未知，不把读不到当作零个设备。",
+    "file": "docs/learning/labs/run_nic_proof.py",
+    "start": "scan = json.loads((destination / report[\"run_id\"] / \"inventory.json\").read_text(\"utf-8\"))[\"pci_scan\"]",
+    "end": "\"complete_m3_validation\": report[\"complete_m3_validation\"], \"blockers\": report[\"blockers\"]}"
+  },
+  {
+    "id": "np33-gate-observed",
+    "title": "本次实际停在 PCI 候选检查",
+    "summary": "退出码 2，设备数 0，硬件验收未运行",
+    "symbol": "preflight",
+    "detail": "pci_scan=observed 表示已取得清单。network_devices 和 candidates 都是 0。这是本轮 Linux 来宾系统的结果，不能据此推断宿主机硬件能力。",
+    "file": "docs/learning/labs/nic-proof-results.json",
+    "start": "\"preflight\": {",
+    "end": "\"本机只观察到虚拟/未知网络设备，没有可用于实机验收的 PCI 候选\""
+  },
+  {
+    "id": "np33-gate-protect",
+    "title": "有候选后还要查什么",
+    "summary": "测试网口和管理链路必须能独立辨认",
+    "symbol": "hardware_gate()",
+    "detail": "以下沿源码走读尚未执行的部分。检查会比较网口身份、PCI 地址和上级设备，避免试验影响管理连接。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "if ((not typed and interface.get(\"management_interface\") is not False) or bdf in protected or",
+    "end": "return sorted(set(parents.values()))"
+  },
+  {
+    "id": "np33-gate-readonly",
+    "title": "只读预检最多能走到哪一步",
+    "summary": "核对环境后，只有明确要求执行才会进入 live_run",
+    "symbol": "main()",
+    "detail": "硬件条件齐全也不能把只读预检写成通过。后面要独立核对真实流量，下面按源码理解验收时需要哪些证据。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "report[\"protected_management_pci\"] = hardware_gate(inventory, config)",
+    "end": "live_run(root, build, artifacts, config, report)"
+  },
+  {
+    "id": "np33-transfer-peer",
+    "title": "为什么换到另一台机器收发",
+    "summary": "先确认对端与被测机的身份不同",
+    "symbol": "live_run()",
+    "detail": "本节分析真机方案。前面 UDP 9000 的 110 包实验验证 DROP 行为。这次用单向 transfer 转发帧，期望在另一个真实端口完整收到。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "external = peer(config, request, destination)",
+    "end": "report[\"peer_inventory\"] = external[\"inventory\"]"
+  },
+  {
+    "id": "np33-transfer-ports",
+    "title": "分开安装口、来源和目的端点",
+    "summary": "安装口负责操作规则，报文从来源端点转向目的端点",
+    "symbol": "live_run()",
+    "detail": "先对三个端口角色生成单向交换计划。计划失败就停下，成功后取出本次规划使用的规则集合版本。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "ports = config[\"ports\"]",
+    "end": "generation = fields(plan[\"stdout\"])[\"repository-generation\"]"
+  },
+  {
+    "id": "np33-transfer-create",
+    "title": "安装后确认实际落点",
+    "summary": "用新规则版本查 rule-status，必须看到 rte_flow",
+    "symbol": "live_run()",
+    "detail": "安装时用上一阶段的集合版本。安装成功后拿到这条规则自己的版本，后续查状态、读 COUNT 和清理都围绕这个版本。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "apply = ctl(\"transfer-apply\", *graph, generation, \"count\", \"priority:\" + str(config.get(\"priority\", 10)),",
+    "end": "raise RuntimeError(\"规则未通过 rte_flow 安装\")"
+  },
+  {
+    "id": "np33-transfer-begin",
+    "title": "发送前留下两组读数",
+    "summary": "一组是规则 COUNT，另一组是 worker 收发统计",
+    "symbol": "live_run()",
+    "detail": "COUNT 预期会增加，worker 的收发统计应保持不变。这里取得的都是起点，即使初始值不为零，仍可计算区间增量。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "before = {key: int(number) for key, number in fields(ctl(\"count\", rid, installed_generation)[\"stdout\"]).items()",
+    "end": "workers_before = {key: int(number) for key, number in fields(ctl(\"stats\")[\"stdout\"]).items()}"
+  },
+  {
+    "id": "np33-transfer-frames",
+    "title": "为什么期望收到 16 帧、1792 字节",
+    "summary": "96 和 128 字节的二层帧各发 8 次",
+    "symbol": "live_run()",
+    "detail": "帧内带本轮 run_id 和帧序号，便于排除以前的流量。按项目规定的完整帧长度计算，(96 + 128) × 8 = 1792 字节。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "payload = (\"DPPD-M3-HW:\" + report[\"run_id\"] + \":\" + str(index)).encode()",
+    "end": "\"frames_hex\": [frame.hex() for frame in frames], \"packets_per_frame\": 8}, indent=2))"
+  },
+  {
+    "id": "np33-transfer-pause",
+    "title": "如何排除被测程序参与转发",
+    "summary": "对端收发前后都要核对测试进程的所有线程已暂停",
+    "symbol": "live_run()",
+    "detail": "仅看 worker 计数没有变化还不够。程序暂停期间，另一个系统独立发包、收包，并交回两份记录。此处说明方案，本次预检没有暂停任何进程。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "stopped_threads = wait_stopped(pid)",
+    "end": "(destination / \"paused-tasks-after.json\").write_text(json.dumps(all_tasks_stopped(pid), indent=2))"
+  },
+  {
+    "id": "np33-transfer-send",
+    "title": "发送端究竟记录了什么",
+    "summary": "每次完整提交给 AF_PACKET 后保存一帧",
+    "symbol": "main()",
+    "detail": "发送记录只能说明提交成功。帧能否从对端的另一个接口返回，还得看接收记录。",
+    "file": "scripts/m3_hardware_peer.py",
+    "start": "for _ in range(packets):",
+    "end": "sent.append((time.time(), frame))"
+  },
+  {
+    "id": "np33-transfer-receive",
+    "title": "接收端如何识别本轮流量",
+    "summary": "只保留带本轮标记的入站帧",
+    "symbol": "main()",
+    "detail": "过滤本机发出的副本。保留本轮全部入站记录，这样重复包和内容变化都能被下一步检查出来。",
+    "file": "scripts/m3_hardware_peer.py",
+    "start": "frame, address = receiver.recvfrom(65535)",
+    "end": "\"tx_capture_kind\": \"AF_PACKET_submission\", \"rx_capture_kind\": \"external_interface_ingress\"})"
+  },
+  {
+    "id": "np33-transfer-resume",
+    "title": "恢复测试进程，再读结束值",
+    "summary": "把两份 PCAP、COUNT 和 worker 记录一起交给核对函数",
+    "symbol": "live_run()",
+    "detail": "恢复后先确认进程身份。根据设备配置等待更新或直接读规则计数，然后重新读统计。下一节逐条检查这些证据。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "(destination / \"external-rx.pcap\").write_bytes(rx)",
+    "end": "workers_before, workers_after)"
+  },
+  {
+    "id": "np33-evidence-fixture",
+    "title": "没有真机，怎样检验判断逻辑",
+    "summary": "在内存里构造两种长度的帧，各重复 8 次",
+    "symbol": "synthetic_checks()",
+    "detail": "以下都是构造样本。用 3 到 19 的差得到 16 个包，用 256 到 2048 的差得到 1792 字节。worker 的初始计数允许非零。",
+    "file": "docs/learning/labs/run_nic_proof.py",
+    "start": "frames = [b\"A\" * 96, b\"B\" * 128]",
+    "end": "workers = {\"rx_packets\": 110, \"rx_bytes\": 7040, \"tx_packets\": 10, \"tx_bytes\": 640}"
+  },
+  {
+    "id": "np33-evidence-pcap",
+    "title": "为什么换顺序通过，换一个字节却失败",
+    "summary": "按每种完整帧的字节内容分别统计出现次数",
+    "symbol": "verify_packet_evidence()",
+    "detail": "两份记录都要与期望一致。Counter 忽略排列顺序，但少一帧、重复一帧、同长改写都会改变帧或次数。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "expected = Counter({frame: packets for frame in frames})",
+    "end": "raise ValueError(\"真实提交/外部接收 PCAP 的报文字节或包数不一致\")"
+  },
+  {
+    "id": "np33-evidence-count",
+    "title": "命中 16 次为什么还会失败",
+    "summary": "字节增量也必须等于 1792",
+    "symbol": "verify_packet_evidence()",
+    "detail": "若结束字节数变成 2049，减去开始时的 256 就多了一个字节。即使命中次数正确也不能通过。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "expected_packets = len(frames) * packets",
+    "end": "raise ValueError(\"真实硬件 COUNT 增量与报文数量/长度不一致\")"
+  },
+  {
+    "id": "np33-evidence-worker",
+    "title": "worker 零增量和缺数据一样吗",
+    "summary": "四个收发字段都必须存在且前后一致",
+    "symbol": "verify_packet_evidence()",
+    "detail": "rx_packets、rx_bytes、tx_packets、tx_bytes 各自与起点比较。发送计数增加 1，或者少了一个收包字节字段，都不能确认 CPU 旁路。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "for key in (\"rx_packets\", \"rx_bytes\", \"tx_packets\", \"tx_bytes\"):",
+    "end": "return {\"packets\": expected_packets, \"bytes\": expected_bytes, \"byte_exact\": True}"
+  },
+  {
+    "id": "np33-evidence-cases",
+    "title": "六份样本一次改一项",
+    "summary": "换序保留，发包缺失、内容改写、计数异常或统计缺失要拒绝",
+    "symbol": "synthetic_checks()",
+    "detail": "每行最后一项是预期结果。PCAP、COUNT、worker 标明应由哪一项检查指出问题。",
+    "file": "docs/learning/labs/run_nic_proof.py",
+    "start": "(\"reordered\", expected, expected[::-1], after, workers, None),",
+    "end": "(\"missing_stat\", expected, expected, after, {k: v for k, v in workers.items() if k != \"rx_bytes\"}, \"worker\"),"
+  },
+  {
+    "id": "np33-evidence-verify",
+    "title": "反例要在正确的检查处失败",
+    "summary": "实验直接调用项目的 verify_packet_evidence",
+    "symbol": "synthetic_checks()",
+    "detail": "预期成功的样本要得到 16 帧、1792 字节。预期失败的样本还要比对错误原因。全部符合只说明核对函数能识别这些构造情况。",
+    "file": "docs/learning/labs/run_nic_proof.py",
+    "start": "proof = verify_packet_evidence(capture(sent), capture(received), frames, 8, before, count, workers, observed)",
+    "end": "answers[name] = \"accepted:16/1792\""
+  },
+  {
+    "id": "np33-evidence-log",
+    "title": "离线反例的六项结果",
+    "summary": "换序被接受，另外五种异常都被拒绝",
+    "symbol": "synthetic",
+    "detail": "reordered 经过的是内存构造的帧。实际现场还必须额外确认设备身份、接线、进程暂停和真实收发来源。",
+    "file": "docs/learning/labs/nic-proof-results.json",
+    "start": "\"synthetic\": {",
+    "end": "\"missing_stat\": \"rejected:worker\""
+  },
+  {
+    "id": "np33-design-stage",
+    "title": "基本转发验证通过能写成什么",
+    "summary": "只记录本轮设备、模板和实际验证的能力",
+    "symbol": "live_run()",
+    "detail": "这些是真机方案的代码。即使某个网卡完成基础转发，仍不能据此推断其他网卡、其他动作或完整 M3 已通过。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "report[\"status\"] = \"partial\"",
+    "end": "stages = config.get(\"stages\", [\"basic\", \"age\", \"shared_count\"])"
+  },
+  {
+    "id": "np33-design-cleanup",
+    "title": "结束时还要确认哪些状态",
+    "summary": "进程恢复、规则删除、健康检查都要有结果",
+    "symbol": "live_run()",
+    "detail": "硬件试验结束后，清理不完整需要保留原始记录并处理异常。本次只读预检没有创建真机规则。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "report[\"cleanup\"] = cleanup",
+    "end": "raise RuntimeError(\"硬件阶段清理未完成，见 cleanup 与原始管理日志\")"
+  },
+  {
+    "id": "np33-design-exit",
+    "title": "怎样读报告退出码",
+    "summary": "1 为运行失败，2 为条件阻塞，3 为部分完成",
+    "symbol": "main()",
+    "detail": "本轮到预检为止。报告中的 blocked 表示没有进入本次真机收发，不能据此声称卸载通过或网卡功能故障。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "print(f\"{report['status'].upper()} REPORT {destination / 'report.json'}\")",
+    "end": "return {\"failed\": 1, \"blocked\": 2, \"partial\": 3}[report[\"status\"]]"
+  },
+  {
+    "id": "np33-design-review",
+    "title": "同一份实验报告，保留三种结论",
+    "summary": "软件回退可验证，反例可复算，真机收发未运行",
+    "symbol": "verify()",
+    "detail": "核对脚本自己可以成功结束，同时明确拒绝把硬件状态写成通过。软件结果、构造样本和真机证据不能互相代替。",
+    "file": "docs/learning/labs/run_nic_proof.py",
+    "start": "gate = report[\"preflight\"]",
+    "end": "raise ValueError(\"离线反例复算不一致\")"
+  },
+  {
+    "id": "np33-design-status",
+    "title": "把验收时用过的信息变成开发需求",
+    "summary": "rule-status 查询安装位置，允许指定规则版本",
+    "symbol": "build_request()",
+    "detail": "如果要一起展示实际执行位置和命中数，第一步是找出项目里已有的两类请求。这里先从状态请求拿到规则 ID 和预期版本。",
+    "file": "app/dppctl/main.c",
+    "start": "if ((argc == 2 || argc == 3) && strcmp(argv[0], \"rule-status\") == 0) {",
+    "end": "request->payload.rule_status.expected_generation == 0))"
+  },
+  {
+    "id": "np33-design-count",
+    "title": "命中数使用什么查询条件",
+    "summary": "count 同样带规则 ID 和版本",
+    "symbol": "build_request()",
+    "detail": "若两次查询之间规则被替换，旧位置和新计数就会错配。独立设计时要考虑版本变化、缺少 COUNT 和正常零命中三种情况。",
+    "file": "app/dppctl/main.c",
+    "start": "if (argc == 3 && (strcmp(argv[0], \"count\") == 0 || strcmp(argv[0], \"rule-age\") == 0)) {",
+    "end": "return 0;"
+  },
+  {
+    "id": "np33-design-next",
+    "title": "接到下一章的独立开发",
+    "summary": "命令参数从这里进入 build_request",
+    "symbol": "main()",
+    "detail": "先明确使用者要看到哪些结果、怎样验证，再从命令行入口追踪请求、服务端处理和响应。这里是第 34 章继续阅读的起点。",
+    "file": "app/dppctl/main.c",
+    "start": "rc = build_request(argc - argument, argv + argument, &request);",
+    "end": "rc = build_request(argc - argument, argv + argument, &request);"
+  }
+]

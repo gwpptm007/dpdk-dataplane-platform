@@ -34,16 +34,16 @@ def run_case(build, count):
         untouched, added = 18000, 19000
 
         def ctl(*tokens, error=None):
-            """检查真实 CLI 的返回码和业务错误，成功时返回供调用方解析的输出"""
+            """成功时返回标准输出，预期失败时核对退出码并返回错误提示"""
             result = subprocess.run([str(build / "dppctl"), "--socket", str(sock),
                                      *map(str, tokens)], env=environment,
                                     capture_output=True, text=True, timeout=5)
             if error is None:
                 check(result.returncode == 0, result.stdout + result.stderr)
-            else:
-                check(result.returncode == 1 and f"({-error})" in result.stderr,
-                      result.stdout + result.stderr)
-            return result.stdout
+                return result.stdout
+            check(result.returncode == 1 and not result.stdout and f"({-error})" in result.stderr,
+                  result.stdout + result.stderr)
+            return result.stderr
 
         def status(rule_id, generation="any"):
             """当前环境应能读到单调时钟，但不要求虚拟机的测量结果达到某个性能门槛"""
@@ -94,8 +94,20 @@ def run_case(build, count):
                 check(value["port"] == "1" and value["fallback"] == "prefer-hardware" and
                       value["count"] == "no" and value["install-scope"] == "batch" and
                       value["commit-rules"] == str(count), str(value))
-                ctl("rule-status", rule_id, original[rule_id]["generation"], error=errno.ESTALE)
-                ctl("count", rule_id, versions[rule_id], error=errno.ENODATA)
+                # 新规则已移除 COUNT，查旧版本先报版本失配，查当前版本才报缺少计数
+                old = original[rule_id]["generation"]
+                failure = ctl("rule-status", rule_id, old, error=errno.ESTALE)
+                check(failure.startswith("dppctl: request failed: ") and len(failure.splitlines()) == 1,
+                      failure)
+                stale = ctl("count", rule_id, old, error=errno.ESTALE)
+                hint = (f"dppctl: count rule_id={rule_id} expected_generation={old} does not match. "
+                        f"Check the current generation with 'dppctl rule-status {rule_id}' "
+                        "(use the same --socket path)\n")
+                check(stale == failure + hint, stale)
+                current = fields(ctl("rule-status", rule_id))["generation"]
+                check(current == versions[rule_id], current)
+                missing = ctl("count", rule_id, current, error=errno.ENODATA)
+                check(len(missing.splitlines()) == 1, missing)
             check(installation(status(untouched)) == installation(original[untouched]),
                   "unrelated update changed original installation record")
 

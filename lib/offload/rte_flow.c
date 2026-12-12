@@ -176,6 +176,7 @@ int dppd_compile_flow(const struct dppd_rule *rule, const struct dppd_flow_bindi
     }
     compiled->pattern[rule->nb_matches].type = RTE_FLOW_ITEM_TYPE_END;
 
+    /** 沿用请求里的动作顺序，例如命令 drop count → 规则 [COUNT, DROP] → 驱动 [COUNT, DROP, END] */
     for (i = 0; i < rule->nb_actions; ++i) {
         rc = compile_action(&rule->actions[i], i, rule->id, binding, compiled);
         if (rc != 0)
@@ -389,7 +390,7 @@ int dppd_flow_remove(struct dppd_flow_handle *handle, struct dppd_flow_error *er
     memset(handle, 0, sizeof(*handle));
     return 0;
 }
-/** 用安装端口和规则句柄读取驱动 COUNT，两项计数有效时返回 0 */
+/** 用安装端口和 flow 句柄读取普通 COUNT，成功写回包数和字节数，失败保留原值 */
 int dppd_flow_query_count(const struct dppd_flow_handle *handle, uint64_t *hits, uint64_t *bytes,
     struct dppd_flow_error *error)
 {
@@ -405,18 +406,21 @@ int dppd_flow_query_count(const struct dppd_flow_handle *handle, uint64_t *hits,
         return report_error(error, -EINVAL, "query count", NULL);
     if (!handle->has_count)
         return report_error(error, -ENOENT, "query count action", NULL);
-    /** 将 reset 清零，读取累计值后保留驱动计数 */
+    /** reset 为 0，读取后不清零，同一版本的结束值减去起始值才是本轮命中数 */
     memset(&query, 0, sizeof(query));
     memset(&flow_error, 0, sizeof(flow_error));
     rc = rte_flow_query(handle->port_id, handle->flow, &action, &query, &flow_error);
     if (rc != 0)
         return report_error(error, rc, "query count", &flow_error);
-    /** 有效位未设置表示驱动没有提供该计数，不能把缺失结果解释成零命中 */
+    /**
+     * 驱动返回成功后还要检查两个有效位
+     *   hits_set 和 bytes_set 都为 1 → 接受两项，含 0 包、0 字节
+     *   任一为 0 → 对应数据缺失，返回 -ENODATA
+     */
     if (!query.hits_set || !query.bytes_set) {
         flow_error.message = "driver did not provide both packet and byte counters";
         return report_error(error, -ENODATA, "query count", &flow_error);
     }
-    /** 两项都确认有效后一次返回，任何失败都保留调用方原有的两个输出值 */
     *hits = query.hits;
     *bytes = query.bytes;
     return 0;

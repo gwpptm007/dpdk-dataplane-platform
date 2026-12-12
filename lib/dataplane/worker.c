@@ -29,10 +29,10 @@ static bool worker_io_quiesced(const struct dppd_worker *worker)
 }
 
 /**
- * 向指定出口的当前 worker 队列批量提交报文，count 是本出口实际待发送数量
- * 提交前再次检查停止状态和出口可用性，失效则释放整批并计入入口丢弃
- * 驱动接收的报文移交驱动管理，未接收的尾部报文由 worker 释放，不在此重试
- * 成功提交和队列丢弃计入出口统计
+ * 把同一出口的 count 个包提交到当前 worker 的 TX 队列
+ *
+ * 提交前停止收发或出口不可用 → 释放整批，记入入口的 egress_drops
+ * 已调用驱动 → 前 sent 个归驱动，其余由 worker 释放，记入出口的 tx_queue_drops
  */
 static void flush_egress(struct dppd_worker *worker, const struct dppd_port *egress, struct rte_mbuf **packets,
     const uint32_t *lengths, uint16_t count, struct dppd_stats_values *ingress, struct dppd_stats_values *output)
@@ -46,18 +46,18 @@ static void flush_egress(struct dppd_worker *worker, const struct dppd_port *egr
         return;
     }
     /**
-     * sent 表示驱动接收了待发送数组中的前多少个包，不表示对端已经收到
-     * packets 只包含本出口的待发送包，之前已丢弃的包不在其中，不能按原始 RX 数组编号理解 sent
-     * 例：count 为 3、sent 为 2 → packets[0] 和 packets[1] 交给驱动，packets[2] 仍归 worker
+     * 提交 [A, B, C]，sent = 1 → 驱动接管 A，worker 仍持有 B、C
+     *   net_ring → A 留在出口环中，等消费者取出并释放
+     *   物理网卡 → 驱动确认 DMA 读取完成后释放引用，最后一个引用释放后才能复用
      */
     uint16_t sent = rte_eth_tx_burst(egress->port_id, worker->queue_id, packets, count);
     output->tx_packets += sent;
-    /** 使用入队前保存的 lengths 统计，避免访问已移交驱动的 mbuf */
+    /** 已交给驱动的 mbuf 随时可能被回收，统计字节数只用预存的 lengths */
     for (uint16_t i = 0; i < sent; ++i)
         output->tx_bytes += lengths[i];
     /**
-     * packets + sent 指向第一个未被接收的包，只释放剩余 count - sent 个，不在这里重试
-     * 例：3 个包只接收 2 个 → 从 &packets[2] 开始释放 1 个，前两个不能再次访问或释放
+     * 未接管的包直接释放，同一批损失既记入总数 tx_drops，也记入明细 tx_queue_drops
+     * sent = 0 → 释放 A、B、C　　sent = 1 → 释放 B、C　　sent = 3 → 无需释放
      */
     if (sent < count) {
         output->tx_drops += count - sent;
@@ -82,7 +82,7 @@ static int send_neighbor(void *context, uint16_t port_id, const uint8_t *wire, u
     struct rte_mbuf *mbuf = rte_pktmbuf_alloc(worker->runtime->devices.pools[port->socket_id]);
     if (mbuf == NULL)
         return -ENOMEM;
-    /** append 在 mbuf 中增加 length 字节并返回可写地址，空间不足则失败，不会另分配报文 */
+    /** append 从原包尾预留 length 字节，空间不足返回 NULL，实际内容由下面的 memcpy 写入 */
     void *bytes = rte_pktmbuf_append(mbuf, length);
     if (bytes == NULL) {
         rte_pktmbuf_free(mbuf);
@@ -287,29 +287,29 @@ static bool stateful_decide(struct dppd_worker *worker, const struct dppd_port *
 }
 
 /**
- * 处理同一入口的一批报文，逐包决定去向，再按出口批量发送并提交统计
+ * 接管同一入口的 received 个 mbuf，逐包决定去向，再按出口批量发送
+ * 返回后，调用方不能再使用或释放 rx 中的报文
  *
- * worker：当前处理线程，提供运行配置、收发队列编号和统计对象
- * ingress：这批报文的原入口网口，ND 重试也沿用原入口
- * rx / received：待处理的 mbuf 指针数组及实际包数，received 不超过 DPPD_MAX_BURST
- * retry：普通收包传 false，ND 等待包取出重试传 true，避免重复累计 RX、隧道观察和规则 COUNT
- * expires：ND 等待的毫秒截止时间，首次传 0，由 hold 设置期限；重试沿用原期限，不延长等待
+ * worker 提供收发队列和统计，ingress 是原入口，rx 保存报文指针
+ *   首次收包 → retry 为 false，expires 为 0，收到多少就处理多少
+ *   邻居重试 → 沿用原截止时间，跳过已累计的 RX、隧道统计和规则 COUNT
  *
- * 处理路径：
- *   逐包解析 → 处理本机 ND 控制报文、检查 IPv6 入口地址是否就绪
- *   未启用连接跟踪 → routed_decide 匹配软件规则，选择路由或配对出口
- *   启用连接跟踪 → stateful_decide 处理会话，并完成决策及报文改写
- *   等待下一跳 MAC → 尝试交给 ND 等待队列；拒绝或处理失败 → 释放当前包
- *   允许转发 → 检查出口，按需完成普通路由改写、MARK 和多段报文合并，加入对应出口批次
- *   逐包处理结束 → 提交规则 COUNT → flush_egress 提交发送 → 累加入口、出口和 worker 统计
+ * 逐包处理
+ *   解析 → 处理本机 ARP 和 ND 报文，检查入口地址是否就绪
+ *   普通转发 → routed_decide 匹配规则，选择路由或配对出口
+ *   连接跟踪 → stateful_decide 处理会话、转发决策和报文改写
  *
- * 普通三层转发修改源/目的 MAC、递减 TTL 或 Hop Limit，IPv4 还更新头部校验和
- * 连接跟踪路径已完成改写时不重复执行；NAT 按配置另行改写 IP、端口和相关校验和
+ * mbuf 的去向
+ *   等待下一跳 MAC → 暂存到 ARP 或 ND 队列，入队失败则释放
+ *   丢弃 → 释放当前包，继续处理下一包
+ *   转发 → 检查出口，按需改写、标记或合并分段，再加入出口数组
  *
- * 本函数接管 rx 中的报文，改写时可能替换 rx[i]，返回后调用方不能再访问或释放这些 mbuf
- *   ND 入队成功：等待队列持有；TX 提交成功：驱动持有；其余已处理报文：本线程释放
- * 无返回值；received 为 0 时直接结束，停止收发时释放整批，不等待凑满或重试 TX 未接收的包
- * 函数返回前提交本批 COUNT，QSBR 静默点由 dppd_worker_main 在一轮端口扫描结束后报告
+ * 三层转发改写源和目的 MAC，递减 TTL 或 Hop Limit，IPv4 还更新头部校验和
+ * NAT 按配置改写地址、端口和校验和，连接跟踪已改写的包跳过二次改写
+ *
+ * 批次结束 → 汇总 COUNT → flush_egress 提交各出口 → 更新网口和 worker 统计
+ * 驱动接管已接收的包，worker 释放未接收的尾部，不重试 TX
+ * dppd_worker_main 扫完所有网口后再报告 QSBR 安全点
  */
 static void process_batch(struct dppd_worker *worker, const struct dppd_port *ingress, struct rte_mbuf **rx,
     uint16_t received, bool retry, uint64_t expires)
@@ -551,46 +551,46 @@ static void process_batch(struct dppd_worker *worker, const struct dppd_port *in
             continue;
         }
         /**
-         * 将当前包追加到对应出口的待发送批次，只保存指针，此处尚未交给驱动
-         * 提前保存长度供发送统计使用，成功提交后不再读取已转移所有权的 mbuf
-         * 例：counts[index] 为 2，长度和指针都写入下标 2，然后 counts[index] 增为 3
-         * counts 只统计本次 process_batch 收集的包，本批处理结束就发送，不等待凑满
+         * 按出口连续存放 mbuf 指针，提前保存长度供移交驱动后统计
+         * rx[0] = A → tx[index][0] = A
+         * rx[1] = B → 已在丢弃分支释放，不占发送位置
+         * rx[2] = C → tx[index][1] = C，此时 counts[index] = 2
          */
         tx_lengths[index][counts[index]] = length;
         tx[index][counts[index]++] = rx[i];
     }
-    /** 接收批次内所有路径都会汇合到这里，先提交 COUNT 再发送或报告 QSBR 静默 */
+    /** DROP 已归还 mbuf，普通 COUNT 仍保留在 rule_counts，批末统一提交剩余计数 */
     dppd_software_count_batch_flush(&rule_counts);
-    /** 逐包处理已完成，进入本文件的 flush_egress，按出口提交各自的待发送批次 */
+    /** 逐个出口处理，空出口在 flush_egress 中直接返回，不调用驱动 */
     for (uint16_t index = 0; index < runtime->devices.nb_ports; ++index)
         flush_egress(worker, &runtime->devices.ports[index], tx[index], tx_lengths[index], counts[index], &delta,
             &outputs[index]);
     /**
      * delta          → 入口网口，记录 RX、隧道统计和处理阶段的丢弃
      * outputs[index] → 对应出口，记录 TX 和发送相关统计
-     * 网口 0 收到 3 包，全交给网口 1 的 TX，驱动只接收 2 包
-     * 网口 0：rx_packets +3；网口 1：tx_packets +2、tx_queue_drops +1
+     * 入口 0 收到 A、B、C，规则丢弃 B → rx_packets +3，rule_drops +1
+     * 出口 1 提交 A、C，驱动只接收 A → tx_packets +1，tx_queue_drops +1
      */
     dppd_stats_add(&worker->port_stats[ingress - runtime->devices.ports], &delta);
     for (uint16_t index = 0; index < runtime->devices.nb_ports; ++index) {
         dppd_stats_add(&worker->port_stats[index], &outputs[index]);
         dppd_stats_accumulate(&delta, &outputs[index]);
     }
-    /** 合并入口和各出口的增量后，再写入 worker 汇总 */
+    /** 两个网口时，每批更新入口 1 次、各出口共 2 次、worker 合计 1 次，零增量也参与累加 */
     dppd_stats_add(&worker->stats, &delta);
 }
 
 /**
- * 从当前网口的 worker->queue_id 队列收包，再交给 process_batch 处理
- * queue_id 在 runtime_init 中分配，runtime_start 把同一份 worker 配置交给指定 lcore
- * RSS 将包分到 RX 队列，本函数按相同编号取出；不同网口的同编号队列仍是各自独立的队列
+ * 轮询当前网口上分给本 worker 的 RX 队列，把实际收到的包交给 process_batch
+ * packets[i] 指向首段 mbuf，报文从该段的 buf_addr + data_off 开始，跨段仍算一个包
+ * port_id 选网口的驱动函数表 → queue_id 取 RX 队列 → rx_pkt_burst 填入 packets
  */
 static void process_ingress(struct dppd_worker *worker, const struct dppd_port *ingress)
 {
     if (worker_io_quiesced(worker) || atomic_load_explicit(&ingress->removed, memory_order_acquire))
         return;
     struct rte_mbuf *packets[DPPD_MAX_BURST];
-    /** 最多接收 burst_size 个包，不等待凑满 */
+    /** 例如上限为 32，返回 3 就只读 packets[0..2]，无需等满 32 个 */
     uint16_t count = rte_eth_rx_burst(ingress->port_id, worker->queue_id, packets, worker->runtime->config.burst_size);
     process_batch(worker, ingress, packets, count, false, 0);
 }
@@ -679,7 +679,7 @@ int dppd_worker_main(void *arg)
         atomic_store_explicit(&worker->state, DPPD_WORKER_FAILED, memory_order_release);
         return -1;
     }
-    /** 完成全部读者注册后才宣布线程可以收发，健康查询据此统计实际运行的队列 */
+    /** 先注册读者并写入心跳，主线程用 acquire 读到本次 RUNNING 后就能看到这些准备工作 */
     atomic_store_explicit(&worker->heartbeat_ms, dppd_monotonic_ms(), memory_order_release);
     atomic_store_explicit(&worker->state, DPPD_WORKER_RUNNING, memory_order_release);
     uint64_t heartbeat_cycle = rte_get_timer_cycles();
@@ -700,14 +700,14 @@ int dppd_worker_main(void *arg)
                 dppd_nd6_tick(runtime->nd6, dppd_monotonic_ms(), send_neighbor, worker);
             process_waiting(worker);
         }
-        /** 依次处理各网口的本 worker 队列，一个 process_batch 返回后继续下一个网口 */
+        /** 同一个 worker 轮询各网口的同号队列，每个网口只取一批就换下一个 */
         for (i = 0; i < runtime->devices.nb_ports; ++i)
             process_ingress(worker, &runtime->devices.ports[i]);
         /**
-         * 一轮扫描结束后报告本线程已不再使用之前借用的规则和路由表，供回收器判断旧表能否释放
-         * 静默点是读者进度报告，不是线程休眠；即使没有收包也要报告，然后继续下一轮
-         * 例：控制面将规则 A 换成 B，仍在使用 A 的线程未报告安全点前，回收器必须保留 A
-         * 本轮规则匹配和 COUNT 提交均已结束，此处报告进度；回收条件满足后由控制面释放旧表
+         * 本轮匹配和 COUNT 提交已结束，向 QSBR 报告不再使用之前的规则表和路由表
+         *   worker 0 已扫完网口，worker 1 还在发送 → 旧表继续保留
+         *   两个读者都通过对应静默点 → 控制面下次检查时可以回收旧表
+         * 空轮询也要报告，否则空闲队列会拖住回收
          */
         dppd_software_backend_worker_quiescent(runtime->software_backend, worker->queue_id);
         dppd_ipv4_router_reader_quiescent(runtime->ipv4_router, worker->queue_id);

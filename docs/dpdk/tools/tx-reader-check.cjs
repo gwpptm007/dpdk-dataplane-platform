@@ -97,6 +97,29 @@ async function exerciseAccepted(page, accepted, saveScreenshots = false) {
   if (saveScreenshots) await capture(page.locator("#tx-exercise"), `reclaimed-${accepted}.png`);
 }
 
+/** 核对三个原始 mbuf 在每个时刻的归属，B 始终已归还 */
+async function inspectThreePackets(page, sent) {
+  const initial = [
+    ["A C", "—", "B（1）"], ["C", "A", "B（1）"], ["—", "A C", "B（1）"]
+  ][sent];
+  const afterTail = [
+    ["—", "—", "A B C（3）"], ["—", "A", "B C（2）"], ["—", "A C", "B（1）"]
+  ][sent];
+  const rows = await page.locator(".tx-batch tbody tr").evaluateAll(nodes =>
+    nodes.map(row => [...row.cells].map(cell => cell.textContent)));
+  assert.deepEqual(rows, [
+    ["函数刚返回", ...initial],
+    ["尾部处理后", ...afterTail],
+    [sent ? "网卡完成后" : "无需发送", ...afterTail],
+    [sent ? "驱动回收后" : "无需回收", "—", "—", "A B C（3）"]
+  ]);
+  assert.equal(await page.locator(".tx-sent :checked").inputValue(), String(sent));
+  assert.equal(await page.locator("#tx-batch-stats").textContent(),
+    `出口统计增加 ${sent} 包、${sent * 64} 字节，发送队列丢弃 ${2 - sent} 包`);
+  assert.match(await page.locator("#tx-batch-note").textContent(),
+    [/释放 A 和 C/, /释放 C。网卡完成发送时，A 仍由驱动持有/, /只有 B 可以复用/][sent]);
+}
+
 /** 检查本地资源存在，以及 HTML 章节链接的目标 ID 是否仍然有效 */
 async function inspectLinks(page) {
   const links = await page.evaluate(() => [...document.querySelectorAll("a[href], img[src], script[src], link[href]")]
@@ -202,6 +225,18 @@ async function main() {
     await expectResources(page, {app: 5, driver: 0, done: 0, pool: 3});
     passed("空值、负数、超限和小数不改变资源状态，重置恢复初始状态");
 
+    await inspectThreePackets(page, 1);
+    await capture(page.locator("#three-packet-tx"), "three-packets.png");
+    await page.locator(".tx-sent :checked").focus();
+    await page.keyboard.press("ArrowLeft");
+    await inspectThreePackets(page, 0);
+    for (const sent of [2, 1]) {
+      await page.locator(`.tx-sent input[value="${sent}"]`).check();
+      await inspectThreePackets(page, sent);
+    }
+    await expectResources(page, {app: 5, driver: 0, done: 0, pool: 3});
+    passed("三个包的四个时刻、三种返回值与键盘切换，独立于五包练习");
+
     await inspectLinks(page);
     passed("本地资源、目录锚点和跨页 HTML 锚点");
 
@@ -216,6 +251,12 @@ async function main() {
       await exerciseAccepted(page, 3);
       await inspectLayout(page);
       await capture(page.locator("#tx-exercise"), `mobile-exercise-${width}.png`);
+      for (const sent of [0, 2, 1]) {
+        await page.locator(`.tx-sent input[value="${sent}"]`).check();
+        await inspectThreePackets(page, sent);
+        await inspectLayout(page);
+      }
+      await capture(page.locator("#three-packet-tx"), `mobile-three-packets-${width}.png`);
     }
     passed("390px 和 320px 手机的正文、图示与状态练习无页面横向溢出");
 
@@ -232,6 +273,8 @@ async function main() {
     const plainPage = await noScript.newPage();
     await plainPage.goto(pathToFileURL(reader).href);
     assert.ok(await plainPage.locator("#tx-question").isVisible());
+    assert.ok(await plainPage.locator(".tx-sent :checked").isDisabled());
+    await inspectThreePackets(plainPage, 1);
     const fallback = (await plainPage.locator("noscript").allTextContents()).join(" ");
     assert.match(fallback, /提交|发送/);
     passed("禁用脚本后正文和发送因果链仍可阅读");

@@ -211,6 +211,95 @@ static void test_backends(void)
     validation_unsupported = false;
 }
 
+static unsigned int count_queries;
+static int count_error;
+
+/** 模拟驱动先写入计数再报错，验证失败响应不会带出这些值 */
+static int fake_query_count(const struct dppd_flow_handle *handle, uint64_t *hits, uint64_t *bytes,
+    struct dppd_flow_error *error)
+{
+    (void)error;
+    assert(handle->rule_id == 20 && handle->rule_generation == 2 && handle->has_count);
+    count_queries++;
+    *hits = 100;
+    *bytes = 6400;
+    return count_error;
+}
+
+/** 一次请求只接受完整结果，失败时安装信息和计数都应为空 */
+static struct dppd_management_rule_inspect inspect_rule(struct dppd_control_service *service, uint64_t id,
+    uint64_t generation, int expected_status)
+{
+    struct dppd_management_request request = {.version = DPPD_MANAGEMENT_VERSION,
+        .operation = DPPD_MANAGEMENT_RULE_INSPECT, .size = sizeof(request), .request_id = 21};
+    struct dppd_management_response response;
+    request.payload.rule_status.rule_id = id;
+    request.payload.rule_status.expected_generation = generation;
+    memset(&response, 0xa5, sizeof(response));
+    assert(dppd_management_handle(service, NULL, NULL, &request, &response) == 0);
+    assert(response.operation == request.operation && response.request_id == request.request_id);
+    assert(response.status == expected_status);
+    if (expected_status != 0) {
+        static const struct dppd_management_rule_inspect empty = {0};
+        assert(memcmp(&response.payload.rule_inspect, &empty, sizeof(empty)) == 0);
+    }
+    return response.payload.rule_inspect;
+}
+
+/**
+ * 同一规则连续安装三版，核对执行位置与计数始终属于同一版
+ *   软件命中 1 包 → 模拟网卡命中 100 包 → 去掉 COUNT 后不再查询驱动
+ */
+static void test_rule_inspect(void)
+{
+    struct dppd_control_service service;
+    struct dppd_flow_api driver = api;
+    struct dppd_control_apply_result applied;
+    struct dppd_rule rule = make_rule(20, DPPD_FALLBACK_SOFTWARE_ONLY, true);
+    struct dppd_packet packet = {.packet_len = 64};
+    struct dppd_software_decision decision;
+    driver.query_count = fake_query_count;
+    assert(dppd_control_init(&service, &topology, 4, &driver) == 0);
+    assert(dppd_control_apply(&service, 5, &rule, 0, &applied) == 0 && applied.generation == 1);
+    struct dppd_management_rule_inspect result = inspect_rule(&service, 20, 1, 0);
+    assert(result.status.installation.has_count && result.hits == 0 && result.bytes == 0);
+    assert(dppd_software_backend_worker_register(&service.software, 0) == 0);
+    dppd_software_backend_decide(&service.software, 5, &packet, &decision);
+    dppd_software_backend_worker_unregister(&service.software, 0);
+    assert(decision.matched && decision.drop);
+    result = inspect_rule(&service, 20, DPPD_RULE_GENERATION_ANY, 0);
+    assert(result.status.backend == DPPD_PLAN_BACKEND_SOFTWARE && result.status.installation.generation == 1);
+    assert(result.hits == 1 && result.bytes == 64 && count_queries == 0);
+
+    rule.fallback = DPPD_FALLBACK_REQUIRE_HARDWARE;
+    assert(dppd_control_apply(&service, 5, &rule, 1, &applied) == 0 && applied.generation == 2);
+    inspect_rule(&service, 20, 1, -ESTALE);
+    inspect_rule(&service, 20, 0, -EINVAL);
+    inspect_rule(&service, 99, DPPD_RULE_GENERATION_ANY, -ENOENT);
+    service.recovery_state = DPPD_CONTROL_RECOVERY_RECONCILIATION_REQUIRED;
+    inspect_rule(&service, 20, 2, -EUCLEAN);
+    service.recovery_state = DPPD_CONTROL_RECOVERY_READY;
+    assert(count_queries == 0);
+
+    result = inspect_rule(&service, 20, DPPD_RULE_GENERATION_ANY, 0);
+    assert(result.status.backend == DPPD_PLAN_BACKEND_RTE_FLOW && result.status.installation.generation == 2);
+    assert(result.status.installation.rule_id == 20 && result.status.installation.has_count);
+    assert(result.hits == 100 && result.bytes == 6400 && count_queries == 1);
+    count_error = -ENODATA;
+    inspect_rule(&service, 20, 2, -ENODATA);
+    count_error = -EIO;
+    inspect_rule(&service, 20, 2, -EIO);
+    count_error = 0;
+    assert(count_queries == 3);
+
+    rule = make_rule(20, DPPD_FALLBACK_REQUIRE_HARDWARE, false);
+    assert(dppd_control_apply(&service, 5, &rule, 2, &applied) == 0 && applied.generation == 3);
+    result = inspect_rule(&service, 20, 3, 0);
+    assert(result.status.installation.generation == 3 && !result.status.installation.has_count);
+    assert(result.hits == 0 && result.bytes == 0 && count_queries == 3);
+    assert(dppd_control_fini(&service) == 0);
+}
+
 /** 时钟开始或结束采样失败时，规则仍安装成功，状态明确标记耗时不可用 */
 static void test_clock_failures(void)
 {
@@ -349,6 +438,7 @@ static void test_clock_edges(void)
 int main(void)
 {
     test_backends();
+    test_rule_inspect();
     test_clock_failures();
     test_batch_clock_failure();
     test_inconsistency();

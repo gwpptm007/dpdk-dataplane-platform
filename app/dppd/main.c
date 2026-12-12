@@ -148,7 +148,7 @@ static void recovery_record_error(struct recovery_context *context, int error)
     }
 }
 
-/** 共享计数器先持久化独立对象意图，不把 indirect 指针写入日志或伪装成 TAP filter */
+/** 登记网口并保存共享计数器的创建意图，成功时通过 attempt 返回本次尝试编号 */
 static int prepare_shared_recovery(void *context, const struct dppd_shared_count_spec *spec, uint64_t *attempt)
 {
     struct recovery_context *recovery = context;
@@ -183,7 +183,7 @@ static int prepare_shared_recovery(void *context, const struct dppd_shared_count
     return rc;
 }
 
-/** 只记录真实返回值，普通 flow 的 TC 新增观察不能用来定位 indirect 对象 */
+/** 按尝试编号记录驱动的创建结果，共享计数器没有可对照的 TC 过滤器 */
 static int finish_shared_recovery_create(void *context, uint64_t attempt, int create_error)
 {
     struct recovery_context *recovery = context;
@@ -396,12 +396,12 @@ int main(int argc, char **argv)
      *    VFIO 提供内核侧设备访问，PMD 负责具体网卡操作，两者不是同一个驱动
      *    例外：mlx5 等分叉驱动保留相应内核驱动，不能照搬 VFIO 解绑步骤；虚拟设备不一定需要 PCI 绑定
      *
-     * 3）EAL 返回后，本项目再通过 runtime_init → dppd_devices_init（lib/device/device.c）
-     *    创建 mbuf 池 → configure 网口 → setup RX/TX 队列 → start 网口
-     *    随后 runtime_start 才启动 worker 执行业务收包循环
-     *
-     * 参数分工：dppd [EAL 参数：-l、-a、--vdev 等] -- [本项目参数：--ports、--queues 等]
-     * 成功返回已消费的参数数量，后面移动 argc/argv，再交给应用配置解析器；失败返回负值
+     * 3）dppd_runtime_init → dppd_devices_init 建池、配置队列并启动网口
+     *    例如 dppd -m 64 ... -- --mbufs 1024 ...
+     *         -m 64        → EAL 预分配 64 MiB，供内存池、队列等共用
+     *         --mbufs 1024 → 每个用到的 NUMA 节点建一个池，每池 1024 个对象
+     *    单个对象的数据区大小由建池时的 RTE_MBUF_DEFAULT_BUF_SIZE 决定
+     * EAL 返回已消费的参数个数，剩余参数交给应用解析，失败返回负值
      */
     eal_consumed = rte_eal_init(argc, argv);
     if (eal_consumed < 0) {
@@ -454,8 +454,9 @@ int main(int argc, char **argv)
     }
     dppd_config_dump(&config);
     /**
-     * EAL 已完成参数和设备探测，但本项目尚未配置队列、启动 worker 或重放规则
-     * 旧进程的待核对标记必须在这些步骤之前拦住启动，空 backend 不能证明设备已干净
+     * EAL 已探测设备，配置网口前先检查 recovery.bin 中登记的端口数
+     * count > 0 → 旧进程留下待核对记录，释放文件锁并退出
+     * count = 0 → 继续启动检查，随后才能配置网口、重放 state.bin
      */
     if (config.recovery_path[0] != '\0') {
         int guard_rc = dppd_recovery_guard_open(&recovery_guard, config.recovery_path, config.state_path);
@@ -510,10 +511,10 @@ int main(int argc, char **argv)
         goto cleanup_control;
     }
     /**
-     * 将 control.software 的地址保存到 runtime，worker 收包时沿此指针查软件规则表
-     * worker->runtime → runtime.software_backend → control.software
-     * 管理请求更新 control.software 中的规则快照，worker 读取已发布的快照
-     * 启动 worker 前完成绑定；退出时先等待 worker 返回，再释放规则表和计数器
+     * 启动时让主线程和 worker 访问同一个 control.software
+     * 主线程收到 acl-set → 发布含新规则的匹配表 → 更新 active
+     * worker 处理每个包 → 沿 runtime->software_backend 读取 active → 查表
+     * 绑定只需一次，在线增删规则无需重启 worker
      */
     dppd_runtime_set_software_backend(&runtime, &control.software);
     /**
@@ -529,7 +530,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "[dppd] IPv4 routing restore refused: %d\n", routing_error);
         goto cleanup_control;
     }
-    /** 启动重放也会安装硬件规则，所以必须在读取并重放快照之前绑定保护 */
+    /** 重放也会创建驱动对象，先绑定创建前、创建后和删除后的记录函数 */
     if (recovery_guard.fd >= 0) {
         recovery_context.native_owner = config.tap_owner_cookie;
         control.rte_flow.before_create = prepare_recovery;
@@ -568,8 +569,8 @@ int main(int argc, char **argv)
                 dppd_rule_repository_generation(&control.rules), dppd_rule_repository_count(&control.rules));
     }
     /**
-     * 管理请求由后面的主线程循环处理，不另建管理线程
-     * 隔离启动也保留此入口，供查询和清理重试
+     * 此处只开管理入口，普通启动还要提交 worker，主循环才开始处理命令
+     * 恢复隔离时也可查询和重试清理，不能凭 socket 文件判断收包已就绪
      */
     if (dppd_management_start(&management, &control, &runtime.devices, &runtime, config.control_socket) != 0) {
         fprintf(stderr, "[dppd] management socket initialization failed: %s\n", config.control_socket);
@@ -593,8 +594,9 @@ int main(int argc, char **argv)
     recovery_isolation |= control.recovery_state != DPPD_CONTROL_RECOVERY_READY;
     if (recovery_isolation) {
         /**
-         * 隔离期间只处理查询和受限恢复请求，不启动 worker
-         * 清理完成后退出重启，重新执行完整规则恢复
+         * 主线程在启动 worker 前接收管理请求
+         * 清理失败 → 留在循环，等待下次重试
+         * 清理成功 → 跳到 cleanup_telemetry 退出，由新进程重放快照
          */
         while (!stop_signal) {
             loop_error = dppd_runtime_device_poll(&runtime);
@@ -605,7 +607,7 @@ int main(int argc, char **argv)
                 fprintf(stderr, "[dppd] recovery monitor unavailable during isolation: %d\n", loop_error);
                 break;
             }
-            /** 隔离仅停止软件转发，设备仍需监控，移除时应退出并清理而不是继续等待 */
+            /** worker 尚未启动，已配置的网口仍需监控链路 */
             loop_error = dppd_devices_io_quiesced(&runtime.devices) ? 0 : dppd_devices_poll_links(&runtime.devices);
             if (loop_error != 0) {
                 fprintf(stderr, "[dppd] device monitoring failed during recovery isolation\n");
@@ -737,7 +739,7 @@ int main(int argc, char **argv)
                 fprintf(stderr, "[dppd] rule recovery required; workers stopped\n");
             }
             if (control.recovery_state == DPPD_CONTROL_RECOVERY_RESTART_REQUIRED) {
-                /** 清理完成只表示可以重启，尚未重新安装完整规则 */
+                /** 句柄清零 → 当前进程退出 → 外部重启后从 state_path 重新安装规则 */
                 loop_error = -EUCLEAN;
                 break;
             }
@@ -753,7 +755,7 @@ int main(int argc, char **argv)
      *   → worker 检查到停止请求 → 退出收包循环、注销读者、返回
      *   → wait 确认所有工作函数返回 → 进入下面的资源清理
      *
-     * stop_signal 供主线程检查，stop_requested 供 worker 检查；发出请求时任务可能还未结束
+     * stop_signal 通知主线程，stop_requested 通知 worker，等待超时仍可能有任务在运行
      */
     dppd_management_stop(&management);
     if (dppd_runtime_stop_workers(&runtime) != 0)
@@ -778,7 +780,7 @@ cleanup_control:
     (void)dppd_runtime_device_poll(&runtime);
     if (dppd_control_fini(&control) != 0 && rc == EXIT_SUCCESS)
         rc = EXIT_FAILURE;
-    /** 网卡规则对象数组已释放才尝试清除恢复标记，旧标记仍由 guard 核对 */
+    /** 释放内存后仍要核对每次删除的结果，未确认的尝试会阻止下次启动 */
     if (recovery_guard.fd >= 0 && control.rte_flow.objects == NULL && dppd_recovery_guard_clean(&recovery_guard) != 0) {
         fprintf(stderr, "[dppd] recovery guard could not record completed cleanup\n");
         rc = EXIT_FAILURE;

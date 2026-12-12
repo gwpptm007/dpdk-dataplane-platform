@@ -170,6 +170,7 @@ class Deployment:
         return directory
 
     def install(self, package, sha256):
+        """校验并安装发布包，返回发布 ID 和该版本是否已存在"""
         release_id, _, files = verify_bundle(package, sha256)
         final = self.root / "releases" / release_id
         if final.exists():
@@ -184,7 +185,7 @@ class Deployment:
                 output.flush()
                 os.fsync(output.fileno())
             target.chmod(mode)
-        # 所有文件先可靠保存，再一次发布完整版本目录，不修改已经安装的版本
+        # 同步子目录和临时目录 → 改名发布整棵目录 → 同步 releases
         for directory in sorted((item for item in temporary.rglob("*") if item.is_dir()), key=lambda p: len(p.parts), reverse=True):
             sync_directory(directory)
         sync_directory(temporary)
@@ -377,13 +378,14 @@ class Deployment:
             if record["old"] is None:
                 self.transaction(record, "failed")
                 return
-            # 永远让旧二进制读取当前文件，格式不兼容则封闭失败，不能覆盖成历史策略
+            # 用旧版本检查当前策略 → 通过才启动旧进程
             self.preflight(record["old"])
             self.start_process(record["old"])
         self.select(record["old"], read(self.root / "current.json", {}).get("previous"))
         self.transaction(record, "rolled_back")
 
     def recover(self):
+        """继续未完成的升级，或恢复已经提交的版本"""
         self.cancel_launch()
         record = read(self.root / "transaction.json")
         if record is None or record["phase"] in ("committed", "rolled_back", "failed"):
@@ -402,7 +404,8 @@ class Deployment:
             self.start_process(current)
             return self.status()
         running = read(self.root / "run/process.json")
-        # 已经 ready 的候选可完成原事务，其余情况恢复原版本，所有步骤均可再次执行
+        # 进程存活、版本是本次目标且已就绪 → 切换 current 并提交升级
+        # 条件不满足 → 交给 restore_old，用当前策略恢复旧版本
         if alive(running) and running["release"] == record["target"] and self.cli(record["target"], "ready").returncode == 0:
             self.select(record["target"], record["old"])
             self.transaction(record, "committed")
@@ -467,18 +470,20 @@ def supervise(root, release_id, attempt):
 
 
 def rolling(roots, target, minimum, timeout):
+    """按指定顺序升级实例，每轮要求其余实例的就绪数量达到 minimum"""
     ordered = sorted({str(Path(root).resolve()) for root in roots})
     if len(ordered) != len(roots) or len(roots) < 2 or not 1 <= minimum < len(roots):
         raise ValueError("滚动升级需要至少两个不同实例，最少就绪数必须介于 1 和实例数减一之间")
     deployments = {root: Deployment(root, timeout) for root in ordered}
     results = []
-    # 固定顺序同时锁定参与实例，防止两个滚动任务分别停掉不同实例
+    # 按目录顺序取锁并预检全部实例，避免并发滚动交叉停机
     with contextlib.ExitStack() as locks:
         for deploy in deployments.values():
             locks.enter_context(deploy.lock())
             deploy.preflight(target)
         for root in roots:
             selected = str(Path(root).resolve())
+            # 排除本轮要停的实例 → 重查其余实例 → 达到门槛才升级
             available = sum(deploy.status()["ready"] for key, deploy in deployments.items() if key != selected)
             if available < minimum:
                 raise RuntimeError("其他实例的就绪数量不足，停止后续升级")

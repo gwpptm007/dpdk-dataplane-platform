@@ -276,7 +276,7 @@ int dppd_rule_repository_forget_batch(struct dppd_rule_repository *repository, c
     return remove_batch(repository, rules, count, false);
 }
 
-/** 替换前完整校验，版本由同一控制线程连续分配，预检完成后不再分配内存 */
+/** 核对整批 ID 和版本，再按文件原样登记规则 */
 int dppd_rule_repository_replay_batch(struct dppd_rule_repository *repository, const struct dppd_rule *rules,
     uint32_t count)
 {

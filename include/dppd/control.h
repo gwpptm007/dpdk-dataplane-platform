@@ -125,12 +125,13 @@ struct dppd_control_batch_update_request {
 };
 
 struct dppd_control_count_result {
-    /* 回显最终定位到的 desired rule，避免客户端把响应关联到错误对象 */
+    /** 命中计数所属的规则 ID */
     uint64_t rule_id;
-    /* 实际查询的已发布 generation */
+    /** 实际查询的规则版本，计算增量时前后两次必须一致 */
     uint64_t generation;
-    /* PMD 返回的累计命中包数和字节数；查询本身不清零 */
+    /** 该版本在 CPU 或网卡上累计命中的包数 */
     uint64_t hits;
+    /** 对应的累计字节数 */
     uint64_t bytes;
 };
 
@@ -182,8 +183,11 @@ struct dppd_control_rule_status {
 };
 
 struct dppd_control_recovery_status {
+    /** 可正常操作、需要清理或等待重启 */
     enum dppd_control_recovery_state state;
+    /** 本进程仍持有的网卡规则槽位和共享计数对象总数 */
     uint32_t residual_objects;
+    /** 最近的恢复错误，例如撤销规则时驱动返回的 -EBUSY */
     int last_error;
 };
 
@@ -220,10 +224,7 @@ void dppd_control_persistence_status(const struct dppd_control_service *service,
     struct dppd_control_persistence_status *status);
 void dppd_control_recovery_status(const struct dppd_control_service *service,
     struct dppd_control_recovery_status *status);
-/*
- * 只允许恢复隔离模式调用。成功后进入 RESTART_REQUIRED，不恢复 worker 或发布空
- * repository；必须由主程序退出并重新走完整 snapshot 恢复
- */
+/** 重试清理残留对象，成功返回 0 并等待进程重启，失败返回负错误码 */
 int dppd_control_reconciliation_retry(struct dppd_control_service *service);
 /*
  * apply 的核心不变量：硬件事务成功后才发布 desired generation

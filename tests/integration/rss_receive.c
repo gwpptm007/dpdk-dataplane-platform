@@ -18,6 +18,10 @@ static uint64_t read_be(const unsigned char *data, unsigned int length)
     return value;
 }
 
+/**
+ * 在一个网口上验证 64 条测试流的 RSS 分配，两个队列都要收到包
+ * 收齐 4096 个不同序号、每包有 RSS 哈希且同一条流的队列和哈希稳定时返回 0
+ */
 int main(int argc, char **argv)
 {
     struct rte_eth_dev_info info;
@@ -115,6 +119,11 @@ int main(int argc, char **argv)
                         seen[sequence] = 1;
                         ++received;
                         ++counts[q];
+                        /**
+                         * 每条流的首包 → 记下队列和哈希
+                         * 后续同流报文 → 对照上一次记录，有变化就记错，再更新记录
+                         * 例如序号 1 和 65 对 64 取余都是 1，属于同一条流
+                         */
                         if (burst[i]->ol_flags & RTE_MBUF_F_RX_RSS_HASH) {
                             ++rss_packets;
                             if (flow_seen[flow] && (flow_queue[flow] != q || flow_hash[flow] != burst[i]->hash.rss))
@@ -123,6 +132,7 @@ int main(int argc, char **argv)
                             flow_queue[flow] = q;
                             flow_hash[flow] = burst[i]->hash.rss;
                         } else {
+                            /** 缺少哈希标志也要记错，不能把未上报的值当作哈希 0 */
                             ++errors;
                         }
                     }
@@ -133,6 +143,7 @@ int main(int argc, char **argv)
     }
     printf("RSS_RESULT received=%u missing=%u queue0=%u queue1=%u rss_hash_packets=%u errors=%u\n", received,
         PACKETS - received, counts[0], counts[1], rss_packets, errors);
+    /** 两个队列都要有包，允许分布不均，例如 3072 和 1024 */
     result = !(received == PACKETS && counts[0] > 0 && counts[1] > 0 && rss_packets == PACKETS && errors == 0);
 cleanup:
     if (started)

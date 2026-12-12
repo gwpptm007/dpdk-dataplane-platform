@@ -1,0 +1,492 @@
+[
+  {
+    "id": "sr24-entry-first",
+    "title": "同一个 900/4 连建两次",
+    "summary": "接上 23.8 的失败调用",
+    "symbol": "failed_retry()",
+    "detail": "两次传入相同的 spec。第一次驱动报错，第二次把 fail_driver 关掉。先找出这次单测的配置和编号从哪里来。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "assert(dppd_rte_flow_backend_shared_count_create(&backend, &spec, NULL) == -ENOSPC);",
+    "end": "check_shared_references(&backend, 0);"
+  },
+  {
+    "id": "sr24-entry-config",
+    "title": "端口 7，版本 4",
+    "summary": "独立单测直接指定版本",
+    "symbol": "spec",
+    "detail": "现在使用 transfer 方向的 900/4。上一章进程间重放的 900/3 和这里属于两组独立配置。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "static const struct dppd_shared_count_spec spec = {.id = 900,",
+    "end": ".domain = DPPD_RULE_DOMAIN_TRANSFER};"
+  },
+  {
+    "id": "sr24-entry-sequence",
+    "title": "前一组测试用了两个编号",
+    "summary": "先运行 lifecycle，再运行 failed_retry",
+    "symbol": "main()",
+    "detail": "两组单测共用同一日志路径。前一组先建一个计数器和一条规则，正常删除后才轮到这次重试。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "lifecycle(path);",
+    "end": "faults(path);"
+  },
+  {
+    "id": "sr24-entry-baseline",
+    "title": "正常退出作对照",
+    "summary": "先删规则 F，再删计数器 S",
+    "symbol": "lifecycle()",
+    "detail": "规则还在时销毁计数器返回 -EBUSY。退出时依次删掉规则和计数器，两次尝试都已确认删除，日志能正常清空。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "assert(creates == 1 && flow_creates == 1 && guard.record.attempt_count == 2);",
+    "end": "dppd_recovery_guard_close(&guard);"
+  },
+  {
+    "id": "sr24-entry-base",
+    "title": "清空槽位仍保留最后编号",
+    "summary": "下一次创建从 3 开始",
+    "symbol": "实验结果",
+    "detail": "上一组的 slots 已为 0，last_attempt 仍为 2。failed_retry 先读取这个值，再调用驱动。",
+    "file": "docs/learning/labs/shared-retry-results.txt",
+    "start": "fini rc=0 order=FS slots=2 last_attempt=2",
+    "end": "create rc=-ENOSPC object=absent slots=1 last_attempt=3"
+  },
+  {
+    "id": "sr24-retry-bind",
+    "title": "测试绑定哪些函数",
+    "summary": "当前进程管理对象，日志单独记录尝试",
+    "symbol": "configure()",
+    "detail": "测试注册创建前、创建后和删除后回调。每轮重置模拟驱动计数，日志的 last_attempt 从文件读回。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "assert(dppd_recovery_guard_open(guard, path, \"/tmp/dppd-shared-test-state\") == 0);",
+    "end": "fail_intent = fail_result = fail_remove_record = fail_driver = partial_driver = missing_handle = false;"
+  },
+  {
+    "id": "sr24-retry-driver",
+    "title": "有错误，没有句柄",
+    "summary": "模拟驱动怎样制造第一次失败",
+    "symbol": "shared_create()",
+    "detail": "fail_driver 为真且 partial_driver 为假，跳过句柄赋值，返回 -ENOSPC。模拟驱动还会先从文件核对创建意图。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "check_durable_intent(DPPD_RECOVERY_OBJECT_SHARED_COUNT);",
+    "end": "return fail_driver ? -ENOSPC : 0;"
+  },
+  {
+    "id": "sr24-retry-intent",
+    "title": "先核实创建意图已写入",
+    "summary": "驱动读取同一份已锁文件",
+    "symbol": "check_durable_intent()",
+    "detail": "用最后分配的尝试编号查找本次记录。驱动收到调用时，该记录必须已经是 INTENT。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "assert(dppd_recovery_guard_read_locked(active_guard->fd, active_guard->path, &disk) == 0);",
+    "end": "assert(attempt->domain == DPPD_RULE_DOMAIN_TRANSFER);"
+  },
+  {
+    "id": "sr24-retry-absent",
+    "title": "先记录结果，再判断句柄",
+    "summary": "没有占用当前计数器槽位",
+    "symbol": "dppd_rte_flow_backend_shared_count_create()",
+    "detail": "创建错误先交给 after_shared_create 记录。此次没有句柄，直接返回驱动错误，跳过下面的对象登记。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "int rc = backend->api.shared_count_create(spec, &next, error);",
+    "end": "return recorded == 0 ? rc : shared_error(error, -EUCLEAN, \"indirect create outcome was not durably recorded\");"
+  },
+  {
+    "id": "sr24-retry-find",
+    "title": "为什么同 ID 可以再建",
+    "summary": "只在当前占用的计数器槽位中查找",
+    "symbol": "find_shared()",
+    "detail": "第一次失败留在日志里，当前数组没有 used 且 ID 为 900 的对象，所以重试不会撞上重复 ID 检查。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "static struct dppd_shared_count_object *find_shared(const struct dppd_rte_flow_backend *backend, uint64_t id)",
+    "end": "return &backend->shared_counts[i];"
+  },
+  {
+    "id": "sr24-retry-live",
+    "title": "第二次拿到了句柄",
+    "summary": "把本次成功和编号 4 关联",
+    "symbol": "dppd_rte_flow_backend_shared_count_create()",
+    "detail": "创建与记录都成功，句柄和配置也匹配。登记对象时保存 recovery_attempt，后续删除会用这个编号。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "bool installed = rc == 0 && recorded == 0 && next.opaque != NULL && dppd_shared_count_spec_equal(spec, &next.spec);",
+    "end": "return 0;"
+  },
+  {
+    "id": "sr24-retry-proof",
+    "title": "当前没有对象与引用数为零",
+    "summary": "对照两次创建的实际输出",
+    "symbol": "实验结果",
+    "detail": "object=absent 表示查不到计数器。重试成功后 references=0 表示计数器存在，还没有规则使用它。",
+    "file": "docs/learning/labs/shared-retry-results.txt",
+    "start": "create rc=-ENOSPC object=absent slots=1 last_attempt=3",
+    "end": "[1] attempt=4 counter=900/4 created"
+  },
+  {
+    "id": "sr24-refs-rules",
+    "title": "规则 100 和 101",
+    "summary": "两条规则都引用 900/4",
+    "symbol": "items[2]",
+    "detail": "循环分别生成 100/9 和 101/9。第 0 项动作引用 900/4，第 1 项动作丢弃报文。两条规则都在端口 7。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "struct dppd_transaction_item items[2];",
+    "end": ".backend = DPPD_PLAN_BACKEND_RTE_FLOW}};"
+  },
+  {
+    "id": "sr24-refs-batch",
+    "title": "一次安装两条",
+    "summary": "两条规则共用同一组事务回调",
+    "symbol": "failed_retry()",
+    "detail": "传入 items 和数量 2。事务对全批进行校验、准备和提交，随后断言引用数已经是 2。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "assert(dppd_transaction_init(&transaction, 1, items, 2) == 0);",
+    "end": "check_shared_references(&backend, 2);"
+  },
+  {
+    "id": "sr24-refs-bind",
+    "title": "定位网卡规则的回调表",
+    "summary": "prepare 指向哪个函数",
+    "symbol": "dppd_rte_flow_transaction_backend()",
+    "detail": "计划选择 RTE_FLOW，事务调用这张表里的函数。校验和准备都会匹配共享计数器，但只有准备阶段占用引用。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "struct dppd_transaction_backend dppd_rte_flow_transaction_backend(struct dppd_rte_flow_backend *backend)",
+    "end": ".rollback = transaction_rollback,"
+  },
+  {
+    "id": "sr24-refs-validate",
+    "title": "校验只核对句柄",
+    "summary": "此处 references 参数传 NULL",
+    "symbol": "dppd_rte_flow_backend_validate_rule()",
+    "detail": "校验需要绑定句柄供驱动检查。这里用临时 binding，不给计数器加引用。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "rc = resolve_shared(backend, port_id, rule, &binding, NULL, error);",
+    "end": ": backend->api.validate_bound(port_id, rule, &binding, error);"
+  },
+  {
+    "id": "sr24-refs-match",
+    "title": "两种指针分别指向谁",
+    "summary": "动作下标 0 对应共享计数器",
+    "symbol": "resolve_shared()",
+    "detail": "核对版本、安装状态、端口和方向。binding.actions[0] 是驱动句柄，references[0] 是项目用来管理引用的计数器地址。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "struct dppd_shared_count_object *shared = find_shared(backend, action->conf.shared_count.id);",
+    "end": "references[i] = shared;"
+  },
+  {
+    "id": "sr24-refs-prepare",
+    "title": "为两条规则依次执行准备",
+    "summary": "先准备全批，再开始提交",
+    "symbol": "dppd_transaction_run()",
+    "detail": "网卡规则的 prepare 用 backend_token 返回预留槽位。先完成 100 和 101 的准备，才开始提交第一条规则。",
+    "file": "lib/control/transaction.c",
+    "start": "rc = backend->prepare(backend->context, item, &item->backend_token);",
+    "end": "transaction->state = DPPD_TRANSACTION_COMMITTING;"
+  },
+  {
+    "id": "sr24-refs-add",
+    "title": "引用数在哪里增加",
+    "summary": "两条规则分别占一份引用",
+    "symbol": "transaction_prepare()",
+    "detail": "预留成功后，保存计数器地址并递增 references。两个动作数组各有一个共享计数动作，所以合计两份。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "object = reserve_object(backend, item->rule.id, item->rule.generation);",
+    "end": "++references[action]->references;"
+  },
+  {
+    "id": "sr24-refs-commit",
+    "title": "提交时沿用同一驱动句柄",
+    "summary": "向驱动传入已准备的 binding",
+    "symbol": "transaction_commit()",
+    "detail": "调用 create_bound 时使用预留槽位里的绑定。提交不会再增加引用。接下来往前看提交函数还检查了什么。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "if (has_shared(&item->rule))",
+    "end": "&object->binding, &object->handle, &error);"
+  },
+  {
+    "id": "sr24-journal-callback",
+    "title": "提交前还要登记规则",
+    "summary": "驱动安装之前调用 before_create",
+    "symbol": "transaction_commit()",
+    "detail": "先登记本次规则的创建意图。这个调用由测试中的 before_flow 接收，返回的尝试编号保存在规则槽位。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "rc = backend->before_create(backend->before_create_context, item->plan.install_port_id, &item->rule,",
+    "end": "return rc;"
+  },
+  {
+    "id": "sr24-journal-send",
+    "title": "把 900/4 交给日志检查",
+    "summary": "规则和计数器各带自己的版本",
+    "symbol": "before_flow()",
+    "detail": "100/9 是即将安装的规则，900/4 是动作要引用的对象。端口、方向和两套 ID、版本一起传给日志函数。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "const struct dppd_action *shared = &rule->actions[0];",
+    "end": "shared->conf.shared_count.id, shared->conf.shared_count.generation, attempt);"
+  },
+  {
+    "id": "sr24-journal-latest",
+    "title": "日志里该选哪次创建",
+    "summary": "按尝试编号比较先后",
+    "symbol": "dppd_recovery_guard_begin_flow()",
+    "detail": "只比较同类型、ID、版本、端口和方向的记录。latest 指向编号最大的一次，created 统计仍处于 CREATED 的记录数。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "if (entry->kind != DPPD_RECOVERY_OBJECT_SHARED_COUNT || entry->rule_id != shared_id ||",
+    "end": "created += entry->phase == DPPD_RECOVERY_CREATED;"
+  },
+  {
+    "id": "sr24-journal-allow",
+    "title": "旧失败为什么没拦住引用",
+    "summary": "最新一次是唯一的 CREATED",
+    "symbol": "dppd_recovery_guard_begin_flow()",
+    "detail": "编号 3 失败，编号 4 成功，当前只有一条有效的成功记录。满足条件后才为规则分配新的尝试编号。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "if (created > 1)",
+    "end": "return begin_attempt(guard, port_id, rule_id, generation, attempt, NULL, NULL, &typed);"
+  },
+  {
+    "id": "sr24-journal-fail",
+    "title": "换一个次序看结果",
+    "summary": "先成功，后来又失败",
+    "symbol": "repeated_identity()",
+    "detail": "独立日志单测让新尝试占用更低的数组下标。最新仍在创建或已经失败时，都不能退回去借用早先成功的对象。",
+    "file": "tests/unit/test_shared_recovery_journal.c",
+    "start": "assert(dppd_recovery_guard_begin_shared(&guard, &spec, &newer) == 0 && newer > earlier);",
+    "end": "uint64_t current;"
+  },
+  {
+    "id": "sr24-journal-two",
+    "title": "两条成功也会被拒绝",
+    "summary": "先确认较早的成功已被删除",
+    "symbol": "repeated_identity()",
+    "detail": "两个 CREATED 同时存在会返回 -EUCLEAN。确认旧对象已删除后，最新一次成功才可以被规则引用。",
+    "file": "tests/unit/test_shared_recovery_journal.c",
+    "start": "assert(dppd_recovery_guard_begin_shared(&guard, &spec, &current) == 0 && current > newer);",
+    "end": "&flow) == 0);"
+  },
+  {
+    "id": "sr24-busy-remove",
+    "title": "回到本次单测删除 100",
+    "summary": "计数器仍有一份引用",
+    "symbol": "failed_retry()",
+    "detail": "100 删除成功后还有 101。尝试销毁 900/4 得到 -EBUSY，单测同时确认驱动的销毁次数仍是 0。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "assert(dppd_rte_flow_backend_remove_version(&backend, 100, 9, NULL) == 0);",
+    "end": "assert(destroys == 0);"
+  },
+  {
+    "id": "sr24-busy-version",
+    "title": "按规则 ID 和版本删除",
+    "summary": "先调用驱动，成功才归还槽位",
+    "symbol": "dppd_rte_flow_backend_remove_version()",
+    "detail": "100/9 删除成功后进入 release_object。若删除失败，驱动句柄和共享引用需要保留下来。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "object = find_object(backend, rule_id, generation);",
+    "end": "return rc;"
+  },
+  {
+    "id": "sr24-busy-dec",
+    "title": "从 2 减到 1",
+    "summary": "通过之前保存的地址归还引用",
+    "symbol": "release_object()",
+    "detail": "索引移除成功后，逐个归还当前规则借用的共享引用。这里只有 100 的共享动作减一，101 的槽位不动。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "--object->shared_refs[i]->references;",
+    "end": "backend->count--;"
+  },
+  {
+    "id": "sr24-busy-veto",
+    "title": "在调用驱动前就能判断",
+    "summary": "计数器仍被 101 使用",
+    "symbol": "destroy_shared()",
+    "detail": "引用数不为零时直接返回 -EBUSY。驱动的 shared_count_destroy 在这条判断之后，此时还没有被调用。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "if (object->references != 0)",
+    "end": "int rc = backend->api.shared_count_destroy(&next, error);"
+  },
+  {
+    "id": "sr24-busy-proof",
+    "title": "实测还剩哪条规则",
+    "summary": "日志中 100 已删除，101 仍在",
+    "symbol": "实验结果",
+    "detail": "第 26 行引用数是 1，第 31 行拒绝销毁后仍是 1。900/4 的成功记录仍供 101 引用。",
+    "file": "docs/learning/labs/shared-retry-results.txt",
+    "start": "remove-rule rc=0 references=1 slots=4 last_attempt=6",
+    "end": "destroy-counter rc=-EBUSY references=1 slots=4 last_attempt=6"
+  },
+  {
+    "id": "sr24-slots-change",
+    "title": "把第一个条目改成 102",
+    "summary": "第二批只提交一个条目",
+    "symbol": "failed_retry()",
+    "detail": "规则本身和安装计划都改为 ID 102，保留版本和共享动作。第二批只提交 items[0]，不重复安装 101。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "items[0].rule.id = items[0].plan.rule_id = 102;",
+    "end": "check_shared_references(&backend, 2);"
+  },
+  {
+    "id": "sr24-slots-id",
+    "title": "为什么要同时修改两处 ID",
+    "summary": "规则和计划必须指向同一版本",
+    "symbol": "dppd_transaction_run()",
+    "detail": "事务比较 rule.id、plan.rule_id 以及两边的版本。只改一个 ID 会在准备资源前被拒绝。",
+    "file": "lib/control/transaction.c",
+    "start": "if (item->rule.id == 0 || item->plan.rule_id != item->rule.id ||",
+    "end": "rc = backend->validate(backend->context, item);"
+  },
+  {
+    "id": "sr24-slots-free",
+    "title": "可复用哪一个日志槽位",
+    "summary": "找第一个 REMOVED",
+    "symbol": "begin_attempt()",
+    "detail": "前两个槽位分别保存失败和仍在使用的计数器。槽位 2 中的 100 已确认删除，是本轮第一个可复用位置。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "for (slot = 0; slot < guard->record.attempt_count; ++slot)",
+    "end": "if (slot == DPPD_RECOVERY_ATTEMPT_LIMIT)"
+  },
+  {
+    "id": "sr24-slots-number",
+    "title": "复用下标，分配新编号",
+    "summary": "last_attempt 从 6 增加到 7",
+    "symbol": "begin_attempt()",
+    "detail": "写入现有槽位不增加 attempt_count，分配尝试编号仍要递增 last_attempt。这个编号记录创建先后。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "if (slot == next.attempt_count)",
+    "end": ".domain = DPPD_RECOVERY_DOMAIN_UNKNOWN};"
+  },
+  {
+    "id": "sr24-slots-test",
+    "title": "为什么是基线加五",
+    "summary": "两次计数器创建，三次规则创建",
+    "symbol": "failed_retry()",
+    "detail": "基线值为 2，五次创建分别得到 3 至 7。单测确认 102 写入槽位 2，101 还在槽位 3。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "assert(guard.record.attempt_count == 4 && guard.record.attempts[2].id == baseline_attempt + 5);",
+    "end": "assert(guard.record.attempts[2].rule_id == 102 && guard.record.attempts[3].rule_id == 101);"
+  },
+  {
+    "id": "sr24-slots-proof",
+    "title": "对照 3、4、7、6",
+    "summary": "编号 7 排在 6 前面",
+    "symbol": "实验结果",
+    "detail": "按槽位读到的顺序已经不同于创建顺序。此时 102 与 101 各使用一份计数器引用。",
+    "file": "docs/learning/labs/shared-retry-results.txt",
+    "start": "commit rc=0 references=2 slots=4 last_attempt=7",
+    "end": "[3] attempt=6 rule=101/9 created"
+  },
+  {
+    "id": "sr24-clean-test",
+    "title": "返回 0 后为什么还会报错",
+    "summary": "先执行 fini，再执行 clean",
+    "symbol": "failed_retry()",
+    "detail": "前者删除当前进程管理的对象，后者要求日志里每次尝试都已确认删除。两个调用的检查范围不同。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "assert(dppd_rte_flow_backend_fini(&backend) == 0 && flow_creates == 3 && flow_removes == 3 && destroys == 1);",
+    "end": "assert(dppd_recovery_guard_clean(&guard) == -EUCLEAN);"
+  },
+  {
+    "id": "sr24-clean-order",
+    "title": "退出时只剩两条规则",
+    "summary": "先归还规则引用，再删除计数器",
+    "symbol": "dppd_rte_flow_backend_fini()",
+    "detail": "第一个 F 早在单独删除 100 时就已记录。这里再删剩余两条规则，归还最后的引用后才执行 cleanup_shared。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "rc = object->installed || object->handle.flow != NULL ? remove_object(backend, object, &error) : 0;",
+    "end": "int rc = cleanup_shared(backend);"
+  },
+  {
+    "id": "sr24-clean-index",
+    "title": "哪一次创建被标记为已删除",
+    "summary": "成功对象携带的是编号 4",
+    "symbol": "destroy_shared()",
+    "detail": "删除回调拿到当前计数器保存的 recovery_attempt，值为 4。不会按 900/4 把所有同版本记录一起清除。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "int rc = backend->api.shared_count_destroy(&next, error);",
+    "end": "--backend->shared_count_count;"
+  },
+  {
+    "id": "sr24-clean-slot",
+    "title": "按编号查槽位",
+    "summary": "找到与本次删除匹配的那一项",
+    "symbol": "attempt_slot()",
+    "detail": "按尝试编号在数组中查找。编号 4 位于槽位 1，编号 3 在槽位 0，删除结果不会写错地方。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "static int attempt_slot(const struct dppd_recovery_guard *guard, uint64_t attempt)",
+    "end": "return -ENOENT;"
+  },
+  {
+    "id": "sr24-clean-confirm",
+    "title": "逐项核对所有创建尝试",
+    "summary": "编号 3 仍然是 CREATE_FAILED",
+    "symbol": "dppd_recovery_guard_clean()",
+    "detail": "这里逐条要求 REMOVED。即使当前已没有对象，编号 3 仍缺少删除确认，返回 -EUCLEAN 并保留记录。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "int dppd_recovery_guard_clean(struct dppd_recovery_guard *guard)",
+    "end": "return guard->writable ? clear_record(guard) : -EUCLEAN;"
+  },
+  {
+    "id": "sr24-clean-reopen",
+    "title": "重新打开文件再确认",
+    "summary": "一条失败，三条已删除",
+    "symbol": "failed_retry()",
+    "detail": "重新读盘后，首条仍是最早那次失败。模拟驱动没有给这次创建分配对象，测试核对完才按日志版本确认。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "assert(guard.record.attempt_count == 4 && guard.record.attempts[0].id == baseline_attempt + 1);",
+    "end": "assert(dppd_recovery_guard_acknowledge(&guard, guard.record.revision) == 0);"
+  },
+  {
+    "id": "sr24-lab-build",
+    "title": "本机怎样运行原单测",
+    "summary": "临时目录中编译并运行",
+    "symbol": "run_shared_retry.py",
+    "detail": "Windows 脚本编译项目源码和实验程序，捕获输出，执行失败时保留错误详情。",
+    "file": "docs/learning/labs/run_shared_retry.py",
+    "start": "def run(name=\"shared_retry\"):",
+    "end": "return proc.stdout.splitlines()"
+  },
+  {
+    "id": "sr24-lab-include",
+    "title": "观察点如何接到单测上",
+    "summary": "直接包含项目单测源码",
+    "symbol": "shared_retry.c",
+    "detail": "保留原单测函数和断言。临时重命名原 main，由实验入口调用选定的两个场景。",
+    "file": "docs/learning/labs/shared_retry.c",
+    "start": "#define main original_main",
+    "end": "#undef main"
+  },
+  {
+    "id": "sr24-lab-run",
+    "title": "按原文件顺序复跑",
+    "summary": "先正常清理，再同版本重试",
+    "symbol": "main()",
+    "detail": "两次使用相同的 recovery.bin。若只读失败案例，容易漏掉 last_attempt 从 2 开始的原因。",
+    "file": "docs/learning/labs/shared_retry.c",
+    "start": "puts(\"case=lifecycle\");",
+    "end": "failed_retry(\"recovery.bin\");"
+  },
+  {
+    "id": "sr24-lab-observe",
+    "title": "读取当前引用和历史槽位",
+    "summary": "两组数据来自不同位置",
+    "symbol": "trace()",
+    "detail": "当前对象通过 shared_count_get 查询，日志按槽位逐项输出。一个计数器对象可能对应多条历史尝试。",
+    "file": "docs/learning/labs/shared_retry.c",
+    "start": "int found = dppd_rte_flow_backend_shared_count_get(backend, spec.id, spec.generation, &info);",
+    "end": "entry->rule_id, entry->generation, phase_name(entry->phase));"
+  },
+  {
+    "id": "sr24-lab-result",
+    "title": "核对最后十一行",
+    "summary": "删除已完成，旧失败仍保留",
+    "symbol": "实验结果",
+    "detail": "fini 返回 0，整轮顺序 FFFS。clean 返回 -EUCLEAN，确认后槽位数变成 0，最后编号仍为 7。",
+    "file": "docs/learning/labs/shared-retry-results.txt",
+    "start": "fini rc=0 order=FFFS slots=4 last_attempt=7",
+    "end": "ack rc=0 slots=0 last_attempt=7"
+  },
+  {
+    "id": "sr24-lab-next",
+    "title": "如果驱动报错却留下句柄",
+    "summary": "下一阶段进入七个故障场景",
+    "symbol": "faults()",
+    "detail": "先比较模式 2 和 3。两次都让创建报错，只有模式 3 还会给出句柄。继续跟踪它能否被删除。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "fail_intent = mode == 0;",
+    "end": "assert(creates == (mode == 0 ? 0U : 1U));"
+  }
+]

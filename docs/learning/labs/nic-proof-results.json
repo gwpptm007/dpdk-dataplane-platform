@@ -1,0 +1,60 @@
+{
+  "driver": "net_ring",
+  "dpdk": "22.11.11",
+  "cases": [
+    {
+      "name": "baseline",
+      "input": 110,
+      "ids": "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75,76,77,78,79,80,81,82,83,84,85,86,87,88,89,90,91,92,93,94,95,96,97,98,99,100,101,102,103,104,105,106,107,108,109,110",
+      "rx": 110,
+      "tx": 110,
+      "rule_drops": 0,
+      "tx_drops": 0,
+      "received": 110,
+      "hits": 0,
+      "bytes": 0,
+      "available": 1024
+    },
+    {
+      "name": "prefer",
+      "probe_code": -38,
+      "probe_message": "validate: Function not implemented",
+      "calls_after_cache": 1,
+      "require_code": -38,
+      "calls_after_require": 2,
+      "calls_after_prefer": 3,
+      "generation": 1,
+      "installed": "software",
+      "input": 110,
+      "ids": "11,22,33,44,55,66,77,88,99,110",
+      "rx": 110,
+      "tx": 10,
+      "rule_drops": 100,
+      "tx_drops": 0,
+      "received": 10,
+      "hits": 100,
+      "bytes": 6400,
+      "available": 1024
+    }
+  ],
+  "preflight": {
+    "exit": 2,
+    "pci_scan": "observed",
+    "network_devices": 0,
+    "candidates": 0,
+    "status": "blocked",
+    "hardware_acceptance": "not_run",
+    "complete_m3_validation": false,
+    "blockers": [
+      "本机只观察到虚拟/未知网络设备，没有可用于实机验收的 PCI 候选"
+    ]
+  },
+  "synthetic": {
+    "reordered": "accepted:16/1792",
+    "tx_missing": "rejected:PCAP",
+    "rx_same_length": "rejected:PCAP",
+    "wrong_bytes": "rejected:COUNT",
+    "worker_tx": "rejected:worker",
+    "missing_stat": "rejected:worker"
+  }
+}

@@ -1,0 +1,47 @@
+===booted===
+Linux dppd 6.1.0-50-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.176-1 (2026-07-02) x86_64 GNU/Linux
+MemTotal:        2014160 kB
+vCPUs=2
+gcc gcc (Debian 12.2.0-14+deb12u1) 12.2.0
+python3 Python 3.11.2
+meson 1.0.1
+ninja 1.11.1
+gdb GNU gdb (Debian 13.1-3) 13.1
+pkg-config 1.8.1
+libdpdk 22.11.11
+===build===
+f13a672da079d043cf43bd466f5692db7d7da9c9e05bc53d24c7ab8bf5d25253  docs/learning/labs/pmd_io.c
+bb5b8631675c6c960438b723d710a8cc1616af78ae98589bc3f63818bf7cad01  docs/learning/labs/run_pmd_io.py
+262aea882cccd5024f1d46e5c9fcfd1459c2b4e0f6e81badefd54dbd5d16a2b6  docs/learning/labs/run_linux_debug.py
+799abdf4f6db308835d7d7778a00b6d643b20305aee339d0ae87acca5e57f2e4  lib/device/device.c
+5b45a6abfd10da21a761c83b6e2f60ac4f69f377fb61720c97b8c48dc3127b0c  lib/runtime/runtime.c
+5ffe6df50b1718e000056fcc8b2914e30a5d6cb8a7d7358418995d4462358e07  lib/dataplane/worker.c
+===direct===
+lab-exit=0
+driver=net_ring rx=0/0 tx=1/0 queue_data=present burst=32
+occupied=0 slots=3 input=ABC available=1021
+rx=3 submitted=3 sent=3 queue_drops=0 available=1021
+drain=ABC available=1024
+occupied=2 slots=1 input=ABC available=1019
+rx=3 submitted=3 sent=1 queue_drops=2 available=1021
+drain=XYA available=1024
+occupied=3 slots=0 input=ABC available=1018
+rx=3 submitted=3 sent=0 queue_drops=3 available=1021
+drain=XYZ available=1024
+verified=3
+===gdb===
+lab-exit=0
+driver=net_ring rx=0/0 tx=1/0 queue_data=present burst=32
+occupied=0 slots=3 input=ABC available=1021
+rx=3 submitted=3 sent=3 queue_drops=0 available=1021
+drain=ABC available=1024
+occupied=2 slots=1 input=ABC available=1019
+rx=3 submitted=3 sent=1 queue_drops=2 available=1021
+drain=XYA available=1024
+occupied=3 slots=0 input=ABC available=1018
+rx=3 submitted=3 sent=0 queue_drops=3 available=1021
+drain=XYZ available=1024
+verified=3
+worker count=3 sent=3
+worker count=3 sent=1
+worker count=3 sent=0

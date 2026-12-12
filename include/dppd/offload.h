@@ -9,12 +9,19 @@
 
 struct rte_flow;
 
+/** 将项目中的一条规则对应到驱动创建的对象 */
 struct dppd_flow_handle {
+    /** 规则 ID，同一条规则更新后沿用 */
     uint64_t rule_id;
+    /** 安装时的版本，区分同一 ID 的新旧对象 */
     uint64_t rule_generation;
+    /** 创建规则的网口，查询和删除时仍用这个端口 */
     uint16_t port_id;
+    /** rte_flow_create 返回的句柄，内部数据由驱动解释 */
     struct rte_flow *flow;
+    /** 创建时是否包含普通 COUNT 动作 */
     bool has_count;
+    /** 创建时是否包含 AGE 老化动作 */
     bool has_age;
 };
 

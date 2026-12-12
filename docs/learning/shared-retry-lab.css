@@ -1,0 +1,124 @@
+#shared-retry-lab {
+  container-type: inline-size;
+  margin: 18px 0;
+  padding: clamp(10px, 2vw, 18px);
+  color: #16283a;
+  background: #f4f8fc;
+  border: 1px solid #c6d7e8;
+  border-radius: 10px;
+  font-size: 15px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#shared-retry-lab .retry-head,
+#shared-retry-lab .retry-log > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+#shared-retry-lab .retry-head strong { font-size: 17px; }
+#shared-retry-lab .retry-head span,
+#shared-retry-lab .retry-log span { color: #536579; font-size: 13px; }
+#shared-retry-lab .retry-head b { padding: 2px 8px; font-size: 14px; border-radius: 4px; }
+#shared-retry-lab [role="radiogroup"] {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 6px;
+  margin: 14px 0 18px;
+}
+#shared-retry-lab label {
+  position: relative;
+  padding: 8px 1px;
+  border-radius: 6px;
+  text-align: center;
+  color: #254b72;
+  background: white;
+  border: 1px solid #aabfd1;
+}
+#shared-retry-lab input { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+#shared-retry-lab label:first-child { border-style: dashed; }
+#shared-retry-lab label:hover { border-color: #185cab; }
+#shared-retry-lab label:has(:focus-visible) { outline: 2px solid #185cab; outline-offset: 2px; }
+#shared-retry-lab label:has(:checked) { color: white; background: #185cab; border-color: #185cab; font-weight: bold; }
+#shared-retry-lab .retry-columns {
+  margin: 12px 0;
+  display: grid;
+  grid-template-columns: 2fr 3fr;
+  gap: 10px;
+}
+#shared-retry-lab .retry-columns > div {
+  background: white;
+  border-radius: 6px;
+  border: 1px solid #c6d7e8;
+  padding: 12px;
+}
+#shared-retry-lab .retry-live { text-align: center; }
+#shared-retry-lab .retry-rules {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin: 12px 0 28px;
+  color: #536579;
+  line-height: 32px;
+}
+#shared-retry-lab .retry-rules b {
+  position: relative;
+  padding: 0 10px;
+  color: #154a84;
+  background: #e9f2fc;
+  border-radius: 5px;
+}
+#shared-retry-lab .retry-rules b::after {
+  content: "↓";
+  position: absolute;
+  top: 100%;
+  left: 0;
+  width: 100%;
+  line-height: 28px;
+  color: #185cab;
+  font-size: 21px;
+}
+#shared-retry-lab .retry-target {
+  display: grid;
+  max-width: 265px;
+  margin: auto;
+  border-radius: 6px;
+  padding: 7px 0;
+}
+#shared-retry-lab .retry-target b { font-size: 18px; }
+#shared-retry-lab .retry-target span { font-size: 14px; }
+#shared-retry-lab .created { color: #065748; background: #e3f7f0; }
+#shared-retry-lab .removed { color: #526476; background: #f0f3f7; }
+#shared-retry-lab .failed { color: #8a3709; background: #fff1e4; }
+#shared-retry-lab table {
+  display: table;
+  width: 100%;
+  margin: 6px 0 0;
+  text-align: center;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+#shared-retry-lab th, #shared-retry-lab td { padding: 4px 0; text-align: center; }
+#shared-retry-lab [colspan] { height: 124px; color: #536579; }
+@container (max-width: 755px) {
+  #shared-retry-lab [role="radiogroup"] { grid-template-columns: repeat(4, 1fr); }
+  #shared-retry-lab .retry-columns { grid-template-columns: 1fr 1.25fr; }
+  #shared-retry-lab .retry-rules b { padding: 0 5px; }
+}
+@container (max-width: 570px) {
+  #shared-retry-lab .retry-columns { grid-template-columns: 1fr; margin: 9px 0; }
+  #shared-retry-lab .retry-columns > div { padding: 8px; }
+  #shared-retry-lab [role="radiogroup"] { gap: 4px; margin: 10px 0 12px; }
+  #shared-retry-lab .retry-rules { margin-top: 6px; }
+  #shared-retry-lab .retry-target { padding: 4px 0; }
+  #shared-retry-lab .retry-target b { font-size: 16px; }
+  #shared-retry-lab .retry-head strong { font-size: 16px; }
+  #shared-retry-lab [role="status"], #shared-retry-lab label { font-size: 14px; }
+}
+@container (max-width: 360px) {
+  #shared-retry-lab [role="radiogroup"] { grid-template-columns: repeat(2, 1fr); }
+  #shared-retry-lab label { padding: 6px 0; }
+  #shared-retry-lab table { font-size: 13px; }
+}

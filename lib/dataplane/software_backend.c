@@ -287,13 +287,10 @@ static int publish_locked(struct dppd_software_backend *backend, struct dppd_sof
             }
         }
         /**
-         * 每条有效规则先尝试精确匹配表：
-         *   exact_add → 0        → 已加入 exact，处理下一条规则
-         *             -ENOTSUP → 改用 acl_add，支持掩码、端口范围等匹配条件
-         *             其他错误  → 返回错误，终止本次发布
-         *   acl_add   → 0        → 已加入 ACL，处理下一条规则
-         *             非 0      → 返回错误，终止本次发布
-         * 这是安装规则时的分类，worker 收包时使用 classify 查表，不逐包重新添加规则
+         * 安装时先尝试 exact，只有条件不适合精确匹配时才改用 ACL
+         * 完整地址和端口 → 可用 exact
+         * 仅限定 UDP 目的端口 9000 → 地址和源端口不限 → exact 返回 -ENOTSUP → 加入 ACL
+         * 其他错误或 ACL 添加失败 → 停止发布
          *
          * i + 1 是规则槽位的 tag，0 留给未命中；tag 不是规则 ID，也不是匹配表内部行号
          * 例：B.objects[2] → 加入 exact 或 ACL 时保存 tag = 3
@@ -338,19 +335,19 @@ static int publish_locked(struct dppd_software_backend *backend, struct dppd_sof
      */
     retired->token = rte_rcu_qsbr_start(backend->qsbr);
     /**
-     * 将回收节点 R 插到链表头，假设原链头为旧节点 X
-     * 插入前：backend->retired → X → ...；R.snapshot → A
-     * 第一句：R.next → X，接住原来的回收链
-     * 第二句：backend->retired → R → X → ...，R 成为新链头
-     * 原链为空时 R.next 为 NULL；节点的 next 串起回收记录，snapshot 指向各自的旧快照
+     * 新表已经可用，旧表 A 先挂到待回收链的开头
+     *
+     *   插入前   retired → X → …
+     *   插入后   retired → R → X → …
+     *                     └─ 旧表 A 和它的 QSBR 标记
      */
     retired->next = backend->retired;
     backend->retired = retired;
     /**
-     * 检查整条回收链，各节点分别用自己的 token 判断是否安全，不在这里等待读者
-     * 以 R 为例：检查未通过 → 保留 R 和 A，留待以后再检查
-     *            检查通过   → 摘下 R → 销毁 A、归还计数器引用 → 释放 R
-     * 无论本次是否回收 A，B 都已发布成功，下面返回 0
+     * 每份旧表按自己的标记检查读者进度
+     *   仍有读者未通过静默点 → 保留旧表，继续检查下一份
+     *   所有相关读者都已通过 → 摘下记录，释放旧表及其计数器引用
+     * 即使旧表还在等待回收，本次发布也已成功
      */
     reclaim_locked(backend);
     return 0;
@@ -798,7 +795,7 @@ out:
     return rc;
 }
 
-/** 先修改私有副本中的整个批次，任何分配或编译失败都不会改变活跃规则及计数 */
+/** 核对整批旧版本 → 在副本应用全部变更 → 编译匹配表并一次发布 */
 int dppd_software_backend_change_batch(struct dppd_software_backend *backend,
     const struct dppd_software_change *changes, uint32_t count)
 {
@@ -992,7 +989,7 @@ done:
     pthread_mutex_unlock(&backend->writer_lock);
     return rc;
 }
-
+/** 用恢复出的规则构建并发布快照，每条规则的普通 COUNT 从零开始 */
 int dppd_software_backend_restore(struct dppd_software_backend *backend, const struct dppd_rule *rules, uint32_t count)
 {
     return replace_snapshot(backend, rules, count, true);
@@ -1231,7 +1228,7 @@ static bool rule_before(const struct dppd_rule *a, uint32_t a_tag, const struct 
     return a_tag < b_tag;
 }
 
-/** 将批次中的次数和字节增量原子加到各规则统计，清空有效项数供后续复用 */
+/** 每个有效项分别累加命中数和字节数，再清空批次，空批次不写计数器 */
 void dppd_software_count_batch_flush(struct dppd_software_count_batch *batch)
 {
     if (batch == NULL)
@@ -1244,10 +1241,10 @@ void dppd_software_count_batch_flush(struct dppd_software_count_batch *batch)
 }
 
 /**
- * 记录一次规则命中和本包字节数，无返回值
- * batch 为空时直接原子累加，否则按 metrics 对象合并到批次，减少共享统计写入
- * metrics 指针区分规则版本，避免把相同 ID 的新旧版本统计混在一起
- * 示例：同一对象先后命中 60 和 100 字节 → 有效项 1，hits 为 2，bytes 为 160
+ * 累计普通 COUNT 命中，用 metrics 指针区分同一规则的新旧版本
+ *
+ * 不传批次 → 直接更新计数器
+ * 传入批次 → 先找已有项，只有新增一项时才需要检查容量
  */
 static void count_packet(struct dppd_software_rule_metrics *metrics, uint32_t bytes,
     struct dppd_software_count_batch *batch)
@@ -1257,14 +1254,14 @@ static void count_packet(struct dppd_software_rule_metrics *metrics, uint32_t by
         atomic_fetch_add_explicit(&metrics->bytes, bytes, memory_order_relaxed);
         return;
     }
-    /** count 是批次内有效统计对象数，同一对象重复命中只增加该项的次数和字节数 */
+    /** 满表后再命中同一对象 → 64 和 96 字节合并为 2 包、160 字节，仍占一项 */
     for (uint16_t i = 0; i < batch->count; ++i)
         if (batch->entries[i].metrics == metrics) {
             batch->entries[i].hits++;
             batch->entries[i].bytes += bytes;
             return;
         }
-    /** 新增对象前若没有空位则先提交，32 是对象容量，不要求凑满 32 个包 */
+    /** 第 33 个不同对象 → 提交前 32 项，新对象占用第 0 项 */
     if (batch->count == DPPD_SOFTWARE_COUNT_BATCH_SIZE)
         dppd_software_count_batch_flush(batch);
     batch->entries[batch->count].metrics = metrics;
@@ -1287,18 +1284,15 @@ void dppd_software_backend_decide_counted(struct dppd_software_backend *backend,
     if (backend == NULL || packet == NULL)
         return;
     /**
-     * backend->active → 本包的规则快照 active → ACL/精确匹配各自返回候选，0 表示未命中
+     * 控制面和 worker 通过同一个 active 指针交接规则
      *
-     * 读到这里可继续追查：active 中的规则是谁提前准备并发布进去的
-     * 报文处理：process_batch → routed_decide → pipeline → 本函数读取 active，匹配当前包
-     * 规则配置：control.c/dppd_control_apply → control_apply_impl → transaction_run
-     *           → 软件 transaction_commit → publish_locked 构建匹配表并更新 backend->active
-     * 两条流程通过同一个 backend->active 衔接；转去读配置入口是在追查规则来源，并非本函数调用它
-     * 回到本函数后，继续用取得的同一快照查询下面的 ACL 和 exact 表
+     * 安装规则   dppd_control_apply → control_apply_impl → dppd_transaction_run
+     *             → transaction_commit → publish_locked → 发布 active
+     * 报文到达   process_batch → routed_decide → dppd_pipeline_decide_counted
+     *             → 本函数读取 active → 在同一份快照里查 ACL 和 exact
      *
-     * 每包只取一次 active，两类匹配共用同一版本，不获取控制面写锁
-     * 调用线程须已注册上线 QSBR，防止读取期间旧规则表被回收
-     * acquire 与发布端 release 配对，保证读到新指针时规则内容也已可见
+     * acquire 与发布端的 release 配对，读到新指针时表内数据已可见
+     * 并发读者须在 QSBR 中注册并上线，防止使用中的旧表被回收
      */
     active = atomic_load_explicit(&backend->active, memory_order_acquire);
     /**
@@ -1321,9 +1315,9 @@ void dppd_software_backend_decide_counted(struct dppd_software_backend *backend,
         uint16_t action;
 
         /**
-         * 只执行选中规则的动作，DROP/MARK 写入软件决策，COUNT 累计命中统计
-         * R1 示例：[DROP, COUNT] → matched = true、drop = true，并累计本包次数和字节数
-         * DROP 不退出循环，也不释放报文；释放由 worker.c/process_batch 按最终决策执行
+         * 普通 COUNT → 交给 count_packet，worker 可按批次合并
+         * 共享 COUNT → 直接更新共享计数器，邻居重试时两种 COUNT 都跳过
+         * DROP       → 标记丢弃，继续处理其余动作，mbuf 由 process_batch 释放
          */
         decision->matched = true;
         for (action = 0; action < selected->rule.nb_actions; ++action) {

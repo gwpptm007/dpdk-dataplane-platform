@@ -1,0 +1,67 @@
+#count-error-lab {
+  container-type:inline-size;
+  color:#17314c;
+  background:#f3f8fc;
+  border:1px solid #c7d8e8;
+  border-radius:12px;
+  margin:18px 0;
+  padding:clamp(8px, 2vw, 18px);
+  font-size:15px;
+  line-height:1.55;
+  overflow-wrap:anywhere;
+}
+#count-error-lab :is(.ce-heading, .ce-meta, .ce-command) {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:4px 12px;
+  color:var(--muted);
+  font-size:14px;
+}
+#count-error-lab .ce-heading strong { font-size:18px; color:#17314c; }
+#count-error-lab [role="group"] {
+  display:grid;
+  grid-template-columns:repeat(4, minmax(0, 1fr));
+  gap:6px;
+  margin:12px 0;
+}
+#count-error-lab button {
+  padding:6px 4px;
+  min-height:40px;
+  background:white;
+  border:1px solid #acc6db;
+  border-radius:7px;
+  color:#244969;
+  font:inherit;
+  cursor:pointer;
+  text-wrap:balance;
+}
+#count-error-lab button:hover { border-color:var(--blue); }
+#count-error-lab button[aria-pressed="true"] { color:white; background:var(--blue); border-color:var(--blue); }
+#count-error-lab button:focus-visible { outline:2px solid var(--blue); outline-offset:2px; }
+#count-error-lab .ce-console { background:#152b40; color:#ecf5ff; border-radius:8px; overflow:hidden; }
+#count-error-lab .ce-command { padding:10px 14px; color:white; background:#23435f; }
+#count-error-lab .ce-command code { font-size:15px; }
+#count-error-lab .ce-command span { font-size:13px; color:#d7e9fa; }
+#count-error-lab .ce-lines div {
+  display:grid;
+  grid-template-columns:auto minmax(0, 1fr);
+  gap:12px;
+  padding:11px 14px;
+  align-items:start;
+}
+#count-error-lab .ce-lines span { font-size:13px; padding:0 6px; border:1px solid; border-radius:4px; }
+#count-error-lab .ce-lines code { font-size:14px; white-space:pre-wrap; }
+#count-error-lab .ce-lines div + div { background:#114846; color:#c2fff1; }
+#count-error-lab .ce-lines div + div code { text-wrap:balance; }
+#count-error-lab .ce-meta { margin:8px 0; }
+#count-error-lab .ce-reason { border-left:3px solid #077260; padding:8px 12px; background:white; border-radius:0 6px 6px 0; }
+@container (max-width:600px) {
+  #count-error-lab [role="group"] { grid-template-columns:repeat(2, minmax(0, 1fr)); gap:4px; margin:8px 0; }
+  #count-error-lab .ce-heading strong { font-size:16px; }
+  #count-error-lab :is(button, .ce-heading, .ce-meta, .ce-command code, .ce-lines code) { font-size:13px; }
+  #count-error-lab .ce-command, #count-error-lab .ce-lines div { padding:8px; gap:7px; }
+  #count-error-lab .ce-lines span { font-size:12px; padding:0 3px; }
+  #count-error-lab .ce-reason { font-size:14px; }
+}

@@ -54,9 +54,9 @@ struct dppd_config {
     uint16_t nb_queues;
     /** 每次 RX burst 最多接收多少个包，默认 32，范围 1～DPPD_MAX_BURST；不要求凑满才处理 */
     uint16_t burst_size;
-    /** 每个使用的 NUMA 节点创建多少个 mbuf 对象，默认 32768；这是对象数量，不是大页数量 */
+    /** 每个网口所在的 NUMA 节点建一个池，默认每池 32768 个 mbuf，同节点的网口共用 */
     uint32_t mbufs_per_socket;
-    /** 每个 lcore 的内存池本地缓存规模，单位为 mbuf 个数，默认 256，0 表示关闭缓存 */
+    /** 每个 lcore 的本地缓存大小，默认 256，设为 0 时关闭，缓存中的对象计入池总量 */
     uint16_t mbuf_cache;
     /** 控制台定期输出统计的间隔，单位毫秒，默认 1000 */
     uint32_t stats_period_ms;

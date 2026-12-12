@@ -1,0 +1,8 @@
+baseline-current exit=0 OK
+baseline-early exit=0 OK
+boundary-current exit=0 OK
+  gdb repeat slots=32 local=2/160 published=0/0
+  gdb flush bytes=128
+boundary-early exit=77 line 99: batch.count == capacity
+  gdb flush bytes=96
+  gdb repeat slots=1 local=1/96 published=1/64

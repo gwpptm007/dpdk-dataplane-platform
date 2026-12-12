@@ -1,0 +1,54 @@
+===booted===
+Linux dppd 6.1.0-50-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.176-1 (2026-07-02) x86_64 GNU/Linux
+MemTotal:        2014160 kB
+vCPUs=2
+gcc gcc (Debian 12.2.0-14+deb12u1) 12.2.0
+python3 Python 3.11.2
+meson 1.0.1
+ninja 1.11.1
+gdb GNU gdb (Debian 13.1-3) 13.1
+pkg-config 1.8.1
+libdpdk 22.11.11
+===meson===
+Build targets in project: 129
+    DPDK version: 22.11.11
+    buildtype   : debug
+===compile===
+[87/87] Linking target dppctl
+INFO: autodetecting backend as ninja
+INFO: calculating backend command to run: /usr/bin/ninja -C /opt/dpdk/build -j 2 dppd dppctl
+d1d07a6401760ce0456cebbe142a3c068301d6c2ec218fdf54d067b171d1ed0b  build/dppd
+35fba4abf4672dd651a3b20c0a599e0e61aa518896f5646d3f98fcb0627f51d3  build/dppctl
+dppctl   [30] .debug_info       PROGBITS         0000000000000000  0001e5b7
+dppd   [30] .debug_info       PROGBITS         0000000000000000  000e13f7
+ef03f2aa07f389ca6e16c6103483e93af128a6c387eb5c0fe01d7a1619136b97  app/dppctl/main.c
+737b57a62a5e58c37a31163f96f6e4c88b2476856a46e3bfe432d715aec5c3d7  lib/management/server.c
+e66427389107850843bb7ea3f4dba88e03321abc122304fcf36c145636df09f8  lib/control/control.c
+262aea882cccd5024f1d46e5c9fcfd1459c2b4e0f6e81badefd54dbd5d16a2b6  docs/learning/labs/run_linux_debug.py
+===unit===
+1/2 dppctl batch update arguments  OK              0.00s
+2/2 management protocol and socket OK              0.01s
+unit-exit=0
+===rule_status===
+PASS rule status rules=2: read-only, actual backend, batch timing, stale version, dirty/flush, replay, deletion, mbufs returned
+PASS rule status rules=4: read-only, actual backend, batch timing, stale version, dirty/flush, replay, deletion, mbufs returned
+rule_status-exit=0
+===gdb===
+acl-set id=20 port=9000 generation=1
+acl-set id=20 port=9001 generation=2
+request_id matched across client request, server and client response
+trace client id=20 expected=1
+trace server id=20 expected=1 current=2
+trace server status=-116
+trace client rc=0 status=-116
+dppctl: request failed: Stale file handle (-116)
+dppctl: count rule_id=20 expected_generation=1 does not match. Check the current generation with 'dppctl rule-status 20' (use the same --socket path)
+count exit=1
+rule-status rule=20 generation=2 count=yes
+trace server id=20 expected=2 current=2
+trace server status=0
+count rule=20 generation=2 hits=0 bytes=0
+dppd exit=0 socket=removed mbufs=1024/1024
+dppctl: transport failed: No such file or directory (-2)
+after shutdown exit=1
+gdb-exit=0

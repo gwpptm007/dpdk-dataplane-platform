@@ -52,6 +52,7 @@ enum dppd_recovery_evidence {
 
 /** 每次尝试都有不复用的编号，同一业务版本补偿重建时也必须重新登记 */
 struct dppd_recovery_attempt {
+    /** id 是本次尝试编号，rule_id 和 generation 标识被创建的对象，例如计数器 900/3 */
     uint64_t id, rule_id, generation;
     uint16_t port_id;
     enum dppd_recovery_phase phase;
@@ -65,7 +66,7 @@ struct dppd_recovery_attempt {
     /** v7 持久化对象种类和方向，旧格式只表示 FLOW，方向未知时不能猜成 ingress */
     enum dppd_recovery_object_kind kind;
     uint32_t domain;
-    /** FLOW 引用的共享对象精确身份，零值表示没有共享引用，不保存运行时引用数 */
+    /** 仅在规则引用共享计数器时填写，计数器自身的记录中两项均为 0 */
     uint64_t shared_id, shared_generation;
 };
 
@@ -99,6 +100,7 @@ struct dppd_recovery_port {
 /** 文件使用独立编码和校验和，不直接写出此 C 结构体，快照路径用于防止误配 */
 struct dppd_recovery_record {
     uint32_t format;
+    /** 恢复日志的版本，外部清理确认时用它核对记录是否已变更 */
     uint64_t revision;
     /** 已登记的网口数，对应 ports 数组 */
     uint32_t count;

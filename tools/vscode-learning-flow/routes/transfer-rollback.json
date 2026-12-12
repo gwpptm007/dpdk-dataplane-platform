@@ -1,0 +1,472 @@
+[
+  {
+    "id": "rb20-case-start",
+    "title": "从空表重做两条规则",
+    "summary": "这次使用默认端点 10 和 12",
+    "symbol": "failures()",
+    "detail": "每轮都重新取 make_spec 的默认输入。100 从 10 转到 12，101 从 12 转回 10。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "static void failures(void)",
+    "end": "reset_fake();"
+  },
+  {
+    "id": "rb20-case-mode",
+    "title": "三轮各改一个失败条件",
+    "summary": "序号从 0 开始",
+    "symbol": "fail_validate_at / fail_create_at",
+    "detail": "0 号场景让第二次校验失败。1 和 2 号场景让第二次创建失败，2 号额外让第一次删除失败。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "if (mode == 0)",
+    "end": "fake.fail_remove_at = 0;"
+  },
+  {
+    "id": "rb20-case-request",
+    "title": "带集合版本 0 一次提交",
+    "summary": "检查返回值和调用次数",
+    "symbol": "dppd_control_transfer()",
+    "detail": "三轮都没有登记成功的规则。后两轮校验、创建、删除的次数均为 2、2、1，返回值却不同。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "int expected_error = mode == 0 ? -ENOTSUP : mode == 1 ? -ENOSPC : -EUCLEAN;",
+    "end": "assert(fake.removed[0] == spec.first_rule_id);"
+  },
+  {
+    "id": "rb20-case-counter",
+    "title": "删除一次能说明什么",
+    "summary": "调用次数在返回错误前就增加",
+    "symbol": "fake_remove()",
+    "detail": "先记下删除请求和规则 ID。只有驱动接受删除才会清空句柄，失败的请求也计一次。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "static int fake_remove(struct dppd_flow_handle *handle, struct dppd_flow_error *error)",
+    "end": "return 0;"
+  },
+  {
+    "id": "rb20-case-diff",
+    "title": "用状态区分两次删除",
+    "summary": "关注 residual 和 last_error",
+    "symbol": "mode=1 / mode=2",
+    "detail": "mode 1 的残留数为 0。mode 2 同样调用了一次删除，却仍有一个对象需要清理。",
+    "file": "docs/learning/labs/transfer-failures-results.txt",
+    "start": "mode=1 transfer first_id=100 rc=-ENOSPC validated=2 created=2 removed=1",
+    "end": "mode=2 status state=RECONCILIATION_REQUIRED residual=1 last_error=-EBUSY records=0 generation=0"
+  },
+  {
+    "id": "rb20-validate-request",
+    "title": "找到两个方向的共同入口",
+    "summary": "同一批请求包含两个方向",
+    "symbol": "dppd_control_create_batch()",
+    "detail": "每个方向填一项请求，一起传给批量创建入口。驱动还没有收到创建调用。",
+    "file": "lib/control/transfer.c",
+    "start": "struct dppd_control_batch_create_request requests[DPPD_TRANSFER_MAX_EDGES] = {0};",
+    "end": "rc = dppd_control_create_batch(control, requests, next.count, created);"
+  },
+  {
+    "id": "rb20-validate-batch",
+    "title": "从公开函数进入批量处理",
+    "summary": "沿 requests 和 count 继续",
+    "symbol": "control_create_batch_impl()",
+    "detail": "此处的 count 为 2。先跟进去看两条规则怎样进入同一个事务。",
+    "file": "lib/control/control.c",
+    "start": "int dppd_control_create_batch(struct dppd_control_service *service,",
+    "end": "return finish_observed(service, observed, rc);"
+  },
+  {
+    "id": "rb20-validate-run",
+    "title": "按整批数量初始化事务",
+    "summary": "request_count 为 2",
+    "symbol": "dppd_transaction_run()",
+    "detail": "事务执行成功后才会登记规则。第一轮会在校验阶段直接返回。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_transaction_init(&transaction, transaction_id, items, request_count);",
+    "end": "rc = dppd_transaction_run(&transaction, &backends);"
+  },
+  {
+    "id": "rb20-validate-loop",
+    "title": "找到校验循环",
+    "summary": "100 通过后继续校验 101",
+    "symbol": "DPPD_TRANSACTION_VALIDATING",
+    "detail": "同一个循环先检查所有条目。某一条通过校验还不能创建它。",
+    "file": "lib/control/transaction.c",
+    "start": "transaction->state = DPPD_TRANSACTION_VALIDATING;",
+    "end": "rc = backend->validate(backend->context, item);"
+  },
+  {
+    "id": "rb20-validate-driver",
+    "title": "让反向规则校验失败",
+    "summary": "第二次校验返回 -ENOTSUP",
+    "symbol": "fake_validate()",
+    "detail": "后置加一先拿旧值比较。第一次旧值为 0，第二次为 1，正好命中失败条件。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "static int fake_validate(uint16_t port, const struct dppd_rule *rule, struct dppd_flow_error *error)",
+    "end": "return (int)fake.validations++ == fake.fail_validate_at ? -ENOTSUP : 0;"
+  },
+  {
+    "id": "rb20-validate-stop",
+    "title": "失败直接返回",
+    "summary": "准备循环还没有开始",
+    "symbol": "DPPD_RULE_STAGE_VALIDATE",
+    "detail": "事务记下失败下标和错误，随后 return。准备阶段在整个校验循环之后。",
+    "file": "lib/control/transaction.c",
+    "start": "transaction->failure_stage = DPPD_RULE_STAGE_VALIDATE;",
+    "end": "transaction->state = DPPD_TRANSACTION_PREPARING;"
+  },
+  {
+    "id": "rb20-validate-log",
+    "title": "确认没有创建和删除",
+    "summary": "只看到两次校验",
+    "symbol": "mode=0",
+    "detail": "这轮没有需要归还的槽位。最终状态为 READY，规则数与集合版本都为 0。",
+    "file": "docs/learning/labs/transfer-failures-results.txt",
+    "start": "mode=0 validate id=100",
+    "end": "mode=0 status state=READY residual=0 last_error=0 records=0 generation=0"
+  },
+  {
+    "id": "rb20-commit-prepare",
+    "title": "第二轮先为两条规则预留资源",
+    "summary": "回调把 token 写入当前条目",
+    "symbol": "backend->prepare()",
+    "detail": "这次整批通过校验。每个方向取得独立的 token，供创建和回滚时使用。",
+    "file": "lib/control/transaction.c",
+    "start": "rc = backend->prepare(backend->context, item, &item->backend_token);",
+    "end": "transaction->state = DPPD_TRANSACTION_COMMITTING;"
+  },
+  {
+    "id": "rb20-commit-slot",
+    "title": "看 token 具体指向哪里",
+    "summary": "本地槽位在调用创建之前已占用",
+    "symbol": "reserve_object()",
+    "detail": "这里保存 ID、版本和安装口，再把槽位地址作为 token 传出。创建失败时仍能找到它。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "object = reserve_object(backend, item->rule.id, item->rule.generation);",
+    "end": "*token = (uintptr_t)object;"
+  },
+  {
+    "id": "rb20-commit-create",
+    "title": "在驱动中制造第二次创建失败",
+    "summary": "两次请求只得到一个句柄",
+    "symbol": "fake_create()",
+    "detail": "先增加调用计数。第二次创建返回 -ENOSPC，尚未给 flow 赋值。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "static int fake_create(uint16_t port, const struct dppd_rule *rule, struct dppd_flow_handle *handle,",
+    "end": "handle->flow = (struct rte_flow *)(uintptr_t)(call + 1U);"
+  },
+  {
+    "id": "rb20-commit-error",
+    "title": "把失败条目也纳入回滚",
+    "summary": "i 为 1，已尝试提交两条",
+    "symbol": "rollback_items()",
+    "detail": "先保存创建错误，再调用 rollback_items。i 加 1 表示尝试次数，函数最后仍返回创建错误。",
+    "file": "lib/control/transaction.c",
+    "start": "rc = backend->commit(backend->context, item, item->backend_token);",
+    "end": "return rc;"
+  },
+  {
+    "id": "rb20-commit-reverse",
+    "title": "从最后一项倒着检查",
+    "summary": "先减一再读条目",
+    "symbol": "transaction->nb_items",
+    "detail": "这里从整批数量 2 起步。下标 1 对应 101，下标 0 对应 100。还未提交的条目也可能占有资源。",
+    "file": "lib/control/transaction.c",
+    "start": "static void rollback_items(struct dppd_transaction *transaction, const struct dppd_transaction_backends *backends,",
+    "end": "item = &transaction->items[i];"
+  },
+  {
+    "id": "rb20-commit-token",
+    "title": "为什么 101 没有被跳过",
+    "summary": "FAILED 但仍有 token",
+    "symbol": "item->backend_token",
+    "detail": "失败项没有 token 才会被跳过。101 已有本地槽位，因此要和已创建的 100 一样进入回滚回调。",
+    "file": "lib/control/transaction.c",
+    "start": "if (item->state != DPPD_TRANSACTION_ITEM_PREPARED && item->state != DPPD_TRANSACTION_ITEM_COMMITTED &&",
+    "end": "rc = backend->rollback(backend->context, item, item->backend_token, commit_was_attempted);"
+  },
+  {
+    "id": "rb20-remove-callback",
+    "title": "跟到网卡规则的回滚函数",
+    "summary": "从函数指针找到实际实现",
+    "symbol": "dppd_rte_flow_transaction_backend()",
+    "detail": "网卡操作表把 rollback 指向本文件的 transaction_rollback。事务把准备时的 token 传回。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "struct dppd_transaction_backend dppd_rte_flow_transaction_backend(struct dppd_rte_flow_backend *backend)",
+    "end": "return operations;"
+  },
+  {
+    "id": "rb20-remove-state",
+    "title": "根据实际资源选择清理方式",
+    "summary": "101 空句柄，100 已安装",
+    "symbol": "transaction_rollback()",
+    "detail": "101 只需归还槽位。100 还要调用驱动删除。即便创建报错，只要留下句柄也会尝试删除。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "static int transaction_rollback(void *context, const struct dppd_transaction_item *item, uintptr_t token,",
+    "end": "return rc;"
+  },
+  {
+    "id": "rb20-remove-driver",
+    "title": "请求驱动删除 100",
+    "summary": "先取得驱动结果",
+    "symbol": "remove_object()",
+    "detail": "驱动通过传入的句柄识别待删规则。删除返回错误时，调用者仍要保留本地槽位。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "static int remove_object(struct dppd_rte_flow_backend *backend, struct dppd_rte_flow_object *object,",
+    "end": "return rc;"
+  },
+  {
+    "id": "rb20-remove-slot",
+    "title": "删除成功后再归还槽位",
+    "summary": "去掉索引并清空对象",
+    "symbol": "release_object()",
+    "detail": "释放时要确认索引仍指向当前槽位，然后归还共享引用，清空对象并减少占用数。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "static int release_object(struct dppd_rte_flow_backend *backend, struct dppd_rte_flow_object *object)",
+    "end": "return 0;"
+  },
+  {
+    "id": "rb20-remove-proof",
+    "title": "对照两次回滚和一次删除",
+    "summary": "按顺序读 rollback 和 remove",
+    "symbol": "mode=1 rollback",
+    "detail": "101 的 installed 和 has_flow 都为 0。100 两项都为 1，下一行才出现唯一一次 remove。",
+    "file": "docs/learning/labs/transfer-failures-results.txt",
+    "start": "mode=1 rollback id=101 installed=0 has_flow=0",
+    "end": "mode=1 status state=READY residual=0 last_error=0 records=0 generation=0"
+  },
+  {
+    "id": "rb20-error-rollback",
+    "title": "第三轮让删除也失败",
+    "summary": "保留最早的撤销错误",
+    "symbol": "transaction->rollback_code",
+    "detail": "创建 101 的错误已经记在 failure_code。撤销 100 时另存错误码和下标，便于定位出错的另一条规则。",
+    "file": "lib/control/transaction.c",
+    "start": "rc = backend->rollback(backend->context, item, item->backend_token, commit_was_attempted);",
+    "end": "transaction->state = transaction->rollback_code == 0 ? DPPD_TRANSACTION_ROLLED_BACK : DPPD_TRANSACTION_FAILED;"
+  },
+  {
+    "id": "rb20-error-observe",
+    "title": "把两个下标还原成规则 ID",
+    "summary": "失败是 101，撤销失败是 100",
+    "symbol": "observe_transaction()",
+    "detail": "记录原错误时找到 101。记录撤销错误时用 rollback_item 单独取出 100。",
+    "file": "lib/control/control.c",
+    "start": "static void observe_transaction(struct dppd_control_service *service, const struct dppd_transaction *transaction)",
+    "end": "dppd_rule_observation_compensation(&service->observation, transaction->rollback_code, id);"
+  },
+  {
+    "id": "rb20-error-isolate",
+    "title": "批量创建对外返回什么",
+    "summary": "撤销失败才转为 -EUCLEAN",
+    "symbol": "control_create_batch_impl()",
+    "detail": "批量创建看到非零 rollback_code，将 -EBUSY 保存为恢复错误，标记需要清理，再向调用方返回 -EUCLEAN。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_transaction_init(&transaction, transaction_id, items, request_count);",
+    "end": "rc = -EUCLEAN;"
+  },
+  {
+    "id": "rb20-error-test",
+    "title": "用断言检查三个错误",
+    "summary": "原错误、撤销错误和对外返回值",
+    "symbol": "dppd_rule_failure_event",
+    "detail": "按失败阶段确认原因。mode 2 额外验证撤销失败对应规则 100，并且最后错误为 -EBUSY。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "const struct dppd_rule_failure_event *failure = &control.observation.metrics.last;",
+    "end": "assert(recovery.residual_objects == 1 && recovery.last_error == -EBUSY);"
+  },
+  {
+    "id": "rb20-error-trace",
+    "title": "并排读三条事件",
+    "summary": "一条事务记录，一条响应，一条状态",
+    "symbol": "mode=2 transaction",
+    "detail": "-ENOSPC 表示创建失败，-EBUSY 表示驱动未能删除，-EUCLEAN 表示调用方需要先处理残留。",
+    "file": "docs/learning/labs/transfer-failures-results.txt",
+    "start": "mode=2 transaction failed_id=101 error=-ENOSPC rollback_error=-EBUSY",
+    "end": "mode=2 status state=RECONCILIATION_REQUIRED residual=1 last_error=-EBUSY records=0 generation=0"
+  },
+  {
+    "id": "rb20-residual-record",
+    "title": "规则表为什么仍是空的",
+    "summary": "只有事务成功才登记",
+    "symbol": "dppd_rule_repository_apply()",
+    "detail": "出错后直接跳到 cleanup。这里的登记循环没有运行，规则数和集合版本仍为 0。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_rule_repository_apply(&service->rules, &items[i].rule, 0, &repository_result);",
+    "end": "repository_result.generation != items[i].rule.generation) {"
+  },
+  {
+    "id": "rb20-residual-status",
+    "title": "恢复状态从哪里取数",
+    "summary": "槽位数加共享计数对象数",
+    "symbol": "dppd_control_recovery_status()",
+    "detail": "这里统计进程仍持有的对象。本例没有共享计数对象，剩下的一个来自网卡规则槽位。",
+    "file": "lib/control/control.c",
+    "start": "void dppd_control_recovery_status(const struct dppd_control_service *service,",
+    "end": "status->last_error = service->recovery_last_error;"
+  },
+  {
+    "id": "rb20-residual-handle",
+    "title": "用 ID 和版本确认剩下谁",
+    "summary": "100 的第 1 版仍有句柄",
+    "symbol": "dppd_rte_flow_backend_find_version()",
+    "detail": "确认 100 还在，再换成新的起始 ID 200。接下来对同一个新请求先规划再尝试安装。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "assert(dppd_rte_flow_backend_find_version(&control.rte_flow, spec.first_rule_id, 1) != NULL);",
+    "end": "assert(fake.creates == creates && fake.validations == validates);"
+  },
+  {
+    "id": "rb20-residual-plan",
+    "title": "验证只规划仍然可用",
+    "summary": "检查两个方向及驱动次数",
+    "symbol": "check_isolated_plan()",
+    "detail": "先取得计划，核对入口和动作，再确认校验、创建、删除次数都没变。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "static void check_isolated_plan(struct dppd_control_service *control, const struct dppd_transfer_spec *spec)",
+    "end": "assert(fake.validations == validations && fake.creates == creates && fake.removes == removes);"
+  },
+  {
+    "id": "rb20-residual-gate",
+    "title": "找到拒绝安装的分支",
+    "summary": "条件里同时检查 apply 和恢复状态",
+    "symbol": "dppd_control_transfer()",
+    "detail": "只规划会继续检查规则。申请安装时，恢复状态只要不是 READY 就在这里返回 -EUCLEAN。",
+    "file": "lib/control/transfer.c",
+    "start": "if (apply && control->recovery_state != DPPD_CONTROL_RECOVERY_READY)",
+    "end": "return fail(-EUCLEAN, \"recovery isolation blocks transfer installation\", message, message_size);"
+  },
+  {
+    "id": "rb20-residual-log",
+    "title": "检查相同的 ID 200",
+    "summary": "得到两个方向，安装仍被拒绝",
+    "symbol": "mode=2 plan",
+    "detail": "计划有两项，集合版本仍是 0。安装返回错误，驱动的调用次数没有增加。",
+    "file": "docs/learning/labs/transfer-failures-results.txt",
+    "start": "mode=2 plan first_id=200 edges=2 generation=0 state=RECONCILIATION_REQUIRED",
+    "end": "mode=2 transfer first_id=200 rc=-EUCLEAN validated=2 created=2 removed=1"
+  },
+  {
+    "id": "rb20-retry-test",
+    "title": "重试删除原来的 100",
+    "summary": "第二次删除对应同一规则 ID",
+    "symbol": "dppd_control_reconciliation_retry()",
+    "detail": "第一次删除报忙时保留了对象。测试直接请求重试，随后检查第二次删除的 ID 和剩余对象数。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "assert(dppd_control_reconciliation_retry(&control) == 0);",
+    "end": "assert(recovery.last_error == 0 && dppd_rte_flow_backend_find_version(&control.rte_flow, 100, 1) == NULL);"
+  },
+  {
+    "id": "rb20-retry-server",
+    "title": "实际运行时从管理请求进入",
+    "summary": "两种入口汇合到同一函数",
+    "symbol": "DPPD_MANAGEMENT_RECOVERY_RETRY",
+    "detail": "状态查询只读恢复信息。清理请求先调用重试函数，再把新的状态写进响应。",
+    "file": "lib/management/server.c",
+    "start": "case DPPD_MANAGEMENT_RECOVERY_STATUS:",
+    "end": "rc = dppd_control_reconciliation_retry(control);"
+  },
+  {
+    "id": "rb20-retry-call",
+    "title": "找到控制层的清理入口",
+    "summary": "调用 control_reconcile_impl",
+    "symbol": "dppd_control_reconciliation_retry()",
+    "detail": "管理请求和本章单测都会进入这里。开始和结束时记录操作，中间的函数负责检查状态和清理。",
+    "file": "lib/control/control.c",
+    "start": "int dppd_control_reconciliation_retry(struct dppd_control_service *service)",
+    "end": "return finish_observed(service, observed, rc);"
+  },
+  {
+    "id": "rb20-retry-guard",
+    "title": "判断是否还能再清理",
+    "summary": "已清理完成时返回 -EALREADY",
+    "symbol": "control_reconcile_impl()",
+    "detail": "存在复位计划时交给复位流程。普通状态或已等待重启时，重复请求不会再调用驱动。",
+    "file": "lib/control/control.c",
+    "start": "static int control_reconcile_impl(struct dppd_control_service *service)",
+    "end": "rc = dppd_rte_flow_backend_reconcile(&service->rte_flow, &residual_objects);"
+  },
+  {
+    "id": "rb20-retry-walk",
+    "title": "扫描所有占用的槽位",
+    "summary": "先删除规则，再清理共享对象",
+    "symbol": "dppd_rte_flow_backend_reconcile()",
+    "detail": "本例只剩 100。驱动第二次接受删除，槽位归还后，规则与共享对象的总数变为 0。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "* 未提交的规则也可能留下网卡句柄，因此扫描全部已占用槽位",
+    "end": "return first_error;"
+  },
+  {
+    "id": "rb20-retry-result",
+    "title": "确认没有残留后等待重启",
+    "summary": "清理返回 0 仍需重新加载配置",
+    "symbol": "DPPD_CONTROL_RECOVERY_RESTART_REQUIRED",
+    "detail": "有残留或清理错误就继续隔离。完全清除后重置错误，等待进程重启。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_rte_flow_backend_reconcile(&service->rte_flow, &residual_objects);",
+    "end": "return 0;"
+  },
+  {
+    "id": "rb20-retry-proof",
+    "title": "清理完成后再试同一请求",
+    "summary": "仍可规划，仍拒绝安装",
+    "symbol": "recovery.state",
+    "detail": "100 的句柄已消失。申请安装 200 仍失败，重复请求清理返回 -EALREADY，驱动没有收到第三次删除。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "assert(recovery.state == DPPD_CONTROL_RECOVERY_RESTART_REQUIRED && recovery.residual_objects == 0);",
+    "end": "assert(fake.creates == creates && fake.validations == validates && fake.removes == 2);"
+  },
+  {
+    "id": "rb20-retry-process",
+    "title": "从单测接回在线主循环",
+    "summary": "停下 worker，清理后退出",
+    "symbol": "main()",
+    "detail": "主进程在非 READY 状态下停止 worker。发现 RESTART_REQUIRED 后跳出循环，等待外部重新启动。这个过程不在本章单测里。",
+    "file": "app/dppd/main.c",
+    "start": "if (control.recovery_state != DPPD_CONTROL_RECOVERY_READY) {",
+    "end": "loop_error = -EUCLEAN;"
+  },
+  {
+    "id": "rb20-trace-scope",
+    "title": "限定断点记录范围",
+    "summary": "只跟踪 failures 中的调用",
+    "symbol": "commands()",
+    "detail": "每轮 reset_fake 前记录 mode，退出这轮前停止记录。单测中的其余场景照常执行。",
+    "file": "docs/learning/labs/run_transfer_failures.py",
+    "start": "watch(location(TEST, \"static void failures\", \"reset_fake();\"), \"set $m = mode\")",
+    "end": "event(\"fake_remove\", \"remove id=%llu attempt=%u\", \"handle->rule_id\", \"fake.removes + 1\")"
+  },
+  {
+    "id": "rb20-trace-observe",
+    "title": "区分事务错误与返回值",
+    "summary": "从不同调用位置采集证据",
+    "symbol": "observe_transaction / fail",
+    "detail": "事务内记录原始错误和撤销错误。transfer 返回时再取实际响应，状态查询时读取当前持有的对象数。",
+    "file": "docs/learning/labs/run_transfer_failures.py",
+    "start": "event(\"control.c:observe_transaction\", \"transaction failed_id=%llu error=%d rollback_error=%d\",",
+    "end": "event(retry, \"retry rc=%d removed=%u\", \"rc\", \"fake.removes\")"
+  },
+  {
+    "id": "rb20-trace-check",
+    "title": "核对整份输出",
+    "summary": "有任一事件不同就报告差异",
+    "symbol": "run()",
+    "detail": "先完成模拟驱动单测，再逐行比较实际事件和参考文件。即使最终对象数相同，顺序变化也会被发现。",
+    "file": "docs/learning/labs/run_transfer_failures.py",
+    "start": "if __name__ == \"__main__\":",
+    "end": "sys.exit(\"\\n\".join(unified_diff(expected, events, \"expected\", \"actual\", lineterm=\"\")))"
+  },
+  {
+    "id": "rb20-trace-final",
+    "title": "从首次失败读到重复清理",
+    "summary": "第 16 到 33 行是第三轮",
+    "symbol": "mode=2",
+    "detail": "先回滚两条，再重试一次删除。对照两次 plan 和两次 retry，确认清理成功仍未恢复写入。",
+    "file": "docs/learning/labs/transfer-failures-results.txt",
+    "start": "mode=2 validate id=100",
+    "end": "mode=2 retry rc=-EALREADY removed=2"
+  },
+  {
+    "id": "rb20-trace-next",
+    "title": "下一步看谁重新拉起进程",
+    "summary": "从单测切到进程级集成测试",
+    "symbol": "run_case()",
+    "detail": "集成测试改用已安装的 700 和 701。外层循环启动两个进程，第一轮制造故障，第二轮检查已保存的规则。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "for replay in (False, True):",
+    "end": "rule = fields(ctl(\"get\", rule_id).splitlines()[0])"
+  }
+]

@@ -10,7 +10,7 @@
 
 struct rte_flow_action_handle;
 
-/** 多条规则可引用同一个共享计数器；这里只保存创建配置，重启后重新创建并从零计数 */
+/** 多条规则可共用一个计数器，快照保存以下四项，重启后重新计数 */
 struct dppd_shared_count_spec {
     /** 共享计数器 ID，供规则的 SHARED_COUNT 动作引用 */
     uint64_t id;
@@ -22,7 +22,7 @@ struct dppd_shared_count_spec {
     enum dppd_rule_domain domain;
 };
 
-/** 已分配对象的完整身份；创建请求和同批待解析引用有各自的零代次语义 */
+/** 校验已分配版本的计数器配置，新建请求中的版本 0 还不能用于安装 */
 static inline bool dppd_shared_count_spec_valid(const struct dppd_shared_count_spec *spec)
 {
     return spec != NULL && spec->id != 0 && spec->id != UINT64_MAX && spec->generation != 0 &&

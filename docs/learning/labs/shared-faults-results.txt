@@ -1,0 +1,41 @@
+mode=0 driver=skipped handle=no
+create rc=-EIO objects=0 get=-ENOENT memory=none
+fini rc=0 destroys=0 objects=0 memory=none remove_error=0
+clean rc=-EUCLEAN faulted=1 fail_sync=2 sync_calls=2
+reopen ports=1 attempts=1 phase=intent
+ack rc=0 ports=0 attempts=0
+mode=1 driver=0 handle=yes
+create rc=-EUCLEAN objects=1 get=-EUCLEAN memory=intent
+fini rc=0 destroys=1 objects=0 memory=intent remove_error=0
+clean rc=-EUCLEAN faulted=1 fail_sync=3 sync_calls=3
+reopen ports=1 attempts=1 phase=created
+ack rc=0 ports=0 attempts=0
+mode=2 driver=-ENOSPC handle=no
+create rc=-ENOSPC objects=0 get=-ENOENT memory=create-failed
+fini rc=0 destroys=0 objects=0 memory=create-failed remove_error=0
+clean rc=-EUCLEAN faulted=0 fail_sync=0 sync_calls=3
+reopen ports=1 attempts=1 phase=create-failed
+ack rc=0 ports=0 attempts=0
+mode=3 driver=-ENOSPC handle=yes
+create rc=-EUCLEAN objects=1 get=-EUCLEAN memory=create-failed
+fini rc=0 destroys=1 objects=0 memory=removed remove_error=0
+clean rc=0 faulted=0 fail_sync=0 sync_calls=5
+reopen ports=0 attempts=0 phase=none
+mode=4 driver=0 handle=no
+create rc=-EUCLEAN objects=1 get=-EUCLEAN memory=created
+fini rc=-EUCLEAN destroys=0 objects=1 memory=created remove_error=0
+clean rc=-EUCLEAN faulted=0 fail_sync=0 sync_calls=3
+reopen ports=1 attempts=1 phase=created
+ack rc=0 ports=0 attempts=0
+mode=5 driver=0 handle=yes
+create rc=0 objects=1 get=0 memory=created
+fini rc=-EBUSY destroys=1 objects=1 memory=created remove_error=-EBUSY
+fini rc=0 destroys=2 objects=0 memory=removed remove_error=0
+clean rc=0 faulted=0 fail_sync=0 sync_calls=6
+reopen ports=0 attempts=0 phase=none
+mode=6 driver=0 handle=yes
+create rc=0 objects=1 get=0 memory=created
+fini rc=0 destroys=1 objects=0 memory=created remove_error=0
+clean rc=-EUCLEAN faulted=1 fail_sync=4 sync_calls=4
+reopen ports=1 attempts=1 phase=removed
+ack rc=0 ports=0 attempts=0

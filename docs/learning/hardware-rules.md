@@ -2,17 +2,17 @@
 
 ## 6.1 项目规则怎样转成 DPDK 硬件规则
 
-5.4 讲到网口恢复后，`recover_plan()` 让规则事务重新安装计划里的规则。安装一条普通规则时，`transaction_commit()` 用 `item->plan.install_port_id` 指定网口，把 `&item->rule` 交给 `dppd_flow_create()`。它再进入 `flow_create()`，校验规则后用栈上的 `compiled` 接收转换结果。 [复位重建调用事务](../../lib/control/reset.c#L348) · [提交时调用创建函数](../../lib/offload/rte_flow_backend.c#L466) · [普通创建入口](../../lib/offload/rte_flow.c#L320) · [转换调用处](../../lib/offload/rte_flow.c#L288)
+5.4 讲到网口恢复后，`recover_plan()` 让规则事务重新安装计划里的规则。安装一条普通规则时，`transaction_commit()` 用 `item->plan.install_port_id` 指定网口，把 `&item->rule` 交给 `dppd_flow_create()`。它再进入 `flow_create()`，校验规则后用栈上的 `compiled` 接收转换结果。 [复位重建调用事务](../../lib/control/reset.c#L348) · [提交时调用创建函数](../../lib/offload/rte_flow_backend.c#L474) · [普通创建入口](../../lib/offload/rte_flow.c#L321) · [转换调用处](../../lib/offload/rte_flow.c#L289)
 
 ### 跟着一条 UDP 9000 规则看转换结果
 
-假设规则装在网口 0，匹配入方向的 IPv4/UDP 报文，目的端口为 9000 就丢弃。`dppd_compile_flow(&rule, NULL, &compiled)` 生成三部分。`NULL` 表示这条规则没有需要绑定的共享计数句柄。网口号 0 由 `flow_create()` 单独传给 DPDK。 [dppd_compile_flow](../../lib/offload/rte_flow.c#L146) · [rte_flow_create 调用处](../../lib/offload/rte_flow.c#L295)
+假设规则装在网口 0，匹配入方向的 IPv4/UDP 报文，目的端口为 9000 就丢弃。`dppd_compile_flow(&rule, NULL, &compiled)` 生成三部分。`NULL` 表示这条规则没有需要绑定的共享计数句柄。网口号 0 由 `flow_create()` 单独传给 DPDK。 [dppd_compile_flow](../../lib/offload/rte_flow.c#L146) · [rte_flow_create 调用处](../../lib/offload/rte_flow.c#L296)
 
 | 项目规则中的信息 | 转换结果 | 对应源码 |
 | --- | --- | --- |
 | 分组、优先级、入方向 | `attr` 保存原有的组号和优先级，设置 `ingress = 1` | [填写 attr](../../lib/offload/rte_flow.c#L158) |
 | 以太网 → IPv4 → UDP 目的端口 9000 | `pattern[]` 依次填写 `ETH`、`IPV4`、`UDP`、`END` | [转换匹配条件](../../lib/offload/rte_flow.c#L172) |
-| 丢弃 | `actions[]` 填写 `DROP`、`END`。`DROP` 的 `conf` 为 `NULL` | [转换 DROP](../../lib/offload/rte_flow.c#L94) · [追加动作 END](../../lib/offload/rte_flow.c#L184) |
+| 丢弃 | `actions[]` 填写 `DROP`、`END`。`DROP` 的 `conf` 为 `NULL` | [转换 DROP](../../lib/offload/rte_flow.c#L94) · [追加动作 END](../../lib/offload/rte_flow.c#L185) |
 
 在这个例子里 `nb_matches = 3`、`nb_actions = 1`，所以分别把 `END` 写在 `pattern[3]` 和 `actions[1]`。调用 DPDK 时传的是两个数组的起始地址，`END` 告诉驱动在哪里读完。 [匹配列表的 END](../../lib/offload/rte_flow.c#L177) · [DPDK Generic flow API](https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html)
 
@@ -32,11 +32,11 @@ pattern[2]
 
 `spec` 保存要匹配的值，`mask` 选出要比较的位。目的端口掩码 `0xffff` 要求 16 位全部相等，源端口掩码为 0 允许任意源端口。`htons(9000)` 表示规则中已保存的网络字节序值，`compile_match()` 直接复制。 [UDP 转换分支](../../lib/offload/rte_flow.c#L56)
 
-`spec` 和 `mask` 指向 `flow_create()` 的局部变量 `compiled` 内部。`dppd_compile_flow()` 返回后，`flow_create()` 继续运行，这些地址仍有效。转换返回 `0` 表示数据已填好，这条同步路径随后调用 `rte_flow_create()`，成功取得 `struct rte_flow *` 才记入 `handle->flow`。 [临时结构定义](../../lib/offload/compiled_flow.h#L11) · [调用驱动及保存句柄](../../lib/offload/rte_flow.c#L295)
+`spec` 和 `mask` 指向 `flow_create()` 的局部变量 `compiled` 内部。`dppd_compile_flow()` 返回后，`flow_create()` 继续运行，这些地址仍有效。转换返回 `0` 表示数据已填好，这条同步路径随后调用 `rte_flow_create()`，成功取得 `struct rte_flow *` 才记入 `handle->flow`。 [临时结构定义](../../lib/offload/compiled_flow.h#L11) · [调用驱动及保存句柄](../../lib/offload/rte_flow.c#L296)
 
 ## 6.2 网卡驱动怎样校验和创建规则
 
-继续用网口 0 的 UDP 9000 丢弃规则。6.1 在事务的 `commit` 阶段看了 `flow_create()` 内部怎样填写规则描述。现在往前补一段，看看同一条规则在 `validate` 阶段怎样先交给驱动检查。 [事务调用 validate](../../lib/control/transaction.c#L155) · [事务调用 commit](../../lib/control/transaction.c#L210)
+继续用网口 0 的 UDP 9000 丢弃规则。6.1 在事务的 `commit` 阶段看了 `flow_create()` 内部怎样填写规则描述。现在往前补一段，看看同一条规则在 `validate` 阶段怎样先交给驱动检查。 [事务调用 validate](../../lib/control/transaction.c#L150) · [事务调用 commit](../../lib/control/transaction.c#L202)
 
 ```text
 事务 validate → flow_validate → 转换规则 → rte_flow_validate → 0 或负错误码
@@ -44,22 +44,22 @@ pattern[2]
 事务 commit   → flow_create   → 转换规则 → rte_flow_create   → 句柄或 NULL
 ```
 
-`flow_validate()` 里有两个检查。`validate_rule()` 先检查项目规则的字段及执行策略。转换成 `attr`、`pattern[]` 和 `actions[]` 后，`rte_flow_validate()` 再问网口 0 的驱动能否接受这组条件和动作。驱动返回 `0` 时规则尚未安装，事务可以继续 `prepare`。如果驱动拒绝，比如返回 `-ENOTSUP`，事务在 `validate` 阶段直接返回。 [检查项目规则](../../lib/offload/rte_flow.c#L189) · [询问驱动](../../lib/offload/rte_flow.c#L261) · [校验失败返回](../../lib/control/transaction.c#L155) · [DPDK 校验接口](https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html#validation)
+`flow_validate()` 里有两个检查。`validate_rule()` 先检查项目规则的字段及执行策略。转换成 `attr`、`pattern[]` 和 `actions[]` 后，`rte_flow_validate()` 再问网口 0 的驱动能否接受这组条件和动作。驱动返回 `0` 时规则尚未安装，事务可以继续 `prepare`。如果驱动拒绝，比如返回 `-ENOTSUP`，事务在 `validate` 阶段直接返回。 [检查项目规则](../../lib/offload/rte_flow.c#L190) · [询问驱动](../../lib/offload/rte_flow.c#L262) · [校验失败返回](../../lib/control/transaction.c#L150) · [DPDK 校验接口](https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html#validation)
 
-`flow_validate()` 与 `flow_create()` 各有一个局部 `compiled`。校验函数返回后，第一个 `compiled` 的生命周期结束。创建函数用同一个 `rule` 重新生成一份描述，再交给 `rte_flow_create()` 执行安装。 [校验时转换](../../lib/offload/rte_flow.c#L254) · [创建时转换](../../lib/offload/rte_flow.c#L288)
+`flow_validate()` 与 `flow_create()` 各有一个局部 `compiled`。校验函数返回后，第一个 `compiled` 的生命周期结束。创建函数用同一个 `rule` 重新生成一份描述，再交给 `rte_flow_create()` 执行安装。 [校验时转换](../../lib/offload/rte_flow.c#L255) · [创建时转换](../../lib/offload/rte_flow.c#L289)
 
 | `rte_flow_create()` 返回 | 项目接下来做什么 |
 | --- | --- |
 | 有效的 `struct rte_flow *` | 保存到 `handle->flow`，同时记下规则 ID、版本和网口号。以后删除时会把 `port_id` 和这个句柄交回驱动 |
 | `NULL` | 用 `rte_errno` 生成负错误码。比如 `ENOSPC` 转成 `-ENOSPC`。如果没有错误码，返回 `-EIO`。有驱动错误文字时一并保存 |
 
-仓库里的接口测试模拟了两个分支。驱动拒绝校验后，创建次数保持原值。校验通过、创建返回 `ENOSPC` 时，项目仍返回 `-ENOSPC`，输出句柄为空。 [驱动调用结果](../../lib/offload/rte_flow.c#L295) · [删除时使用的句柄](../../lib/offload/rte_flow.c#L377) · [测试断言](../../tests/unit/test_flow_contract.c#L251) · [DPDK 创建接口](https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html#creation)
+仓库里的接口测试模拟了两个分支。驱动拒绝校验后，创建次数保持原值。校验通过、创建返回 `ENOSPC` 时，项目仍返回 `-ENOSPC`，输出句柄为空。 [驱动调用结果](../../lib/offload/rte_flow.c#L296) · [删除时使用的句柄](../../lib/offload/rte_flow.c#L378) · [测试断言](../../tests/unit/test_flow_contract.c#L251) · [DPDK 创建接口](https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html#creation)
 
-这条正式安装路径会调用驱动重新校验。下一节看管理端单独查询支持情况的入口 `dppd_control_probe_rule()`，以及它何时可以复用上次的驱动答复。 [正式校验](../../lib/offload/rte_flow_backend.c#L342) · [能力探测入口](../../lib/control/control.c#L403)
+这条正式安装路径会调用驱动重新校验。下一节看管理端单独查询支持情况的入口 `dppd_control_probe_rule()`，以及它何时可以复用上次的驱动答复。 [正式校验](../../lib/offload/rte_flow_backend.c#L350) · [能力探测入口](../../lib/control/control.c#L402)
 
 ## 6.3 怎样查询驱动支持情况
 
-6.2 的校验是事务里的一个阶段。这里沿用同样的 UDP 9000 丢弃条件，从管理命令 `probe-filter` 单独询问网口 0 的驱动。它把端口、规则和 `refresh` 放进 `CAPABILITY_PROBE` 请求。服务端进入 `dppd_control_probe_rule()`，检查端口和规则，随后把规则副本交给探测缓存。 [构造探测请求](../../app/dppctl/main.c#L1027) · [服务端分发](../../lib/management/server.c#L612) · [调用缓存查询](../../lib/control/control.c#L435)
+6.2 的校验是事务里的一个阶段。这里沿用同样的 UDP 9000 丢弃条件，从管理命令 `probe-filter` 单独询问网口 0 的驱动。它把端口、规则和 `refresh` 放进 `CAPABILITY_PROBE` 请求。服务端进入 `dppd_control_probe_rule()`，检查端口和规则，随后把规则副本交给探测缓存。 [构造探测请求](../../app/dppctl/main.c#L1018) · [服务端分发](../../lib/management/server.c#L637) · [调用缓存查询](../../lib/control/control.c#L434)
 
 ```text
 dppctl probe-filter 20 0 udp any any any 9000 drop
@@ -69,7 +69,7 @@ dppctl probe-filter 20 0 udp any any any 9000 drop
                     └─────────────────────────── 规则 ID
 ```
 
-第一次查询时，假设驱动返回 `0`，输出会是 `hardware=supported cached=no`。5 秒内再发同一个查询，如果网口的 `epoch` 没变，就返回 `cached=yes`。命令尾部加 `refresh` 会重新问驱动，即使之前的答复仍在有效期内。 [缓存过期时间](../../include/dppd/capability.h#L11) · [缓存命中条件](../../lib/offload/capability.c#L230) · [CLI 输出字段](../../app/dppctl/main.c#L1802)
+第一次查询时，假设驱动返回 `0`，输出会是 `hardware=supported cached=no`。5 秒内再发同一个查询，如果网口的 `epoch` 没变，就返回 `cached=yes`。命令尾部加 `refresh` 会重新问驱动，即使之前的答复仍在有效期内。 [缓存过期时间](../../include/dppd/capability.h#L11) · [缓存命中条件](../../lib/offload/capability.c#L230) · [CLI 输出字段](../../app/dppctl/main.c#L1795)
 
 ```text
 有相同规则的有效答复，epoch 相同且未要求刷新
@@ -81,9 +81,9 @@ dppctl probe-filter 20 0 udp any any any 9000 drop
   → 设备忙等临时错误只返回给本次查询
 ```
 
-`dppd_flow_probe_cache_query()` 返回 `0` 表示查询已完成。能不能支持要看 `result->status`，驱动原始返回值在 `result->validation_code`。例如，驱动返回 `-ENOTSUP`，本次查询仍可成功完成，结果是 `hardware=unsupported`。正式安装会再问驱动。进入创建操作前，项目会清掉已登记网口的旧探测答复，因为同一设备上的规则可能共享资源。 [查询返回字段](../../lib/offload/capability.c#L242) · [写入缓存的条件](../../lib/offload/capability.c#L254) · [正式安装重新校验](../../lib/offload/rte_flow_backend.c#L342) · [创建前清理缓存](../../lib/offload/rte_flow_backend.c#L454)
+`dppd_flow_probe_cache_query()` 返回 `0` 表示查询已完成。能不能支持要看 `result->status`，驱动原始返回值在 `result->validation_code`。例如，驱动返回 `-ENOTSUP`，本次查询仍可成功完成，结果是 `hardware=unsupported`。正式安装会再问驱动。进入创建操作前，项目会清掉已登记网口的旧探测答复，因为同一设备上的规则可能共享资源。 [查询返回字段](../../lib/offload/capability.c#L242) · [写入缓存的条件](../../lib/offload/capability.c#L254) · [正式安装重新校验](../../lib/offload/rte_flow_backend.c#L350) · [创建前清理缓存](../../lib/offload/rte_flow_backend.c#L462)
 
-下一节接回 5.4 的共享计数重建，沿 `dppd_flow_create_bound()` 看规则怎样引用已经创建的计数器句柄。 [带共享计数的创建入口](../../lib/offload/rte_flow.c#L333)
+下一节接回 5.4 的共享计数重建，沿 `dppd_flow_create_bound()` 看规则怎样引用已经创建的计数器句柄。 [带共享计数的创建入口](../../lib/offload/rte_flow.c#L334)
 
 ## 6.4 硬件规则怎样绑定共享计数器
 
@@ -100,19 +100,19 @@ dppctl probe-filter 20 0 udp any any any 9000 drop
 
 ### 从规则里的 ID 找到句柄
 
-`resolve_shared()` 按 ID 找对象，再核对版本、句柄有效性、网口和方向。找不到 ID 返回 `-ENOENT`，版本变了返回 `-ESTALE`，网口或方向不符返回 `-EXDEV`。检查通过才把 `shared->handle.opaque` 放入 `binding.actions[i]`。这里 `i` 是规则的动作下标，所以例子中用的是 `[0]`。 [查找并核对计数器](../../lib/offload/rte_flow_backend.c#L223) · [动作与句柄对应的结构体](../../include/dppd/shared_count.h#L54)
+`resolve_shared()` 按 ID 找对象，再核对版本、句柄有效性、网口和方向。找不到 ID 返回 `-ENOENT`，版本变了返回 `-ESTALE`，网口或方向不符返回 `-EXDEV`。检查通过才把 `shared->handle.opaque` 放入 `binding.actions[i]`。这里 `i` 是规则的动作下标，所以例子中用的是 `[0]`。 [查找并核对计数器](../../lib/offload/rte_flow_backend.c#L231) · [动作与句柄对应的结构体](../../include/dppd/shared_count.h#L54)
 
 ### 提交时怎样用这份绑定
 
-`validate` 借用句柄来检查规则。`prepare` 把 `binding` 保存到预留的规则槽位，把共享对象记录到 `shared_refs[0]`，并将对象的 `references` 加一。两条规则各占一个引用，所以 `references = 2` 表示有两个规则引用这个计数器。收包命中后累计的包数与字节数保存在驱动计数器中。 [校验时取得句柄](../../lib/offload/rte_flow_backend.c#L347) · [准备时登记引用](../../lib/offload/rte_flow_backend.c#L402)
+`validate` 借用句柄来检查规则。`prepare` 把 `binding` 保存到预留的规则槽位，把共享对象记录到 `shared_refs[0]`，并将对象的 `references` 加一。两条规则各占一个引用，所以 `references = 2` 表示有两个规则引用这个计数器。收包命中后累计的包数与字节数保存在驱动计数器中。 [校验时取得句柄](../../lib/offload/rte_flow_backend.c#L355) · [准备时登记引用](../../lib/offload/rte_flow_backend.c#L410)
 
-`commit` 走 `create_bound`，把 `&object->binding` 一起交给 `flow_create()`。编译到 `SHARED_COUNT` 时，DPDK 动作类型填成 `INDIRECT`，`conf` 直接填 `binding.actions[0]`。每条规则创建后各自获得一个 `struct rte_flow *`，两条规则的 `INDIRECT.conf` 则指向同一个 `struct rte_flow_action_handle *`。 [提交绑定](../../lib/offload/rte_flow_backend.c#L457) · [转换 INDIRECT 动作](../../lib/offload/rte_flow.c#L119) · [DPDK INDIRECT 动作](https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html#action-indirect)
+`commit` 走 `create_bound`，把 `&object->binding` 一起交给 `flow_create()`。编译到 `SHARED_COUNT` 时，DPDK 动作类型填成 `INDIRECT`，`conf` 直接填 `binding.actions[0]`。每条规则创建后各自获得一个 `struct rte_flow *`，两条规则的 `INDIRECT.conf` 则指向同一个 `struct rte_flow_action_handle *`。 [提交绑定](../../lib/offload/rte_flow_backend.c#L465) · [转换 INDIRECT 动作](../../lib/offload/rte_flow.c#L119) · [DPDK INDIRECT 动作](https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html#action-indirect)
 
 下一节从 `shared-count-query` 看怎样读取这个驱动句柄的包数与字节数，以及规则删除后什么时候可以销毁计数器。 [查询驱动计数器](../../lib/offload/shared_count.c#L56)
 
 ## 6.5 共享计数器怎样查询和删除
 
-6.4 里，规则 10 和 20 的计数动作都指向计数器 100。现在用 `dppctl shared-count-query 100 any` 看它当前的累计值。`any` 让查询选择该 ID 当前的版本，控制面拿到对象后用它的确切版本继续查询驱动。 [管理请求分发](../../lib/management/server.c#L432) · [控制面查询](../../lib/control/control.c#L197)
+6.4 里，规则 10 和 20 的计数动作都指向计数器 100。现在用 `dppctl shared-count-query 100 any` 看它当前的累计值。`any` 让查询选择该 ID 当前的版本，控制面拿到对象后用它的确切版本继续查询驱动。 [管理请求分发](../../lib/management/server.c#L464) · [控制面查询](../../lib/control/control.c#L198)
 
 ```text
 计数器 100 的查询结果
@@ -121,7 +121,7 @@ dppctl probe-filter 20 0 udp any any any 9000 drop
   └─ bytes = 126      驱动报告累计 126 字节（举例）
 ```
 
-控制面先读本地对象和引用数，再用网口号和 `opaque` 调用 `rte_flow_action_handle_query()`。驱动用 `hits_set` 和 `bytes_set` 表示两个值是否有效。两个标志都置位时才写出计数，缺任何一项返回 `-ENODATA`。查询结构的 `reset` 保持为 0，因此查询后计数继续累积。 [本地引用数](../../lib/offload/rte_flow_backend.c#L957) · [读取驱动累计值](../../lib/offload/shared_count.c#L56) · [CLI 输出](../../app/dppctl/main.c#L1671) · [DPDK 计数查询字段](https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html#action-count)
+控制面先读本地对象和引用数，再用网口号和 `opaque` 调用 `rte_flow_action_handle_query()`。驱动用 `hits_set` 和 `bytes_set` 表示两个值是否有效。两个标志都置位时才写出计数，缺任何一项返回 `-ENODATA`。查询结构的 `reset` 保持为 0，因此查询后计数继续累积。 [本地引用数](../../lib/offload/rte_flow_backend.c#L974) · [读取驱动累计值](../../lib/offload/shared_count.c#L56) · [CLI 输出](../../app/dppctl/main.c#L1664) · [DPDK 计数查询字段](https://doc.dpdk.org/guides-24.11/prog_guide/ethdev/flow_offload.html#action-count)
 
 ### 先删引用它的规则，再删计数器
 
@@ -132,13 +132,13 @@ dppctl probe-filter 20 0 udp any any any 9000 drop
 提交 shared-count-delete 100 版本 → 驱动销毁计数器，成功后清空对象槽位
 ```
 
-假如驱动删除规则 20 失败，规则槽位和对应引用仍在，`references` 还是 1。此时删除计数器返回 `-EBUSY`。引用数降到 0 表示可以尝试销毁，计数器仍保留到显式删除。删除命令要带确切版本，避免同一个 ID 重建后删到新对象。 [删除规则后归还引用](../../lib/offload/rte_flow_backend.c#L765) · [释放引用](../../lib/offload/rte_flow_backend.c#L306) · [检查引用和销毁结果](../../lib/offload/rte_flow_backend.c#L162) · [控制面删除入口](../../lib/control/control.c#L216)
+假如驱动删除规则 20 失败，规则槽位和对应引用仍在，`references` 还是 1。此时删除计数器返回 `-EBUSY`。引用数降到 0 表示可以尝试销毁，计数器仍保留到显式删除。删除命令要带确切版本，避免同一个 ID 重建后删到新对象。 [删除规则后归还引用](../../lib/offload/rte_flow_backend.c#L775) · [释放引用](../../lib/offload/rte_flow_backend.c#L314) · [检查引用和销毁结果](../../lib/offload/rte_flow_backend.c#L164) · [控制面删除入口](../../lib/control/control.c#L217)
 
 到这里读完了普通事务里的同步创建和共享计数。下一节用 `rte_flow_async_create()` 对照异步创建，跟踪请求入队后什么时候能确认规则已安装。 [异步创建入口](../../lib/offload/async_flow.c#L19)
 
 ## 6.6 异步创建怎样确认规则已安装
 
-6.2 的同步调用 `rte_flow_create()` 成功返回时，项目就拿到了已创建规则的句柄。异步路径有一个等待结果的阶段。假设规则 10 和 20 使用已有的模板表，项目把两条创建请求交给同一条规则管理队列。这里读的是项目在 DPDK 24.11 及以上编译的网卡路径。 [同步创建](../../lib/offload/rte_flow.c#L295) · [提交一批规则](../../lib/control/flow_service.c#L695) · [网卡异步创建](../../lib/offload/async_flow.c#L19)
+6.2 的同步调用 `rte_flow_create()` 成功返回时，项目就拿到了已创建规则的句柄。异步路径有一个等待结果的阶段。假设规则 10 和 20 使用已有的模板表，项目把两条创建请求交给同一条规则管理队列。这里读的是项目在 DPDK 24.11 及以上编译的网卡路径。 [同步创建](../../lib/offload/rte_flow.c#L296) · [提交一批规则](../../lib/control/flow_service.c#L695) · [网卡异步创建](../../lib/offload/async_flow.c#L19)
 
 ```text
 submit → 项目登记两个创建请求，状态为 QUEUED

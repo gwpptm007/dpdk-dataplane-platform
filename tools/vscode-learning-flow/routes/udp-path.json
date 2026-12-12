@@ -1,0 +1,512 @@
+[
+  {
+    "id": "udp26-start-first",
+    "title": "从管理面重新出发",
+    "summary": "命令名交给构造器",
+    "symbol": "main()",
+    "detail": "上章最后停在这里。argv + argument 指向 acl-set 或 apply-filter。同一条 UDP 9000 丢弃条件会填成两种请求内容。",
+    "file": "app/dppctl/main.c",
+    "start": "rc = build_request(argc - argument, argv + argument, &request);",
+    "end": "if (json_output && !dppctl_json_supported(request.operation)) {"
+  },
+  {
+    "id": "udp26-start-cases",
+    "title": "三次独立运行",
+    "summary": "指定软件、接受、拒绝",
+    "symbol": "main()",
+    "detail": "三轮依次运行，每轮重新初始化空规则集。规则 ID 20 都能从版本 1 开始。",
+    "file": "docs/learning/labs/udp_path.c",
+    "start": "run(SCENARIO_ACL);",
+    "end": "return 0;"
+  },
+  {
+    "id": "udp26-start-shape",
+    "title": "入口 0 与 UDP 9000",
+    "summary": "安装端口和目的端口是两个量",
+    "symbol": "udp_request()",
+    "detail": "ID 固定为 20，随后两个参数是入口和预期旧版本。acl-set 在 udp 前多一个优先级 0。",
+    "file": "docs/learning/labs/udp_cli.c",
+    "start": "char *acl_args[] = {\"acl-set\", \"20\", \"0\", version, \"0\", \"udp\", \"any\", \"any\", \"any\", destination, \"drop\", \"count\"};",
+    "end": "return build_request(sizeof(filter_args) / sizeof(filter_args[0]), filter_args, request);"
+  },
+  {
+    "id": "udp26-start-scope",
+    "title": "哪些部分真的执行了",
+    "summary": "实验构造请求后直达控制函数",
+    "symbol": "apply()",
+    "detail": "使用项目的命令构造器，检查两条命令的条件和动作，再调用 dppd_control_apply。没有建立 Unix socket 或启动守护进程。",
+    "file": "docs/learning/labs/udp_path.c",
+    "start": "assert(udp_request(scenario == SCENARIO_ACL, expected, port, &request) == 0);",
+    "end": "assert(result.plan.backend == (scenario == SCENARIO_DRIVER ? DPPD_PLAN_BACKEND_RTE_FLOW : DPPD_PLAN_BACKEND_SOFTWARE));"
+  },
+  {
+    "id": "udp26-request-acl",
+    "title": "第一轮固定用软件",
+    "summary": "acl-set 使用范围条件",
+    "symbol": "build_acl_request()",
+    "detail": "客户端把软件策略写入规则。目的端口 9000 对应闭区间 [9000, 9000]，源端口任意。",
+    "file": "app/dppctl/main.c",
+    "start": "if (parse_u64(argv[1], 1, UINT64_MAX, &rule->id) != 0 || parse_u64(argv[2], 0, UINT16_MAX - 1U, &port) != 0 ||",
+    "end": "rule->priority = (uint32_t)priority;"
+  },
+  {
+    "id": "udp26-request-filter",
+    "title": "第二轮和第三轮用同一命令",
+    "summary": "apply-filter 默认优先网卡",
+    "symbol": "build_request()",
+    "detail": "规则使用 UDP 端口掩码，目的端口必须完全相等。优先网卡只是策略，最终要看安装结果。",
+    "file": "app/dppctl/main.c",
+    "start": "if (argc >= 10 && strcmp(argv[0], \"apply-filter\") == 0) {",
+    "end": "return 0;"
+  },
+  {
+    "id": "udp26-request-order",
+    "title": "先计数还是先丢包",
+    "summary": "参数 drop count 写成 COUNT、DROP",
+    "symbol": "build_filter_actions()",
+    "detail": "drop 先保存在 fate_type，解析完选项才填写数组。没有 MARK 时第 0 项为 COUNT，最后一项为 DROP。",
+    "file": "app/dppctl/main.c",
+    "start": "if (has_count) {",
+    "end": "return 0;"
+  },
+  {
+    "id": "udp26-request-send",
+    "title": "客户端发送什么",
+    "summary": "真实服务使用本地 socket",
+    "symbol": "exchange()",
+    "detail": "send 交付结构体。接下来的接收发生在另一个进程，这一段由源码串起来。",
+    "file": "app/dppctl/main.c",
+    "start": "bytes = send(fd, request, sizeof(*request), MSG_NOSIGNAL);",
+    "end": "return error;"
+  },
+  {
+    "id": "udp26-request-recv",
+    "title": "切换到 dppd",
+    "summary": "普通模式交给管理请求处理函数",
+    "symbol": "dppd_management_poll()",
+    "detail": "读到完整请求后看 server->flows。本例走普通控制模式，进入 dppd_management_handle。",
+    "file": "lib/management/server.c",
+    "start": "received = recv(client, &request, sizeof(request), MSG_TRUNC);",
+    "end": "handled_rc = dppd_management_handle(server->control, server->devices, server->runtime, &request, &response);"
+  },
+  {
+    "id": "udp26-request-apply",
+    "title": "两条命令在这里汇合",
+    "summary": "都进入 RULE_APPLY",
+    "symbol": "dppd_management_handle()",
+    "detail": "同一个操作传入安装网口、完整规则和预期版本，响应里再带回执行结果。实验就从这里传入同样的参数。",
+    "file": "lib/management/server.c",
+    "start": "case DPPD_MANAGEMENT_RULE_APPLY:",
+    "end": "request->payload.apply.expected_generation, &response->payload.apply);"
+  },
+  {
+    "id": "udp26-plan-version",
+    "title": "为什么新规则叫 20/1",
+    "summary": "版本由规则集合生成",
+    "symbol": "control_apply_impl()",
+    "detail": "先查 ID 再给候选分配版本。集合初始为零，第一条新规则得到版本 1。",
+    "file": "lib/control/control.c",
+    "start": "candidate.generation = dppd_rule_repository_generation(&service->rules) + 1U;",
+    "end": "rc = dppd_plan_rule(&planner_context, &candidate, &result->plan);"
+  },
+  {
+    "id": "udp26-plan-cpu",
+    "title": "固定软件的情况",
+    "summary": "A 轮选择软件",
+    "symbol": "dppd_plan_rule()",
+    "detail": "本例没有开启连接跟踪。规则明确要求软件，且软件能处理，计划写入 SOFTWARE_REQUESTED。",
+    "file": "lib/control/planner.c",
+    "start": "if (rule->fallback == DPPD_FALLBACK_SOFTWARE_ONLY) {",
+    "end": "return 0;"
+  },
+  {
+    "id": "udp26-plan-driver",
+    "title": "计划中为什么还有校验",
+    "summary": "B 和 C 先选网卡",
+    "symbol": "dppd_plan_rule()",
+    "detail": "hardware_available 为真时计划先选 RTE_FLOW。requires_validation 提醒后面的事务继续校验驱动是否支持。",
+    "file": "lib/control/planner.c",
+    "start": "if (context->hardware_available) {",
+    "end": "return 0;"
+  },
+  {
+    "id": "udp26-plan-validate",
+    "title": "事务怎样问驱动",
+    "summary": "按计划选择校验函数",
+    "symbol": "dppd_transaction_run()",
+    "detail": "校验阶段尚未创建硬件规则。跟随函数指针，看实验为网卡路径提供了什么返回值。",
+    "file": "lib/control/transaction.c",
+    "start": "rc = backend->validate(backend->context, item);",
+    "end": "transaction->state = DPPD_TRANSACTION_FAILED;"
+  },
+  {
+    "id": "udp26-plan-mock",
+    "title": "B 与 C 相差一个开关",
+    "summary": "模拟驱动接受或返回 -ENOTSUP",
+    "symbol": "validate()",
+    "detail": "每次安装都先核对入口、ID 和候选版本。C 轮在此返回不支持，B 轮继续创建。",
+    "file": "docs/learning/labs/udp_path.c",
+    "start": "assert(port == 0 && rule->id == 20 && rule->generation == mock.validations + 1);",
+    "end": "return mock.reject ? -ENOTSUP : 0;"
+  },
+  {
+    "id": "udp26-plan-again",
+    "title": "校验失败怎样重新规划",
+    "summary": "C 轮再次执行事务",
+    "symbol": "control_apply_impl()",
+    "detail": "这次没有预留资源，规则允许优先硬件且软件能等价执行。关闭硬件选项后重新规划，不能把创建失败也一概按这条路径处理。",
+    "file": "lib/control/control.c",
+    "start": "if (rc != 0 && candidate.fallback == DPPD_FALLBACK_PREFER_HARDWARE &&",
+    "end": "rc = dppd_transaction_run(&transaction, &backends);"
+  },
+  {
+    "id": "udp26-packet-table",
+    "title": "9000 写死了还走 ACL 吗",
+    "summary": "精确匹配要求更多字段",
+    "symbol": "publish_locked()",
+    "detail": "安装时先尝试 exact。精确到一个目的端口仍可能缺少完整地址和源端口，遇到 -ENOTSUP 再转到 ACL。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "int rc = dppd_exact_add(exact, &next->objects[i].rule, i + 1);",
+    "end": "return rc;"
+  },
+  {
+    "id": "udp26-packet-wild",
+    "title": "三个 any 的影响",
+    "summary": "完整地址检查无法通过",
+    "symbol": "dppd_exact_add()",
+    "detail": "任意地址的掩码不能满足完整地址匹配。C 轮的端口掩码即使是 0xffff，也不会让整条规则进入 exact。",
+    "file": "lib/dataplane/exact.c",
+    "start": "if (match->spec.ipv4.src_mask_be != UINT32_MAX || match->spec.ipv4.dst_mask_be != UINT32_MAX)",
+    "end": "memcpy(row.key + 20, &match->spec.ipv4.dst_be, 4);"
+  },
+  {
+    "id": "udp26-packet-publish",
+    "title": "新表何时可见",
+    "summary": "原子交换 active",
+    "symbol": "publish_locked()",
+    "detail": "控制面通过 active 交给 worker。下面换到收包循环看谁读取它，两处由同一个指针联系。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "previous = atomic_exchange_explicit(&backend->active, next, memory_order_release);",
+    "end": "previous = atomic_exchange_explicit(&backend->active, next, memory_order_release);"
+  },
+  {
+    "id": "udp26-packet-rx",
+    "title": "回到真实网口",
+    "summary": "worker 取到 mbuf 数组",
+    "symbol": "process_ingress()",
+    "detail": "网卡交付多少就处理多少。实验不模拟网口收包，从帧内存进入解析。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t count = rte_eth_rx_burst(ingress->port_id, worker->queue_id, packets, worker->runtime->config.burst_size);",
+    "end": "process_batch(worker, ingress, packets, count, false, 0);"
+  },
+  {
+    "id": "udp26-packet-parse",
+    "title": "两个入口在哪里汇合",
+    "summary": "真实 mbuf 和内存帧共用解析器",
+    "symbol": "dppd_packet_parse_mbuf()",
+    "detail": "真实收包先拿到报文字节，再将可读长度与完整包长交给 dppd_packet_parse_buffer。",
+    "file": "lib/dataplane/packet_mbuf.c",
+    "start": "return dppd_packet_parse_buffer(data, read_len, packet_len, packet);",
+    "end": "return dppd_packet_parse_buffer(data, read_len, packet_len, packet);"
+  },
+  {
+    "id": "udp26-packet-frame",
+    "title": "找到偏移 36 和 37",
+    "summary": "14 字节以太网头加 20 字节 IP 头",
+    "symbol": "classify()",
+    "detail": "跳过 UDP 源端口的两个字节，后面两个字节是 0x23、0x28。实验验证解析结果是 UDP 9000。",
+    "file": "docs/learning/labs/udp_path.c",
+    "start": "uint8_t frame[64] = {",
+    "end": "assert(packet.l4_type == DPPD_L4_UDP && ntohs(packet.l4_dst_port_be) == port);"
+  },
+  {
+    "id": "udp26-packet-active",
+    "title": "发布和读取在哪里接上",
+    "summary": "同一指针，两条调用路径",
+    "symbol": "dppd_software_backend_decide_counted()",
+    "detail": "控制面在 publish_locked 发布的表，由 worker 通过 active 读取。这里把整份快照固定下来，随后两个查询共用它。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "* 控制面和 worker 通过同一个 active 指针交接规则",
+    "end": "active = atomic_load_explicit(&backend->active, memory_order_acquire);"
+  },
+  {
+    "id": "udp26-packet-select",
+    "title": "worker 从哪份表匹配",
+    "summary": "读取 active，选出候选",
+    "symbol": "dppd_software_backend_decide_counted()",
+    "detail": "读当前快照后查 ACL 和 exact。本例用 ACL 的命中标记找到对应的规则和它的计数对象。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "uint32_t tag = dppd_acl_classify(snapshot_acl(active, backend->capacity), ingress_port, packet);",
+    "end": "selected = &active->objects[tag - 1];"
+  },
+  {
+    "id": "udp26-count-act",
+    "title": "DROP 和 COUNT 怎么一起生效",
+    "summary": "动作遍历，不在这里释放 mbuf",
+    "symbol": "dppd_software_backend_decide_counted()",
+    "detail": "按照数组顺序先记 COUNT，再写 drop 标志。源码里先判断 DROP 的分支顺序没有改变数组顺序。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "decision->matched = true;",
+    "end": "count_packet(selected->metrics, packet->packet_len, batch);"
+  },
+  {
+    "id": "udp26-count-batch",
+    "title": "增量先放在哪",
+    "summary": "只有批次满且需要新项才提前提交",
+    "symbol": "count_packet()",
+    "detail": "本例是本批第一个计数项，记录 1 包和 64 字节。此时控制面还查不到这个增量。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "if (batch->count == DPPD_SOFTWARE_COUNT_BATCH_SIZE)",
+    "end": "batch->entries[batch->count++].bytes = bytes;"
+  },
+  {
+    "id": "udp26-count-drop",
+    "title": "真实路径怎样变成 DROP",
+    "summary": "将规则结果写进处理决定",
+    "symbol": "dppd_pipeline_decide_counted()",
+    "detail": "software_decision.drop 为真就返回 DROP 和 POLICY。worker 收到这个结果后才更新本地丢包统计。",
+    "file": "lib/dataplane/pipeline.c",
+    "start": "dppd_software_backend_decide_counted(software_backend, ingress_port, packet, &software_decision, counts);",
+    "end": "return;"
+  },
+  {
+    "id": "udp26-count-stats",
+    "title": "规则统计和丢弃原因",
+    "summary": "rule_drops 按原因累计",
+    "symbol": "process_batch()",
+    "detail": "这个字段汇总策略丢弃次数。按 ID 查普通 COUNT 读另一份计数，不能用 rule_drops 代替规则 20 的命中数。",
+    "file": "lib/dataplane/worker.c",
+    "start": "else if (decision.drop_reason == DPPD_DROP_POLICY)",
+    "end": "delta.rule_drops++;"
+  },
+  {
+    "id": "udp26-count-free",
+    "title": "谁归还当前 mbuf",
+    "summary": "跳过发送，处理下一个包",
+    "symbol": "process_batch()",
+    "detail": "策略丢弃与其他丢弃原因汇合。释放的是当前报文，rule_counts 已经保存了独立的计数增量。",
+    "file": "lib/dataplane/worker.c",
+    "start": "/** 归还当前 mbuf，再进入逐包循环的下一轮 */",
+    "end": "continue;"
+  },
+  {
+    "id": "udp26-count-flush",
+    "title": "当前批次在哪里提交",
+    "summary": "剩余计数一次提交",
+    "symbol": "process_batch()",
+    "detail": "逐包循环结束后提交规则计数。即使一批包都被丢弃，也可以在这里提交尚未写入的命中数。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_software_count_batch_flush(&rule_counts);",
+    "end": "flush_egress(worker, &runtime->devices.ports[index], tx[index], tx_lengths[index], counts[index], &delta,"
+  },
+  {
+    "id": "udp26-count-observe",
+    "title": "在提交前插入查询",
+    "summary": "同一帧只处理一次",
+    "symbol": "classify()",
+    "detail": "实验在匹配后第一次查 20/1，随后主动提交批次。下一次查询才会读到 1 包、64 字节。",
+    "file": "docs/learning/labs/udp_path.c",
+    "start": "dppd_software_backend_decide_counted(&control->software, 0, &packet, &decision, &batch);",
+    "end": "dppd_software_backend_worker_quiescent(&control->software, 0);"
+  },
+  {
+    "id": "udp26-count-proof",
+    "title": "三行对照",
+    "summary": "pending=1 只代表一个计数项",
+    "symbol": "实验输出",
+    "detail": "两次查询之间没有再喂一个包。读数差异来自提交时机。",
+    "file": "docs/learning/labs/udp-path-results.txt",
+    "start": "apply expected=0 rule=20/1 dst=9000 actions=COUNT,DROP plan=software-requested",
+    "end": "count rule=20/1 hits=1 bytes=64"
+  },
+  {
+    "id": "udp26-device-install",
+    "title": "换到 B 轮",
+    "summary": "模拟驱动返回规则句柄",
+    "symbol": "create()",
+    "detail": "模拟句柄记录入口、规则 ID 和版本。它用于确认后续查询和删除找到正确的规则。",
+    "file": "docs/learning/labs/udp_path.c",
+    "start": "uint64_t version = rule->generation;",
+    "end": "printf(\"mock create=20/%\" PRIu64 \" live=%d\\n\", version, mock.live[1] + mock.live[2]);"
+  },
+  {
+    "id": "udp26-device-action",
+    "title": "真实网卡怎样接收动作",
+    "summary": "COUNT、DROP、END",
+    "symbol": "dppd_compile_flow()",
+    "detail": "真实路径按顺序编译动作，末尾补结束标记。实验使用模拟驱动，没有调用 DPDK 创建 API。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "rc = compile_action(&rule->actions[i], i, rule->id, binding, compiled);",
+    "end": "compiled->actions[rule->nb_actions].type = RTE_FLOW_ACTION_TYPE_END;"
+  },
+  {
+    "id": "udp26-device-create",
+    "title": "真实驱动怎样交回句柄",
+    "summary": "创建成功后绑定规则版本",
+    "symbol": "rte_flow_create()",
+    "detail": "创建成功后将 flow 指针和规则身份一起保存。计数查询依靠这个关联找到硬件对象。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "flow = rte_flow_create(port_id, &compiled.attr, compiled.pattern, compiled.actions, &flow_error);",
+    "end": "handle->has_count = true;"
+  },
+  {
+    "id": "udp26-device-where",
+    "title": "计数从哪里读取",
+    "summary": "按实际安装位置查询",
+    "symbol": "dppd_control_query_count()",
+    "detail": "A、C 两轮读软件表。B 轮找同一版本的网卡句柄，核对它带有 COUNT 动作，再调用驱动。",
+    "file": "lib/control/control.c",
+    "start": "if (dppd_software_backend_contains_version(&service->software, rule.id, rule.generation)) {",
+    "end": "&result->bytes, &flow_error);"
+  },
+  {
+    "id": "udp26-device-query",
+    "title": "读数为零还是数据缺失",
+    "summary": "真实驱动另有两个有效位",
+    "symbol": "dppd_flow_query_count()",
+    "detail": "真实驱动需要同时给出有效的包数和字节数。任一缺失返回 -ENODATA，和有效的零值有区别。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "rc = rte_flow_query(handle->port_id, handle->flow, &action, &query, &flow_error);",
+    "end": "return report_error(error, -ENODATA, \"query count\", &flow_error);"
+  },
+  {
+    "id": "udp26-device-fake",
+    "title": "模拟驱动为什么读到 7",
+    "summary": "直接注入旧句柄的值",
+    "symbol": "run()",
+    "detail": "B 轮先查到 0，再向版本 1 注入 7。只有另外两轮才调用 classify 处理内存帧。",
+    "file": "docs/learning/labs/udp_path.c",
+    "start": "if (scenario == SCENARIO_DRIVER) {",
+    "end": "expect_count(&control, 1, scenario == SCENARIO_DRIVER ? 7 : 1);"
+  },
+  {
+    "id": "udp26-device-proof",
+    "title": "448 字节能证明什么",
+    "summary": "模拟查询验证句柄，实际发包数为 0",
+    "symbol": "实验输出",
+    "detail": "模拟值按 7 × 64 计算。这些数字只能验证项目取数路径，无法证明网卡实际丢包或绕过了 CPU。",
+    "file": "docs/learning/labs/udp-path-results.txt",
+    "start": "case=apply-filter validate=mock-accept",
+    "end": "count rule=20/1 hits=7 bytes=448"
+  },
+  {
+    "id": "udp26-update-compare",
+    "title": "原样重发和改端口",
+    "summary": "只有内容改变才继续更新",
+    "symbol": "control_apply_impl()",
+    "detail": "若内容相同，直接沿用原版本。目的端口变成 9001 后需要核对预期版本 1。",
+    "file": "lib/control/control.c",
+    "start": "if (dppd_rule_equal(&existing, &candidate)) {",
+    "end": "updating = true;"
+  },
+  {
+    "id": "udp26-update-remove",
+    "title": "新旧版本的先后关系",
+    "summary": "先安装新版，再撤旧版",
+    "symbol": "control_apply_impl()",
+    "detail": "事务已经安装 20/2 才进入本段。这里移除 20/1，失败时尝试撤销新的 20/2。",
+    "file": "lib/control/control.c",
+    "start": "if (updating) {",
+    "end": "return rollback_rc == 0 ? rc : isolate_control(service, rollback_rc);"
+  },
+  {
+    "id": "udp26-update-two",
+    "title": "从句柄数确认顺序",
+    "summary": "1 → 2 → 1",
+    "symbol": "实验输出",
+    "detail": "先创建 20/2，再删除 20/1。查询旧版本被拒。新句柄没有继承旧句柄里的模拟计数。",
+    "file": "docs/learning/labs/udp-path-results.txt",
+    "start": "mock create=20/2 live=2",
+    "end": "count rule=20/2 hits=0 bytes=0"
+  },
+  {
+    "id": "udp26-update-stale",
+    "title": "旧版本为什么查不到",
+    "summary": "先按 ID 查，再校验版本",
+    "symbol": "dppd_control_query_count()",
+    "detail": "更新后 ID 20 仍存在，版本已经是 2，所以查询 20/1 返回 -ESTALE。删除后连 ID 都找不到，查到的是 -ENOENT。",
+    "file": "lib/control/control.c",
+    "start": "int dppd_control_query_count(struct dppd_control_service *service, uint64_t rule_id, uint64_t expected_generation,",
+    "end": "return -ESTALE;"
+  },
+  {
+    "id": "udp26-update-status",
+    "title": "怎样知道实际版本",
+    "summary": "rule-status 20 省略版本",
+    "symbol": "check_status()",
+    "detail": "实验确认省略版本时使用 ANY，再核对当前版本 2、COUNT 动作和实际安装位置。",
+    "file": "docs/learning/labs/udp_path.c",
+    "start": "char *args[] = {\"rule-status\", \"20\"};",
+    "end": "assert(status.backend == (scenario == SCENARIO_DRIVER ? DPPD_PLAN_BACKEND_RTE_FLOW : DPPD_PLAN_BACKEND_SOFTWARE));"
+  },
+  {
+    "id": "udp26-update-delete",
+    "title": "删除后集合版本为什么是 3",
+    "summary": "删除实际规则，再删除控制面记录",
+    "symbol": "control_remove_impl()",
+    "detail": "先核对当前版本，撤掉软件规则或网卡句柄，然后更新控制面记录。3 是集合版本，此时已经不存在规则 20。",
+    "file": "lib/control/control.c",
+    "start": "rc = remove_actual_rule(service, rule_id, existing.generation);",
+    "end": "return persist_current_repository(service);"
+  },
+  {
+    "id": "udp26-update-proof",
+    "title": "重放 9000 和 9001",
+    "summary": "更新后改为 9001 命中",
+    "symbol": "实验输出",
+    "detail": "软件命中 9001 的增量也要等提交。删除后 9001 不再匹配这条规则，不能只凭未命中推断最终转发结果。",
+    "file": "docs/learning/labs/udp-path-results.txt",
+    "start": "apply expected=1 rule=20/2 dst=9001 actions=COUNT,DROP plan=software-requested",
+    "end": "mock validations=0 creates=0 queries=0 removes=0"
+  },
+  {
+    "id": "udp26-lab-build",
+    "title": "复跑程序用了哪些源码",
+    "summary": "编译客户端构造器和项目模块",
+    "symbol": "compile_lab()",
+    "detail": "在 Windows 临时目录编译，控制面使用实际项目代码。socket 和真实网卡没有进入实验。",
+    "file": "docs/learning/labs/run_udp_path.py",
+    "start": "objects = compile_cli(temp, gcc)",
+    "end": "return link(temp, gcc, [*objects, \"persistence.o\"], \"udp_path\")"
+  },
+  {
+    "id": "udp26-lab-parser",
+    "title": "哪段命令解析直接来自项目",
+    "summary": "在临时目录提取原函数",
+    "symbol": "compile_cli()",
+    "detail": "保留 build_request 的原始参数分发逻辑。和这两组命令无关的模块使用实验环境提供的兼容处理。",
+    "file": "docs/learning/labs/udp_cli.py",
+    "start": "parser = [span(\"parse_u64\", \"initialize_request\"),",
+    "end": "subprocess.run([*gcc, \"-I\", cli, \"-c\", LAB / \"udp_cli.c\"], cwd=temp, check=True)"
+  },
+  {
+    "id": "udp26-lab-gdb",
+    "title": "六次安装为什么规划了八次",
+    "summary": "用条件断点区分初次规划和回退",
+    "symbol": "verify_calls()",
+    "detail": "六次初次规划之外，C 轮新建和更新各回退一次。读软件表的两轮各解析四个帧，B 轮查驱动三次。",
+    "file": "docs/learning/labs/run_udp_path.py",
+    "start": "def verify_calls(temp, exe):",
+    "end": "\"dppd_control_remove\": 3,"
+  },
+  {
+    "id": "udp26-lab-error",
+    "title": "把过期查询返回给命令行",
+    "summary": "先经过 JSON 分支",
+    "symbol": "main()",
+    "detail": "回到客户端入口。JSON 输出已经单独返回，文本模式继续检查 response.status，下一步从这里追到报错位置。",
+    "file": "app/dppctl/main.c",
+    "start": "if (json_output) {",
+    "end": "int status = response.status;"
+  },
+  {
+    "id": "udp26-lab-next",
+    "title": "下一章从一条错误提示开始",
+    "summary": "count 20 1 返回 -ESTALE",
+    "symbol": "main()",
+    "detail": "更新规则后，第一行只有通用错误。27.1 从同一处开始，对照旧版和新版客户端，追踪请求的版本和 rule-status 20 这条查询建议。",
+    "file": "app/dppctl/main.c",
+    "start": "fprintf(stderr, \"dppctl: request failed: %s (%d)\\n\",",
+    "end": "status < 0 && status >= -4095 ? strerror(-status) : \"unknown error\", status);"
+  }
+]

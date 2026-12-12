@@ -47,7 +47,7 @@ IPv4 目的地址 203.0.113.8
 
 `process_arp_waiting()` 把自己的 `queue_id` 传给 `dppd_arp_take()`。所以即使另一个 worker 收到了应答，仍由队列 2 取回原包。邻居已变为 `REACHABLE` 时，下一轮轮询就能取出仍有效的等待记录。函数把原 `mbuf` 指针交回调用方，再清空槽位。 [按 worker 队列取包](../../lib/dataplane/worker.c#L630) · [检查等待条件并取出](../../lib/dataplane/arp.c#L592)
 
-取到有效包后，worker 用 `&pending.mbuf` 当作只有一个元素的数组，带 `retry = true` 重新进入 `process_batch()`。这次重新解析、查当前规则和路由。仍然走原下一跳且允许转发时，就能拿到刚学到的 MAC，继续改写和发送。`retry` 同时避免重复累计 RX 和规则计数。 [重试原包](../../lib/dataplane/worker.c#L642) · [重试时的 RX 统计](../../lib/dataplane/worker.c#L331) · [规则计数条件](../../lib/dataplane/software_backend.c#L1337)
+取到有效包后，worker 用 `&pending.mbuf` 当作只有一个元素的数组，带 `retry = true` 重新进入 `process_batch()`。这次重新解析、查当前规则和路由。仍然走原下一跳且允许转发时，就能拿到刚学到的 MAC，继续改写和发送。`retry` 同时避免重复累计 RX 和规则计数。 [重试原包](../../lib/dataplane/worker.c#L642) · [重试时的 RX 统计](../../lib/dataplane/worker.c#L331) · [规则计数条件](../../lib/dataplane/software_backend.c#L1331)
 
 下一节看一直收不到应答时，邻居探测什么时候停止，等待的业务包由谁释放。 [探测次数条件](../../lib/dataplane/arp.c#L525)
 
@@ -145,7 +145,7 @@ TENTATIVE
 - **ARP 控制包先处理。** worker 保留 ARP 接收入口，这样待检测期间也能发现冲突。`dppd_arp_input()` 只为 `PREFERRED` 的目标地址学习邻居或生成应答；发下一跳请求时，`tick` 选用该出口配置中的第一个本机地址，也要求它为 `PREFERRED`。 [ARP 接收顺序](../../lib/dataplane/worker.c#L364) · [学习和应答条件](../../lib/dataplane/arp.c#L400) · [请求的源地址](../../lib/dataplane/arp.c#L522)
 - **IPv4 业务包用整口判断。** `dppd_arp_port_ready()` 检查该网口配置的所有本机地址。任一地址待检测或冲突，入口收到的 IPv4 业务包就释放；已经选好这个出口且决定转发的包会被改为 `ARP_NOT_READY` 丢弃。来自其他入口、仍在等待动态 MAC 的包沿用 8.1～8.3 的等待逻辑。IPv6 有独立的 ND 检查。 [整口就绪判断](../../lib/dataplane/arp.c#L340) · [IPv4 入口检查](../../lib/dataplane/worker.c#L370) · [IPv4 出口检查](../../lib/dataplane/worker.c#L143)
 
-下一节从冲突后的配置更新接着看，比较清空 ARP 邻居缓存和替换本机地址策略分别会改变什么。 [替换策略入口](../../lib/control/flow_store.c#L1727)
+下一节从冲突后的配置更新接着看，比较清空 ARP 邻居缓存和替换本机地址策略分别会改变什么。 [替换策略入口](../../lib/control/flow_store.c#L1731)
 
 ## 8.6 地址冲突后怎样重新检测
 
@@ -157,7 +157,7 @@ TENTATIVE
 
 ### 替换策略成功后，本机地址重新开始检测
 
-假设管理员已确认网口 1 要改成 `198.51.100.3`。`arp-replace` 交的是整份 ARP 策略，包含各网口的本机地址及 `reachable_ms`。在线管理入口先停止并等待 worker，避免它手里还拿着从旧等待队列取出的包。然后 `arp_replace_locked()` 检查全局配置版本，结合当前路由校验新策略，最后调用 `dppd_arp_replace()`。 [等待 worker 停止](../../lib/management/flow_management.c#L119) · [ARP 更新入口](../../lib/management/flow_management.c#L264) · [校验并调用替换函数](../../lib/control/flow_store.c#L1727)
+假设管理员已确认网口 1 要改成 `198.51.100.3`。`arp-replace` 交的是整份 ARP 策略，包含各网口的本机地址及 `reachable_ms`。在线管理入口先停止并等待 worker，避免它手里还拿着从旧等待队列取出的包。然后 `arp_replace_locked()` 检查全局配置版本，结合当前路由校验新策略，最后调用 `dppd_arp_replace()`。 [等待 worker 停止](../../lib/management/flow_management.c#L119) · [ARP 更新入口](../../lib/management/flow_management.c#L264) · [校验并调用替换函数](../../lib/control/flow_store.c#L1731)
 
 ```text
 用新策略建 candidate → 本机地址初始为 TENTATIVE
@@ -167,17 +167,17 @@ TENTATIVE
   → 解锁 → 销毁 candidate，释放已移交给它的旧等待包
 ```
 
-如果版本对不上，返回 `-ESTALE`。`reset_neighbors=false` 且还有动态邻居或等待包，返回 `-EBUSY`。`true` 允许清理这些数据，版本仍须匹配。即使旧表已空，只要替换成功，整份策略中的本机地址都会从 `TENTATIVE` 开始，包括仍用原 IP 的地址。worker 恢复后，队列 0 的 `dppd_arp_tick()` 接着跑 8.5 的探测和通告。 [版本和清理条件](../../lib/dataplane/arp.c#L276) · [发布回调](../../lib/control/flow_store.c#L1714) · [装入新地址和释放旧包](../../lib/dataplane/arp.c#L284) · [恢复 worker](../../lib/runtime/managed.c#L226)
+如果版本对不上，返回 `-ESTALE`。`reset_neighbors=false` 且还有动态邻居或等待包，返回 `-EBUSY`。`true` 允许清理这些数据，版本仍须匹配。即使旧表已空，只要替换成功，整份策略中的本机地址都会从 `TENTATIVE` 开始，包括仍用原 IP 的地址。worker 恢复后，队列 0 的 `dppd_arp_tick()` 接着跑 8.5 的探测和通告。 [版本和清理条件](../../lib/dataplane/arp.c#L276) · [发布回调](../../lib/control/flow_store.c#L1718) · [装入新地址和释放旧包](../../lib/dataplane/arp.c#L284) · [恢复 worker](../../lib/runtime/managed.c#L226)
 
-下一节跟到 `finish_replacement()`，看运行中的策略已经切换时，怎样判断新配置也已写盘，以及下次启动会恢复哪些内容。 [替换回执与保存](../../lib/control/flow_store.c#L1593)
+下一节跟到 `finish_replacement()`，看运行中的策略已经切换时，怎样判断新配置也已写盘，以及下次启动会恢复哪些内容。 [替换回执与保存](../../lib/control/flow_store.c#L1597)
 
 ## 8.7 ARP 策略怎样写盘并随启动恢复
 
-接着用 8.6 的例子，把网口 1 的本机地址换成 `198.51.100.3`。`dppd_arp_replace()` 成功时，内存里的策略和 ARP 表已经切换。现在顺着 `arp_replace_locked()` 的最后一行往下看，确认新配置有没有写进 `--flow-state` 文件。 [替换结束的位置](../../lib/control/flow_store.c#L1740)
+接着用 8.6 的例子，把网口 1 的本机地址换成 `198.51.100.3`。`dppd_arp_replace()` 成功时，内存里的策略和 ARP 表已经切换。现在顺着 `arp_replace_locked()` 的最后一行往下看，确认新配置有没有写进 `--flow-state` 文件。 [替换结束的位置](../../lib/control/flow_store.c#L1744)
 
 ### 已应用和已保存是两个结果
 
-`finish_replacement()` 先根据替换返回值填写 `applied`，再调用 `flush()` 保存配置和终态回执。`request_result()` 根据配置和回执还有没有待写内容计算 `durable`。假设全局配置从 41 更新到 42，持久化成功后 `durable_revision` 才跟上 42。 [登记应用结果](../../lib/control/flow_store.c#L1593) · [更新已保存版本](../../lib/control/flow_store.c#L215) · [生成返回给客户端的回执](../../lib/control/flow_store.c#L1550)
+`finish_replacement()` 先根据替换返回值填写 `applied`，再调用 `flush()` 保存配置和终态回执。`request_result()` 根据配置和回执还有没有待写内容计算 `durable`。假设全局配置从 41 更新到 42，持久化成功后 `durable_revision` 才跟上 42。 [登记应用结果](../../lib/control/flow_store.c#L1597) · [更新已保存版本](../../lib/control/flow_store.c#L215) · [生成返回给客户端的回执](../../lib/control/flow_store.c#L1554)
 
 ```text
 内存切换完成 → applied = true，revision = 42
@@ -185,15 +185,15 @@ TENTATIVE
   → 写盘失败 → durable = false，记录 dirty 和错误码
 ```
 
-如果切换后写盘失败，回执会保留 `applied=true`，并带 `durable=false`，外层请求返回 `-EUCLEAN`。新策略留在内存里，但是 worker 不会恢复转发。存储恢复后可以执行 `persistence-flush` 补写当前状态，主循环在管理状态重新就绪后恢复 worker。 [失败时的回执](../../lib/control/flow_store.c#L1550) · [补写入口](../../lib/management/flow_management.c#L339) · [恢复 worker 的条件](../../lib/runtime/managed.c#L226)
+如果切换后写盘失败，回执会保留 `applied=true`，并带 `durable=false`，外层请求返回 `-EUCLEAN`。新策略留在内存里，但是 worker 不会恢复转发。存储恢复后可以执行 `persistence-flush` 补写当前状态，主循环在管理状态重新就绪后恢复 worker。 [失败时的回执](../../lib/control/flow_store.c#L1554) · [补写入口](../../lib/management/flow_management.c#L339) · [恢复 worker 的条件](../../lib/runtime/managed.c#L226)
 
 ### 写文件经过哪几步
 
-`dppd_flow_state_write()` 编码完整配置，先写同目录临时文件并 `fsync`，再用 `rename` 替换目标文件，最后 `fsync` 父目录。目录同步也成功才报告写盘成功。替换之前失败，旧文件还在。替换成功、目录同步失败时，文件名已指向新文件，但掉电后是否还在无法确认。 [文件写入顺序](../../lib/control/flow_state.c#L841)
+`dppd_flow_state_write()` 编码完整配置，先写同目录临时文件并 `fsync`，再用 `rename` 替换目标文件，最后 `fsync` 父目录。目录同步也成功才报告写盘成功。替换之前失败，旧文件还在。替换成功、目录同步失败时，文件名已指向新文件，但掉电后是否还在无法确认。 [文件写入顺序](../../lib/control/flow_state.c#L904)
 
 ### 重启从配置重建一张空运行表
 
-文件记录 ARP 的 `generation`、本机 IPv4 地址、网口、VLAN 和 `reachable_ms`。启动时，`dppd_flow_store_open()` 加锁读出配置。网口初始化后，`dppd_flow_store_arp_bind()` 把配置和当前设备的 MAC 一起传给 `dppd_arp_create_policy()`。 [ARP 策略编码](../../lib/control/flow_state.c#L398) · [本机地址字段](../../lib/control/flow_arp_codec.c#L7) · [读取文件](../../lib/control/flow_store.c#L489) · [绑定当前网口](../../lib/runtime/managed.c#L166)
+文件记录 ARP 的 `generation`、本机 IPv4 地址、网口、VLAN 和 `reachable_ms`。启动时，`dppd_flow_store_open()` 加锁读出配置。网口初始化后，`dppd_flow_store_arp_bind()` 把配置和当前设备的 MAC 一起传给 `dppd_arp_create_policy()`。 [ARP 策略编码](../../lib/control/flow_state.c#L441) · [本机地址字段](../../lib/control/flow_arp_codec.c#L7) · [读取文件](../../lib/control/flow_store.c#L489) · [绑定当前网口](../../lib/runtime/managed.c#L166)
 
 ```text
 文件中的 .3 和 VLAN + 当前网口 MAC
@@ -202,7 +202,7 @@ TENTATIVE
   → 动态邻居表、等待队列从空开始，由后续流量重新学习
 ```
 
-因此，`.3` 能随配置恢复，上次进程的邻居 MAC、冲突检测进度和业务 `mbuf` 都属于运行状态。 [从策略新建运行表](../../lib/control/flow_store.c#L883) · [初始化空表和运行身份](../../lib/dataplane/arp.c#L220)
+因此，`.3` 能随配置恢复，上次进程的邻居 MAC、冲突检测进度和业务 `mbuf` 都属于运行状态。 [从策略新建运行表](../../lib/control/flow_store.c#L887) · [初始化空表和运行身份](../../lib/dataplane/arp.c#L220)
 
 下一节沿着新生成的 `neighbor_epoch` 看 `arp-list`，弄清邻居分页为什么要带上身份和版本。 [分页入口](../../lib/dataplane/arp.c#L674)
 
@@ -254,7 +254,7 @@ dppctl arp-status
   local port=1  address=198.51.100.1  state=tentative
 ```
 
-`ready` 汇总所有受管网口的健康状态。启用 ARP 时，任何配置的本机地址处于 `tentative` 或 `duplicate`，都会加上 `arp-not-ready`。它只告诉你存在这个原因，用 `arp-status` 的 `port`、`address`、`state` 才能找到具体地址。worker 会继续处理 ARP 控制包，地址检测需要它收发报文。 [健康原因的来源](../../lib/management/flow_management.c#L76) · [输出原因名称](../../app/dppctl/main.c#L1392) · [输出本机地址状态](../../app/dppctl/conntrack_cli.c#L412)
+`ready` 汇总所有受管网口的健康状态。启用 ARP 时，任何配置的本机地址处于 `tentative` 或 `duplicate`，都会加上 `arp-not-ready`。它只告诉你存在这个原因，用 `arp-status` 的 `port`、`address`、`state` 才能找到具体地址。worker 会继续处理 ARP 控制包，地址检测需要它收发报文。 [健康原因的来源](../../lib/management/flow_management.c#L76) · [输出原因名称](../../app/dppctl/main.c#L1385) · [输出本机地址状态](../../app/dppctl/conntrack_cli.c#L412)
 
 业务包按实际经过的网口检查。入口本机地址未就绪时，worker 在查规则和路由前释放包。路由已允许转发的包，如果出口未就绪，也会丢弃。这两条路径都计入 `arp_not_ready_drops`。 [入口检查](../../lib/dataplane/worker.c#L370) · [出口检查](../../lib/dataplane/worker.c#L143) · [出口拒绝的计数](../../lib/dataplane/worker.c#L437)
 

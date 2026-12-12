@@ -111,6 +111,39 @@ function diagram(step, unique) {
 
 DpdkReader.mountSteps(rxSteps, diagram);
 
+/** 本例按 ixgbe 标量路径逐个补位，首个缺替补的包和余下报文都留在队列中 */
+function showBurst() {
+  const stock = Number(rxStock.querySelector(":checked").value);
+  const delivered = [];
+  document.querySelectorAll(".rx-slots li").forEach((slot, index) => {
+    const status = slot.querySelector("span");
+    if (index < stock) {
+      slot.dataset.state = "ready";
+      status.textContent = `已交付 → packets[${index}]`;
+      delivered.push(slot.querySelector("strong").textContent);
+    } else if (index === stock) {
+      slot.dataset.state = "blocked";
+      status.textContent = "缺替补，包留在原槽";
+    } else {
+      slot.dataset.state = "waiting";
+      status.textContent = "本轮还没检查";
+    }
+  });
+  const count = delivered.length;
+  document.getElementById("rx-count").textContent = `count = ${count}`;
+  document.getElementById("rx-packets").textContent = `有效指针 [${delivered.join(", ")}]`;
+  document.getElementById("rx-rule").textContent = [
+    "驱动在 A 处停下。worker 本轮没有拿到包，规则 20 还没检查 B。",
+    "驱动在 B 处停下。worker 只拿到 A，规则 20 还没检查 B。",
+    "驱动在 C 处停下。worker 拿到 A 和 B，接下来规则 20 会对 B 执行 COUNT 和 DROP。",
+    "这就是 7.3 的完整一批。worker 拿到 A、B、C，接下来规则 20 会对 B 执行 COUNT 和 DROP。"
+  ][count];
+}
+const rxStock = document.querySelector(".rx-stock");
+rxStock.disabled = false;
+rxStock.addEventListener("change", showBurst);
+showBurst();
+
 /** 这是守恒关系练习，省略多段、TX 和缓存占用后只计算一换一补充的理论余量 */
 function updateBudget() {
   const inputs = ["pool-size", "rx-slots", "held"].map(id => document.getElementById(id));

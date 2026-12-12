@@ -368,5 +368,2395 @@
     "file": "tests/unit/test_m5_release.py",
     "start": "def test_late_worker_cannot_overwrite_identity_after_launch_cancel(self):",
     "end": "self.assertFalse(self.instance.socket.exists())"
+  },
+  {
+    "id": "managed-release-recover-record",
+    "title": "先取消遗留的启动意图，再读升级记录",
+    "summary": "事务仍未收尾时，按旧版本和目标版本判断如何恢复",
+    "symbol": "Deployment.recover()",
+    "detail": "recover 先取消尚未执行的启动意图，避免迟到的启动子进程再登记。没有待收尾事务时，走已提交版本的检查与重新启动路径。",
+    "file": "scripts/m5_deploy.py",
+    "start": "def recover(self):",
+    "end": "if record is None or record[\"phase\"] in (\"committed\", \"rolled_back\", \"failed\"):"
+  },
+  {
+    "id": "managed-release-recover-candidate",
+    "title": "B 仍在运行且就绪时完成切换",
+    "summary": "确认进程存活、版本匹配、ready 返回 0，再补记 committed",
+    "symbol": "Deployment.recover()",
+    "detail": "事务阶段即使还停在 stopped，B 只要确认在运行且就绪，就能切换 current 并提交。判断结果不满足时调用 restore_old，探测异常会向外报错。",
+    "file": "scripts/m5_deploy.py",
+    "start": "if alive(running) and running[\"release\"] == record[\"target\"] and self.cli(record[\"target\"], \"ready\").returncode == 0:",
+    "end": "self.restore_old(record)"
+  },
+  {
+    "id": "managed-release-recover-keep-old",
+    "title": "A 还在运行时先检查是否就绪",
+    "summary": "A 就绪就沿用，A 未就绪就保留进程并报错",
+    "symbol": "Deployment.restore_old()",
+    "detail": "先防止停掉不属于本次升级的进程。仍在运行且就绪的 A 可以继续提供服务，随后更新 current 和事务结果。",
+    "file": "scripts/m5_deploy.py",
+    "start": "def restore_old(self, record):",
+    "end": "raise RuntimeError(\"原进程仍在运行但未就绪，保留它等待处理\")"
+  },
+  {
+    "id": "managed-release-recover-restart-old",
+    "title": "需要重启 A 时先预检当前策略",
+    "summary": "用 A 试恢复当前 policy，成功后才启动 A",
+    "symbol": "Deployment.restore_old()",
+    "detail": "若 B 已把策略从 42 保存到了 43，就用 A 预检版本 43。通过后启动 A、切回 current，再标记 rolled_back。预检失败会保留策略文件并报错。",
+    "file": "scripts/m5_deploy.py",
+    "start": "self.stop_process(require_clean=alive(running))",
+    "end": "self.transaction(record, \"rolled_back\")"
+  },
+  {
+    "id": "managed-release-recover-committed",
+    "title": "没有待收尾事务时检查已提交的版本",
+    "summary": "已提交版本活着且就绪就返回，已经退出才重新启动",
+    "symbol": "Deployment.recover()",
+    "detail": "先用 current.json 确认已提交版本。发现不同版本正在运行，或者当前版本仍运行但未就绪时，保留进程并报错。",
+    "file": "scripts/m5_deploy.py",
+    "start": "if record is None or record[\"phase\"] in (\"committed\", \"rolled_back\", \"failed\"):",
+    "end": "self.start_process(current)"
+  },
+  {
+    "id": "managed-release-recover-candidate-test",
+    "title": "对照候选仍就绪时完成升级的测试",
+    "summary": "恢复结果中的当前版本是 B，事务是 committed",
+    "symbol": "test_ready_candidate_after_interruption_can_commit()",
+    "detail": "用例预置未收尾的 candidate_ready 和 B 的进程记录，模拟存活和 ready 成功，再核对恢复后的版本与阶段。",
+    "file": "tests/unit/test_m5_release.py",
+    "start": "def test_ready_candidate_after_interruption_can_commit(self):",
+    "end": "self.assertEqual(result[\"current\"][\"release\"], self.new)"
+  },
+  {
+    "id": "managed-release-recover-policy-test",
+    "title": "对照旧版本读不了新策略时的测试",
+    "summary": "自动回滚失败后保留策略，升级事务记录为 blocked",
+    "symbol": "test_incompatible_rollback_keeps_state_and_blocks()",
+    "detail": "用例让升级失败，再让 A 的预检拒绝当前策略，最后断言策略字节原样保留且不能直接开始新的升级。",
+    "file": "tests/unit/test_m5_release.py",
+    "start": "def test_incompatible_rollback_keeps_state_and_blocks(self):",
+    "end": "self.assertEqual(deploy.read(self.root / \"transaction.json\")[\"phase\"], \"blocked\")"
+  },
+  {
+    "id": "managed-release-rolling-input",
+    "title": "读入实例顺序和就绪数量门槛",
+    "summary": "--roots 指定实例，--minimum-ready 指定本轮以外的就绪数",
+    "symbol": "main()",
+    "detail": "命令行把实例目录、目标版本、就绪门槛和超时时间传给 rolling。三个实例使用门槛 2 时，每轮要先确认其余两个都就绪。",
+    "file": "scripts/m5_deploy.py",
+    "start": "sequence = subcommands.add_parser(\"rolling\")",
+    "end": "result = rolling(args.roots, args.release, args.minimum_ready, args.timeout)"
+  },
+  {
+    "id": "managed-release-rolling-locks",
+    "title": "按固定目录顺序取锁和预检",
+    "summary": "锁住并预检全部实例之后，才开始逐个升级",
+    "symbol": "rolling()",
+    "detail": "目录规范化并排序后，依次取锁和预检。每把锁持有到整个滚动命令结束。实际升级使用 --roots 的原始顺序。",
+    "file": "scripts/m5_deploy.py",
+    "start": "def rolling(roots, target, minimum, timeout):",
+    "end": "deploy.preflight(target)"
+  },
+  {
+    "id": "managed-release-rolling-status",
+    "title": "用实际运行进程检查 ready",
+    "summary": "进程存活且配套 CLI 的 ready 返回 0 才计为就绪",
+    "symbol": "Deployment.status()",
+    "detail": "status 读取进程记录并核对进程存活，再通过该实例运行版本的 dppctl 查询 ready。进程已退出或 CLI 探测失败时，ready 保持 False。",
+    "file": "scripts/m5_deploy.py",
+    "start": "def status(self):",
+    "end": "\"transaction\": read(self.root / \"transaction.json\"), \"hardware_acceptance\": \"not_run\"}"
+  },
+  {
+    "id": "managed-release-rolling-threshold",
+    "title": "排除本轮实例，重查其余实例的数量",
+    "summary": "要升级实例 2 时，只检查 1 和 3",
+    "symbol": "rolling()",
+    "detail": "每轮重新调用其余实例的 status。假如实例 3 在第二轮已经不就绪，而门槛需要 2 个，代码在调用实例 2 的 upgrade 前就会报错。",
+    "file": "scripts/m5_deploy.py",
+    "start": "for root in roots:",
+    "end": "raise RuntimeError(\"其他实例的就绪数量不足，停止后续升级\")"
+  },
+  {
+    "id": "managed-release-rolling-upgrade",
+    "title": "达到门槛后调用单实例升级",
+    "summary": "单实例升级失败时中断后续轮次，报错时列出已完成实例",
+    "symbol": "rolling()",
+    "detail": "rolling 复用单实例 upgrade。单实例失败后会按原来的恢复逻辑处理该实例，已经成功升级的实例保留其版本。返回值表明流量切换由外部负责。",
+    "file": "scripts/m5_deploy.py",
+    "start": "results.append({\"root\": selected, \"result\": deployments[selected].upgrade(target)})",
+    "end": "return {\"success\": True, \"instances\": results, \"traffic_failover\": \"external\", \"lossless_claim\": False}"
+  },
+  {
+    "id": "managed-release-rolling-gate-test",
+    "title": "对照就绪数不足时停在门槛前的测试",
+    "summary": "其余实例未就绪，upgrade 一次也没调用",
+    "symbol": "test_rolling_stops_before_insufficient_ready_instances()",
+    "detail": "用例模拟其余实例的 ready 为 False，门槛是 1。测试同时确认抛出就绪数量不足的错误和没有调用 upgrade。",
+    "file": "tests/unit/test_m5_release.py",
+    "start": "def test_rolling_stops_before_insufficient_ready_instances(self):",
+    "end": "upgrade.assert_not_called()"
+  },
+  {
+    "id": "managed-release-bundle-install-input",
+    "title": "安装先把包路径和预期摘要交给校验函数",
+    "summary": "校验成功后才拿到发布 ID 与待安装文件",
+    "symbol": "Deployment.install()",
+    "detail": "安装函数把 package 和 sha256 传给 verify_bundle。返回的 release_id 用来拼 releases 下的正式版本路径。",
+    "file": "scripts/m5_deploy.py",
+    "start": "def install(self, package, sha256):",
+    "end": "final = self.root / \"releases\" / release_id"
+  },
+  {
+    "id": "managed-release-bundle-pack-digests",
+    "title": "在打包函数中对照三个摘要的来源",
+    "summary": "先为文件建清单，算清单摘要，再算整包摘要",
+    "symbol": "pack()",
+    "detail": "清单为各文件记录摘要、大小和权限。清单自己的摘要是 release_id，最后生成的 tar 字节摘要是 package_sha256。",
+    "file": "scripts/m5_release.py",
+    "start": "manifest = {\"schema\": 1, \"management_version\": int(version[1]), \"source_sha256\": digest(source_tar),",
+    "end": "return {\"release_id\": release_id, \"package_sha256\": digest(data), \"source_sha256\": digest(source_tar),"
+  },
+  {
+    "id": "managed-release-bundle-expected-digest",
+    "title": "打开 tar 之前先对整包摘要",
+    "summary": "计算收到的 tar 文件字节，与调用方的预期值核对",
+    "symbol": "verify_bundle()",
+    "detail": "先检查摘要格式、包文件类型和大小，再读入字节计算 SHA-256。如果与预期值不同，在打开 tar 前就报错。",
+    "file": "scripts/m5_release.py",
+    "start": "def verify_bundle(path, expected_sha256):",
+    "end": "raise ValueError(\"发布包 SHA256 与预期不符\")"
+  },
+  {
+    "id": "managed-release-bundle-members",
+    "title": "检查归档成员并读入内存",
+    "summary": "核对名称、文件类型和大小，保留内容和权限",
+    "symbol": "verify_bundle()",
+    "detail": "只把通过检查的普通文件放入 payload，拒绝链接、越界路径、重名和超限成员。这里收集内存里的字节，安装函数随后才落盘。",
+    "file": "scripts/m5_release.py",
+    "start": "with tarfile.open(fileobj=io.BytesIO(data), mode=\"r:\") as source:",
+    "end": "payload[name] = (source.extractfile(member).read(), member.mode)"
+  },
+  {
+    "id": "managed-release-bundle-manifest",
+    "title": "用清单把包内文件逐个对上",
+    "summary": "文件集合一致，再比较每个文件的摘要、大小和权限",
+    "symbol": "verify_bundle()",
+    "detail": "先检查清单编码与 schema，确认清单和实际文件集合一致，再为每个实际成员重算摘要。单个文件内容不符就报错。",
+    "file": "scripts/m5_release.py",
+    "start": "manifest_bytes = payload.pop(\"manifest.json\")[0]",
+    "end": "raise ValueError(\"发布内容校验失败：\" + name)"
+  },
+  {
+    "id": "managed-release-bundle-return",
+    "title": "返回清单摘要和待安装文件",
+    "summary": "用 SHA-256(manifest.json) 得到发布 ID",
+    "symbol": "verify_bundle()",
+    "detail": "核对源码归档的专用摘要后，把清单加回待安装文件，返回发布 ID、解析后的清单和所有待安装文件。",
+    "file": "scripts/m5_release.py",
+    "start": "if \"source.tar\" not in payload or digest(payload[\"source.tar\"][0]) != manifest.get(\"source_sha256\"):",
+    "end": "return digest(manifest_bytes), manifest, payload"
+  },
+  {
+    "id": "managed-release-bundle-member-test",
+    "title": "对照整包摘要通过但成员校验失败的用例",
+    "summary": "单个成员与旧清单对不上时，整包摘要通过也会报错",
+    "symbol": "test_modified_member_is_not_covered_by_recomputed_package_digest()",
+    "detail": "测试修改样例包中的 bin/dppd，保留原清单。用当前样例包的真实摘要调用校验函数，预期成员核对失败。",
+    "file": "tests/unit/test_m5_release.py",
+    "start": "def test_modified_member_is_not_covered_by_recomputed_package_digest(self):",
+    "end": "release.verify_bundle(package, release.digest(data))"
+  },
+  {
+    "id": "managed-release-install-lock",
+    "title": "安装命令先取得实例的部署锁",
+    "summary": "持有部署锁后调用 install",
+    "symbol": "main()",
+    "detail": "命令行执行 install 时，先用实例目录创建 Deployment 并取得部署锁，把包路径和预期摘要交给 install。",
+    "file": "scripts/m5_deploy.py",
+    "start": "with Deployment(args.root, args.timeout).lock() as deploy:",
+    "end": "result = deploy.install(args.package, args.sha256)"
+  },
+  {
+    "id": "managed-release-install-present",
+    "title": "正式目录已存在时复查版本",
+    "summary": "复查通过才返回 already_present=True",
+    "symbol": "Deployment.install()",
+    "detail": "按发布 ID 找到正式目录后，若目录已经存在，就调用 release 复查。已有文件和清单不符时，复查报错，中断安装。",
+    "file": "scripts/m5_deploy.py",
+    "start": "if final.exists():",
+    "end": "return {\"release_id\": release_id, \"installed\": True, \"already_present\": True}"
+  },
+  {
+    "id": "managed-release-install-verify-existing",
+    "title": "核对正式目录中的清单和文件",
+    "summary": "先校验清单摘要，再逐个核对文件",
+    "symbol": "Deployment.release()",
+    "detail": "release_id 应与清单摘要相同。逐个核对清单中的文件，包括实际路径、大小、权限、硬链接数量和摘要。",
+    "file": "scripts/m5_deploy.py",
+    "start": "def release(self, release_id):",
+    "end": "raise ValueError(\"已安装版本文件被修改：\" + name)"
+  },
+  {
+    "id": "managed-release-install-temp",
+    "title": "首次安装先把整套文件写进临时目录",
+    "summary": "在 releases 下建 .install-* 目录，再写内容和设置权限",
+    "symbol": "Deployment.install()",
+    "detail": "例如 bin/dppd 先写到 .install-xxxx/bin/dppd。代码独占创建文件，写入并调用 fsync，随后设置文件权限。",
+    "file": "scripts/m5_deploy.py",
+    "start": "temporary = Path(tempfile.mkdtemp(prefix=\".install-\", dir=final.parent))",
+    "end": "target.chmod(mode)"
+  },
+  {
+    "id": "managed-release-install-publish",
+    "title": "把整棵临时目录改名为正式目录",
+    "summary": "同步子目录与临时目录，改名后再同步 releases",
+    "symbol": "Deployment.install()",
+    "detail": "所有文件已写入以后，先从深到浅同步目录，再用 rename 让正式版本目录出现。首次安装完成时返回 already_present=False。",
+    "file": "scripts/m5_deploy.py",
+    "start": "for directory in sorted((item for item in temporary.rglob(\"*\") if item.is_dir()), key=lambda p: len(p.parts), reverse=True):",
+    "end": "return {\"release_id\": release_id, \"installed\": True, \"already_present\": False}"
+  },
+  {
+    "id": "managed-release-install-test",
+    "title": "对照同版本复装和已有文件受损的用例",
+    "summary": "完好的版本复装直接返回，已有文件变化时复装报错",
+    "symbol": "test_install_is_idempotent_and_checks_existing_bytes()",
+    "detail": "测试先复装相同发布包，核对 already_present=True，再改动测试目录下的 bin/dppd，确认下次复装报错。",
+    "file": "tests/unit/test_m5_release.py",
+    "start": "def test_install_is_idempotent_and_checks_existing_bytes(self):",
+    "end": "self.instance.install(package, sha)"
+  },
+  {
+    "id": "managed-release-reproduce-directories",
+    "title": "把同一份源码复制到两套独立目录",
+    "summary": "每轮各有 source 和 build",
+    "symbol": "reproduce()",
+    "detail": "两次迭代分别使用 work/0 和 work/1，每轮从同一份已读入内存的文件集合写出源码。",
+    "file": "scripts/m5_release.py",
+    "start": "for index in range(2):",
+    "end": "path.chmod(mode)"
+  },
+  {
+    "id": "managed-release-reproduce-compile",
+    "title": "每轮单独执行 Meson 配置和编译",
+    "summary": "给每轮保留 setup.log 与 compile.log",
+    "symbol": "reproduce()",
+    "detail": "每个 build 目录都配置一次、编译一次。meson compile 的 -j 使用 jobs，编译目标是三项 PROGRAMS。",
+    "file": "scripts/m5_release.py",
+    "start": "for command_line in ([\"meson\", \"setup\", str(build), str(source), \"--buildtype=debugoptimized\", \"-Dtests=true\",",
+    "end": "subprocess.run(command_line, env=environment, stdout=log, stderr=subprocess.STDOUT, check=True)"
+  },
+  {
+    "id": "managed-release-reproduce-build-checks",
+    "title": "记录本轮三个程序的摘要和核对构建选项",
+    "summary": "从实际构建目录读程序与 Meson 选项",
+    "symbol": "reproduce()",
+    "detail": "每轮把 dppd、dppctl 和 dppd-flow-state 的 SHA-256 记为一组，再检查 tests、werror、断言和 debugoptimized。",
+    "file": "scripts/m5_release.py",
+    "start": "results.append({name: digest((build / name).read_bytes()) for name in PROGRAMS})",
+    "end": "raise ValueError(\"复现构建必须开启 tests、werror、断言并使用 debugoptimized\")"
+  },
+  {
+    "id": "managed-release-reproduce-report",
+    "title": "比较两轮摘要并保存结果",
+    "summary": "两组程序摘要一致且原始源码归档未变，才标记成功",
+    "symbol": "reproduce()",
+    "detail": "报告保留两轮程序摘要和第一轮构建信息。比较失败也会写出 success=false，然后抛错。",
+    "file": "scripts/m5_release.py",
+    "start": "result = {\"schema\": 1, \"success\": results[0] == results[1] and digest(archive(source_files(root))) == source_sha256,",
+    "end": "return result"
+  },
+  {
+    "id": "managed-release-reproduce-test",
+    "title": "对照两套路径和显式并发的单测",
+    "summary": "检查两轮配置和编译收到的目录、环境与 jobs",
+    "symbol": "test_reproduce_keeps_two_roots_and_explicit_job_budget()",
+    "detail": "测试用替身生成编译输出，核对两轮的四次命令以及 -j 4、固定环境和路径映射。",
+    "file": "tests/unit/test_m5_release.py",
+    "start": "self.assertEqual(result[\"build_jobs\"], 4)",
+    "end": "self.assertIn(f\"-fdebug-prefix-map={work / str(index)}=/dppd-build\", environment[\"CFLAGS\"])"
+  },
+  {
+    "id": "managed-release-build-environment",
+    "title": "把两轮路径前缀都映射到 /dppd-build",
+    "summary": "固定时间输入、时区等环境值，并映射各轮的绝对路径",
+    "symbol": "reproduce()",
+    "detail": "第一轮和第二轮各有一个 base，分别传给文件路径和调试路径映射选项，目标前缀相同。",
+    "file": "scripts/m5_release.py",
+    "start": "environment = dict(os.environ, SOURCE_DATE_EPOCH=\"0\", TZ=\"UTC\", LC_ALL=\"C\", PYTHONHASHSEED=\"0\")",
+    "end": "environment[\"CFLAGS\"] = (environment.get(\"CFLAGS\", \"\") + \" \" + mapping).strip()"
+  },
+  {
+    "id": "managed-release-build-options",
+    "title": "从 Meson 读取实际构建选项",
+    "summary": "保留选项，并把记录中的本机路径写成 <build-root>",
+    "symbol": "build_metadata()",
+    "detail": "代码读取 meson-info 中的构建选项，保留 buildtype、优化、断言等字段。记录路径映射时把本机根目录统一为占位符。",
+    "file": "scripts/m5_release.py",
+    "start": "def build_metadata(build):",
+    "end": "for argument in metadata[\"options\"].get(key, [])]"
+  },
+  {
+    "id": "managed-release-build-toolchain",
+    "title": "记录依赖版本和实际工具链",
+    "summary": "依赖来自 Meson 信息，编译器等来自配置日志",
+    "symbol": "build_metadata()",
+    "detail": "依赖记录保留 libdpdk 和 threads。编译器、链接器、架构及 Meson 版本从 meson-log.txt 提取，缺少字段时报错。",
+    "file": "scripts/m5_release.py",
+    "start": "elif name == \"intro-dependencies.json\":",
+    "end": "return metadata"
+  },
+  {
+    "id": "managed-release-source-select",
+    "title": "按白名单收集源码和文档",
+    "summary": "从固定目录选出受支持的文件类型",
+    "symbol": "source_files()",
+    "detail": "把指定的根目录文件与 app、include、lib、scripts、tests、docs 中符合规则的普通文件加入源码集合。",
+    "file": "scripts/m5_release.py",
+    "start": "def source_files(root):",
+    "end": "names.add(path.relative_to(root).as_posix())"
+  },
+  {
+    "id": "managed-release-source-normalize",
+    "title": "统一换行和归档中的文件权限",
+    "summary": "文本统一 LF，shell 脚本和其他文件使用各自的固定权限",
+    "symbol": "source_files()",
+    "detail": "读入文件的字节后，对不含空字节的内容做 CRLF 到 LF 转换。随后为 .sh 记录 0755，其他文件记录 0644。",
+    "file": "scripts/m5_release.py",
+    "start": "for name in sorted(names):",
+    "end": "files[name] = (data, 0o755 if name.endswith(\".sh\") else 0o644)"
+  },
+  {
+    "id": "managed-release-source-tar",
+    "title": "按稳定顺序与元数据生成归档",
+    "summary": "文件排序后写入，固定时间、UID、GID 与属主名称",
+    "symbol": "archive()",
+    "detail": "tar 成员顺序和头部字段由代码确定。同一份文件内容与权限在同一工具环境中可重复生成同样的归档字节。",
+    "file": "scripts/m5_release.py",
+    "start": "def archive(files):",
+    "end": "return buffer.getvalue()"
+  },
+  {
+    "id": "managed-release-source-report-digests",
+    "title": "分别生成完整归档摘要和代码逐文件摘要",
+    "summary": "source_sha256 核对整份输入，code_source_sha256 定位代码变化",
+    "symbol": "reproduce()",
+    "detail": "例如仅修改根目录 README.md，完整归档摘要会变，逐文件代码摘要仍相同。两者从同一次 source_files 收集得到。",
+    "file": "scripts/m5_release.py",
+    "start": "files = source_files(root)",
+    "end": "(PurePosixPath(name).suffix in (\".c\", \".h\", \".py\") or PurePosixPath(name).name == \"meson.build\"))}"
+  },
+  {
+    "id": "managed-release-source-archive-test",
+    "title": "对照文件顺序不同而归档一致的单测",
+    "summary": "同一份成员换个传入顺序，仍得到相同 tar",
+    "symbol": "test_same_payload_same_archive_bytes()",
+    "detail": "测试先用两种成员顺序生成 tar，再比较归档字节与固定的 tar 头部字段。",
+    "file": "tests/unit/test_m5_release.py",
+    "start": "def test_same_payload_same_archive_bytes(self):",
+    "end": "self.assertTrue(all(item.mtime == 0 and item.uid == 0 and item.uname == \"\" for item in source))"
+  },
+  {
+    "id": "managed-release-lifecycle-variants",
+    "title": "用发布标签区分两个健康版本",
+    "summary": "相同程序加新标签，重建清单并得到新发布 ID",
+    "symbol": "variant()",
+    "detail": "普通变体的程序字节沿用原包。故障变体只在测试包里替换指定程序，用来触发对应的失败位置。",
+    "file": "tests/integration/m5_release.py",
+    "start": "def variant(original, original_hash, output, tag, failure=None):",
+    "end": "return identity, release.digest(data)"
+  },
+  {
+    "id": "managed-release-lifecycle-package-pair",
+    "title": "核对重复打包，再构造健康版本和故障版本",
+    "summary": "同一构建打包两次，先比整包字节",
+    "symbol": "main()",
+    "detail": "重复包通过比较后，生成带新标签的 B，以及分别触发候选启动失败和策略预检失败的测试包。",
+    "file": "tests/integration/m5_release.py",
+    "start": "first, duplicate = temporary / \"first.tar\", temporary / \"duplicate.tar\"",
+    "end": "incompatible_id, incompatible_hash = variant(first, old_hash, incompatible, \"incompatible-reader\", \"dppd-flow-state\")"
+  },
+  {
+    "id": "managed-release-lifecycle-policy",
+    "title": "等规则持久化后记录检查基准",
+    "summary": "由 flow-collect 确认 durable=yes，再读规则与状态文件",
+    "symbol": "main()",
+    "detail": "flow-create 提交规则 10，收到任务标记后轮询结果。只有持久化成功才保存状态文件字节和规则查询输出作对照。",
+    "file": "tests/integration/m5_release.py",
+    "start": "accepted = cli(instance, \"flow-create\", \"1\", \"0\", \"apply-drop\", \"10\", \"0\", \"0\").stdout",
+    "end": "rule = cli(first_instance, \"get\", \"10\").stdout"
+  },
+  {
+    "id": "managed-release-lifecycle-healthy",
+    "title": "健康升级与显式回退时核对规则",
+    "summary": "升到 B 查规则与策略文件，再回退并查规则",
+    "symbol": "main()",
+    "detail": "升级后将规则查询输出和策略文件字节与基准比较。显式回退后再次查规则，TAP 模式还在两步后都发包检查。",
+    "file": "tests/integration/m5_release.py",
+    "start": "manage(first_instance, \"upgrade\", \"--release\", new)",
+    "end": "report[\"steps\"].append(\"healthy_upgrade_and_explicit_rollback_keep_exact_policy\")"
+  },
+  {
+    "id": "managed-release-lifecycle-failed",
+    "title": "比较启动失败与预检失败",
+    "summary": "启动失败后回到旧版本，预检失败前后进程身份相同",
+    "symbol": "main()",
+    "detail": "两条升级命令都应报错。启动失败检查旧版本和策略文件，预检失败比较原进程身份。",
+    "file": "tests/integration/m5_release.py",
+    "start": "manage(first_instance, \"upgrade\", \"--release\", bad, expected=1)",
+    "end": "assert manage(first_instance, \"status\")[\"process\"][\"identity\"] == before"
+  },
+  {
+    "id": "managed-release-lifecycle-interrupt-controller",
+    "title": "在候选就绪后中断升级控制进程",
+    "summary": "先写入 candidate_ready，再退出测试子进程",
+    "symbol": "main()",
+    "detail": "测试包装原事务记录函数。写入候选就绪阶段后，升级控制进程以 77 退出，候选 daemon 由监督进程继续管理。",
+    "file": "tests/integration/m5_release.py",
+    "start": "program = \"\"\"import os,sys",
+    "end": "run([sys.executable, \"-c\", program, root / \"scripts\", first_instance, new], expected=77)"
+  },
+  {
+    "id": "managed-release-lifecycle-finish-switch",
+    "title": "recover 接手候选已经就绪的升级",
+    "summary": "恢复后确认 B 就绪，并且是当前版本",
+    "symbol": "main()",
+    "detail": "控制进程中断后运行 recover，检查当前发布已经切到 B。TAP 模式再检查它是否继续按规则丢弃。",
+    "file": "tests/integration/m5_release.py",
+    "start": "recovered = manage(first_instance, \"recover\")",
+    "end": "report[\"steps\"].append(\"controller_interruption_recovers_ready_candidate_without_policy_restore\")"
+  },
+  {
+    "id": "managed-release-lifecycle-rolling-result",
+    "title": "验证两个实例实际完成滚动升级",
+    "summary": "两个实例依次升级，两边最终都就绪且使用 B",
+    "symbol": "main()",
+    "detail": "调用 rolling 并要求其余实例至少一个就绪。命令完成后逐个检查两个实例的状态，TAP 模式另外测试规则。",
+    "file": "tests/integration/m5_release.py",
+    "start": "run([sys.executable, root / \"scripts/m5_deploy.py\", \"rolling\", \"--release\", new,",
+    "end": "report[\"steps\"].append(\"two_independent_instances_roll_with_other_ready_gate\")"
+  },
+  {
+    "id": "managed-release-lifecycle-restart-daemon",
+    "title": "当前 daemon 崩溃后按已提交版本重启",
+    "summary": "确认原进程退出，再检查新进程就绪、规则与策略文件",
+    "symbol": "main()",
+    "detail": "测试让已提交版本 B 的进程异常退出。recover 从当前版本和持久策略恢复，验证规则查询和文件字节仍与原基准一致。",
+    "file": "tests/integration/m5_release.py",
+    "start": "current = manage(first_instance, \"status\")[\"process\"][\"identity\"]",
+    "end": "report[\"steps\"].append(\"daemon_crash_replays_current_durable_policy\")"
+  },
+  {
+    "id": "managed-release-lifecycle-tap-setup",
+    "title": "TAP 模式选定实例对应的入口和出口",
+    "summary": "绑定发包口与接收口，并读取发包前的 RX 计数",
+    "symbol": "main.packets()",
+    "detail": "每个实例有自己的一对 TAP 网口。普通模式会跳过这个函数的发包部分。",
+    "file": "tests/integration/m5_release.py",
+    "start": "def packets(instance, number, dropped):",
+    "end": "before = int(re.search(r\"rx_packets=(\\d+)\", cli(instance, \"stats\").stdout)[1])"
+  },
+  {
+    "id": "managed-release-lifecycle-tap-assertions",
+    "title": "逐帧确认 worker 收到，并检查出口结果",
+    "summary": "转发时收包比对，DROP 时等到 RX 增长后检查出口超时",
+    "symbol": "main.packets()",
+    "detail": "每组发送八帧。验证 DROP 时，入口计数必须随发包增长，出口在接收窗口内保持无帧。",
+    "file": "tests/integration/m5_release.py",
+    "start": "for index in range(8):",
+    "end": "except socket.timeout:"
+  },
+  {
+    "id": "managed-release-lifecycle-tap-counts",
+    "title": "通过入口和出口检查后才累加报告计数",
+    "summary": "每组通过后计入八个 received 和对应的 forwarded 或 dropped",
+    "symbol": "main.packets()",
+    "detail": "每组都通过检测后才累加报文计数。完整 TAP 验收的预期是收到 72 帧，其中转发 8 帧、丢弃 64 帧。",
+    "file": "tests/integration/m5_release.py",
+    "start": "report[\"received\"] = report.get(\"received\", 0) + 8",
+    "end": "report[key] = report.get(key, 0) + 8"
+  },
+  {
+    "id": "managed-release-evidence-source",
+    "title": "检查报告成功、源码和范围",
+    "summary": "报告须属于本轮源码，且成功、范围正确、无跳过项",
+    "symbol": "matching()",
+    "detail": "发布报告的 scope 是 M5_software_release_lifecycle。source_sha256 是逐文件代码摘要，须与本轮验收的源码一致。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "def matching(report, source, scope=None, hardware=True):",
+    "end": "no_skips(report)"
+  },
+  {
+    "id": "managed-release-evidence-steps-and-binaries",
+    "title": "对照步骤顺序和实际运行的程序",
+    "summary": "步骤列表完全匹配，三个程序摘要逐项相同",
+    "symbol": "validate_feature()",
+    "detail": "kind=release 时按该类测试的预期顺序核对 steps，再按名称核对 dppd、dppctl、dppd-flow-state 的摘要。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "def validate_feature(report, kind, source, binaries, tap=False):",
+    "end": "require(all(report[\"binary_sha256\"][name] == binaries[name] for name in names), \"功能验收使用另一批二进制\")"
+  },
+  {
+    "id": "managed-release-evidence-packet-counts",
+    "title": "按普通或 TAP 模式核对报文结果",
+    "summary": "发布 TAP 报告应记录 72 收到、8 转发、64 丢弃",
+    "symbol": "validate_feature()",
+    "detail": "发布测试的 TAP 报告要提供三个确切的报文计数。普通报告预期不含 TAP 报文计数字段。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "elif kind in (\"daemon\", \"release\"):",
+    "end": "require(not any(name in report for name in (received, \"forwarded\", \"dropped\")), \"无 TAP 报告不应记录 TAP 结果\")"
+  },
+  {
+    "id": "managed-release-evidence-release-scope",
+    "title": "检查发布报告是否准确说明测试范围",
+    "summary": "健康版本来自同一批程序，两类失败由测试注入",
+    "symbol": "validate_feature()",
+    "detail": "核对 release_pair、incompatible_reader、failed_start 和结论范围。两个发布包相关摘要在这里先检查格式。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "require(report.get(\"release_pair\") == \"same_binaries_distinct_manifests\" and",
+    "end": "\"发布验收缺少可校验的包或夸大了无损及可复现结论\")"
+  },
+  {
+    "id": "managed-release-evidence-release-scope-test",
+    "title": "对照发布证据范围丢失或被夸大的测试",
+    "summary": "删除范围字段或换成历史版本兼容结论都会被拒绝",
+    "symbol": "test_release_version_and_fault_scope_is_required()",
+    "detail": "单测分别改变三个范围字段，再把普通构建报告交给验收代码，预期均会报错。",
+    "file": "tests/unit/test_m5_production_acceptance.py",
+    "start": "def test_release_version_and_fault_scope_is_required(self):",
+    "end": "production.validate_profile(report, self.source)"
+  },
+  {
+    "id": "managed-release-evidence-build-matrix",
+    "title": "先确认四套普通构建报告齐全",
+    "summary": "四个 DPDK 与构建选项组合各占一个位置",
+    "symbol": "complete_software()",
+    "detail": "先逐份校验普通报告并拿到构建组合，要求恰好覆盖配置矩阵，再逐类检查功能 TAP 报告。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "def complete_software(source, contract, profiles, tap, feature_taps, reproducibility, benchmarks):",
+    "end": "require(set(keys) == MATRIX and len(set(keys)) == len(keys), \"四套构建缺项或重复\")"
+  },
+  {
+    "id": "managed-release-evidence-match-tap",
+    "title": "用三个程序摘要找到 TAP 对应的构建",
+    "summary": "每份 TAP 报告应匹配唯一普通构建",
+    "symbol": "complete_software()",
+    "detail": "以 TAP 报告里三个正式程序的摘要查找候选构建。找到唯一构建后，再校验 TAP 报告内容。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "candidates = [profile for profile in profiles if isinstance(report, dict) and",
+    "end": "validate_feature(report, kind, source, profile[\"binary_sha256\"], True)"
+  },
+  {
+    "id": "managed-release-evidence-match-package",
+    "title": "发布 TAP 还要与普通测试使用同一个包",
+    "summary": "核对整包和源码包摘要，再检查四套 TAP 覆盖",
+    "symbol": "complete_software()",
+    "detail": "对匹配到的普通构建比较 package_sha256 与 release_source_sha256。每种 TAP 功能的覆盖集合最后都应等于四套构建矩阵。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "require(all(report[name] == profile[\"evidence\"][\"release\"][name]",
+    "end": "require(covered == MATRIX, \"TAP 尚未覆盖全部构建\")"
+  },
+  {
+    "id": "managed-release-evidence-tap-test",
+    "title": "对照 TAP 报告换包、换构建和错计数的测试",
+    "summary": "任何一项对不上都拒绝整套软件验收",
+    "symbol": "test_tap_categories_builds_packets_and_old_binaries()",
+    "detail": "单测改变 TAP 的二进制摘要、包摘要、计数和完成状态，核对联合验收会拒绝错误证据。",
+    "file": "tests/unit/test_m5_production_acceptance.py",
+    "start": "def test_tap_categories_builds_packets_and_old_binaries(self):",
+    "end": "lambda: self.taps[\"release\"][0].update(success=False)))"
+  },
+  {
+    "id": "managed-release-evidence-repro-source",
+    "title": "核对复现报告里的两类源码摘要",
+    "summary": "代码逐文件摘要与本轮源码相同，完整归档摘要与四份发布报告相同",
+    "symbol": "complete_software()",
+    "detail": "仅修改文档时逐文件代码摘要可以不变，完整归档仍需要一致。两项分别核对。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "result = reproducibility",
+    "end": "result[\"source_sha256\"] for profile in profiles), \"可复现构建源码包与正式发布验收不同\")"
+  },
+  {
+    "id": "managed-release-evidence-repro-binaries",
+    "title": "核对复现报告的两组程序摘要",
+    "summary": "恰好两组，各有三个正式程序，摘要逐项相同",
+    "symbol": "complete_software()",
+    "detail": "先检查每组名称完整和摘要格式正确，再比较两个字典。这里比较复现报告内部的两组结果。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "builds = result.get(\"builds\")",
+    "end": "require(builds[0] == builds[1], \"两个新目录的二进制不是逐字节一致\")"
+  },
+  {
+    "id": "managed-release-evidence-repro-metadata",
+    "title": "检查复现报告记录的参考构建",
+    "summary": "核对严格构建配置、参考 DPDK 版本与工具链身份",
+    "symbol": "complete_software()",
+    "detail": "复现报告记录的配置须为 DPDK 21.11.9、debugoptimized、无 sanitizer，并带编译器、链接器、架构和 Meson 字段。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "metadata = result.get(\"build_metadata\")",
+    "end": "\"可复现构建不是严格的参考版本或缺少工具链身份\")"
+  },
+  {
+    "id": "managed-release-evidence-repro-test",
+    "title": "对照源码包和程序摘要发生变化时的拒绝结果",
+    "summary": "只改文档造成源码包变化也无法通过",
+    "symbol": "test_reproducibility_requires_two_equal_builds_and_exact_source_package()",
+    "detail": "单测依次改变逐文件代码摘要、完整归档摘要、程序列表、第二轮摘要和工具链记录，检查错误证据会被拒绝。",
+    "file": "tests/unit/test_m5_production_acceptance.py",
+    "start": "def test_reproducibility_requires_two_equal_builds_and_exact_source_package(self):",
+    "end": "lambda: self.repro[\"build_metadata\"][\"dependencies\"][0].update(version=\"24.11.8\")))"
+  },
+  {
+    "id": "managed-release-performance-input",
+    "title": "核对性能报告的构建、规模和轮数",
+    "summary": "参考构建、4,096 或 16,384 条规则、恰好五轮样本",
+    "symbol": "validate_benchmark()",
+    "detail": "先核对报告与本轮源码，检查参考 DPDK 和严格构建选项，再检查测试规模和 runs 长度。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "def validate_benchmark(report, source, contract):",
+    "end": "\"性能规模或五轮样本不完整\")"
+  },
+  {
+    "id": "managed-release-performance-queue-median",
+    "title": "从五轮队列样本复算中位数",
+    "summary": "分别取安装耗时和完成 P99 的中位数",
+    "symbol": "validate_benchmark()",
+    "detail": "校验每轮的队列参数、样本计数与耗时，再把五个完成 P99 取中间值。报告中的中位数要与复算相等。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "if report.get(\"scope\") == \"production_async_batch_service_with_memory_driver\":",
+    "end": "require(report.get(\"median_\" + key) == statistics.median(run[key] for run in runs), \"队列中位数与五轮样本不一致\")"
+  },
+  {
+    "id": "managed-release-performance-control-median",
+    "title": "控制面按场景复算五轮中位数",
+    "summary": "三类场景分别计算，再核对残留清理与快照重放",
+    "symbol": "validate_benchmark()",
+    "detail": "每轮都有三个固定位置的测试场景。按同一位置复算四个指标，另外复算清理和重放花费的时间。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "identities = ((\"memory_driver\", rules, 1), (\"memory_driver\", rules, 64), (\"software\", 1024, 1))",
+    "end": "\"控制面中位数与五轮原始样本不一致\")"
+  },
+  {
+    "id": "managed-release-performance-report-test",
+    "title": "对照异常样本和错误汇总会被拒绝的测试",
+    "summary": "缺轮数、错配置、非法计时或改中位数都应失败",
+    "symbol": "test_frozen_performance_thresholds_are_not_relaxed()",
+    "detail": "测试分别修改原始样本与报告汇总，验证验收器会拒绝不一致或超出范围的报告。",
+    "file": "tests/unit/test_m5_production_acceptance.py",
+    "start": "def test_frozen_performance_thresholds_are_not_relaxed(self):",
+    "end": "lambda: self.benchmarks[0][\"build_options\"].update(b_ndebug=\"true\")))"
+  },
+  {
+    "id": "managed-release-performance-delegate-m4",
+    "title": "逐份复算通过后交给 M4 验收器汇总",
+    "summary": "M5 复用 M4 的四份覆盖和八项门槛",
+    "symbol": "complete_software()",
+    "detail": "先校验四份报告的原始样本。然后把它们和其他基线报告交给已有的 M4 验收逻辑。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "require(isinstance(benchmarks, list) and len(benchmarks) == 4, \"需要原四份冻结性能报告\")",
+    "end": "return verify_m4.complete_software(source, contract, [profile[\"evidence\"][\"m4\"] for profile in profiles], tap, benchmarks)"
+  },
+  {
+    "id": "managed-release-performance-contract",
+    "title": "查看冻结的八项性能门槛",
+    "summary": "契约列出吞吐下限、延迟上限、清理与重放上限",
+    "symbol": "performance_gates",
+    "detail": "这里的数值来自固定的验收契约。吞吐用条每秒，延迟、清理和重放用纳秒。",
+    "file": "docs/m4_acceptance_contract.json",
+    "start": "\"performance_gates\": {",
+    "end": "\"snapshot_replay_16384_max_ns\": 5000000000"
+  },
+  {
+    "id": "managed-release-performance-control-gates",
+    "title": "用控制面中位数计算门槛结果",
+    "summary": "吞吐与下限比较，延迟和恢复耗时与上限比较",
+    "symbol": "evaluate_gates()",
+    "detail": "取内存驱动和软件路径的单条样本中位数，还核对恢复耗时。16,384 规模增加内存驱动请求 P99 和快照重放门槛。",
+    "file": "scripts/benchmark_m4.py",
+    "start": "def evaluate_gates(report, contract):",
+    "end": "return checks"
+  },
+  {
+    "id": "managed-release-performance-coverage",
+    "title": "汇总四个场景并核对全部八项结果",
+    "summary": "控制面和队列均覆盖两个规模，固定门槛全部通过",
+    "symbol": "verify_m4.complete_software()",
+    "detail": "异步队列在 4,096 规模提供完成 P99 门槛。16,384 队列也须有样本。汇总后的指标键应与契约一致。",
+    "file": "scripts/verify_m4.py",
+    "start": "kind = (\"queue\" if queue else \"control\", rules)",
+    "end": "return passed"
+  },
+  {
+    "id": "managed-release-performance-all-gates-test",
+    "title": "核对 M5 实际复用了 M4 的八项判定",
+    "summary": "单测比较结果键和契约，并确认 M4 汇总器被调用",
+    "symbol": "test_complete_evidence_reuses_all_eight_frozen_gates()",
+    "detail": "单测核对八项结果全部通过，同时保持单套报告和硬件验收各自的状态。",
+    "file": "tests/unit/test_m5_production_acceptance.py",
+    "start": "def test_complete_evidence_reuses_all_eight_frozen_gates(self):",
+    "end": "original.assert_called_once()"
+  },
+  {
+    "id": "managed-release-software-report-initial",
+    "title": "先写入未完成的初始报告",
+    "summary": "成功、软件完成、整体验收标记初始都是 False",
+    "symbol": "main()",
+    "detail": "初始报告记录本轮源码、启动时间、验收范围与硬件状态。后面再按实际结果更新结论。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "report = {\"schema_version\": 1, \"scope\": COMPLETE_SCOPE if args.complete_software else PROFILE_SCOPE,",
+    "end": "output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding=\"utf-8\")"
+  },
+  {
+    "id": "managed-release-software-report-inputs",
+    "title": "记录验收采用的输入路径和文件摘要",
+    "summary": "解析输入，拒绝重复路径和引用输出文件",
+    "symbol": "main.load()",
+    "detail": "每份输入的路径和 SHA-256 写入报告。重复读取同一份输入、或者把当前输出当作输入时会报错。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "def load(path):",
+    "end": "report[\"inputs\"].append({\"path\": str(path), \"sha256\": hashlib.sha256(path.read_bytes()).hexdigest()})"
+  },
+  {
+    "id": "managed-release-software-report-complete",
+    "title": "全部证据通过后设置软件完成标记",
+    "summary": "保存八项门槛和已验证的构建组合",
+    "symbol": "main()",
+    "detail": "先比对冻结契约摘要、加载现有报告，再执行完整的软件验收。汇总成功返回后，才填入门槛结果并标记软件验收完成。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "contract_bytes = (root / \"docs/m4_acceptance_contract.json\").read_bytes().replace(b\"\\r\\n\", b\"\\n\")",
+    "end": "report[\"complete_m5_software_validation\"] = True"
+  },
+  {
+    "id": "managed-release-software-report-final",
+    "title": "再核一次源码，保存最终结果和退出码",
+    "summary": "失败时撤销软件通过标记并写入 error",
+    "symbol": "main()",
+    "detail": "如果最后发现源码变化，即便此前门槛通过也会清除软件通过标记。finally 写出报告，最后按 success 返回 0 或 1。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "require(source_digest(root) == report[\"source_sha256\"], \"验收期间源码改变\")",
+    "end": "return 0 if report[\"success\"] else 1"
+  },
+  {
+    "id": "managed-release-software-report-test",
+    "title": "对照命令成功与失败写出的结论",
+    "summary": "对照通过时的软件标记和失败时的清除结果",
+    "symbol": "test_cli_only_marks_complete_after_all_inputs_pass()",
+    "detail": "单测跑联合报告的命令入口，核对软件通过但硬件未运行的字段，再注入失败并核对软件标记已经清除。",
+    "file": "tests/unit/test_m5_production_acceptance.py",
+    "start": "def test_cli_only_marks_complete_after_all_inputs_pass(self):",
+    "end": "self.assertFalse(result[\"complete_m5_software_validation\"])"
+  },
+  {
+    "id": "managed-release-profile-command-order",
+    "title": "核对构建目录并安排五个顶层命令",
+    "summary": "编译后依次跑基线、北向、观测和发布测试",
+    "symbol": "run_profile()",
+    "detail": "检查 Meson 记录的源码目录，再组装 compile、baseline、northbound、observability、release 五个命令。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "def run_profile(root, build, destination, report):",
+    "end": "for kind in (\"northbound\", \"observability\", \"release\"))"
+  },
+  {
+    "id": "managed-release-profile-command-results",
+    "title": "执行每条命令并保存退出状态",
+    "summary": "先清掉旧报告，记录日志和退出码，成功后才继续",
+    "symbol": "run_profile()",
+    "detail": "同名步骤重新运行时先移除之前的报告，再执行命令。退出码非零时结束本轮。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "for name, command, timeout in commands:",
+    "end": "require(rc == 0, name + \" 未通过\")"
+  },
+  {
+    "id": "managed-release-profile-compile-identity",
+    "title": "编译成功后记录构建配置和程序摘要",
+    "summary": "从 Meson 信息和实际产物取得本轮构建数据",
+    "symbol": "run_profile()",
+    "detail": "记录构建选项、唯一的 libdpdk 版本、验收程序摘要和单测注册名称，供后续对照。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "if name == \"compile\":",
+    "end": "report[\"expected_unit_names\"] = [item[\"name\"] for item in read_json(build / \"meson-info/intro-tests.json\")]"
+  },
+  {
+    "id": "managed-release-profile-baseline",
+    "title": "跟入基线脚本的四个子步骤",
+    "summary": "基线会继续执行 M4 回归、重启、正式 daemon 和持久请求",
+    "symbol": "verify_m5.main()",
+    "detail": "这些步骤各有原始报告。基线里的 M4 还会继续生成 M3 和 M2 等证据。",
+    "file": "scripts/verify_m5.py",
+    "start": "commands = (",
+    "end": "for name, command, timeout, path in commands:"
+  },
+  {
+    "id": "managed-release-profile-unit-log",
+    "title": "读取 Meson 实际结果和原始日志摘要",
+    "summary": "保存原始日志摘要，提取单测名称、结果和输出",
+    "symbol": "run_profile()",
+    "detail": "从 testlog.json 逐行解析。单套报告保存检查所需的字段，并记录整份日志的 SHA-256。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "log_bytes = (build / \"meson-logs/testlog.json\").read_bytes()",
+    "end": "report[\"unit_passed\"] = len(tests)"
+  },
+  {
+    "id": "managed-release-profile-unit-results",
+    "title": "逐条核对单测名称、状态和输出",
+    "summary": "结果必须是 OK，退出码须为整数 0，名称集合完全对应",
+    "symbol": "validate_units()",
+    "detail": "去掉 Meson 名称前的项目名后，检查重复、漏测和假名。输出中的非零跳过或 sanitizer 标记也会失败。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "def validate_units(report):",
+    "end": "require(sha256(report.get(\"unit_log_sha256\")), \"缺少本轮原始测试日志摘要\")"
+  },
+  {
+    "id": "managed-release-profile-sanitizer-logs",
+    "title": "检查报告目录里的阶段日志",
+    "summary": "扫描 .log 中的 sanitizer 错误并保存日志摘要",
+    "symbol": "run_profile()",
+    "detail": "软件报告记录已检查日志的相对路径和摘要。出现 sanitizer 错误标记时，当前验收失败。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "for path in sorted(destination.rglob(\"*.log\")):",
+    "end": "report[\"sanitizer_errors\"], report[\"scanned_logs_sha256\"] = 0, scanned"
+  },
+  {
+    "id": "managed-release-profile-unit-inventory-test",
+    "title": "对照缺测、失败与重复结果的测试",
+    "summary": "删除、重复或写错名称时，即使报告还在也会被拒绝",
+    "symbol": "test_unit_inventory_cannot_hide_missing_failed_or_repeated_tests()",
+    "detail": "单测检查条数、测试名称、状态、退出码和日志摘要的拒绝条件。",
+    "file": "tests/unit/test_m5_production_acceptance.py",
+    "start": "def test_unit_inventory_cannot_hide_missing_failed_or_repeated_tests(self):",
+    "end": "lambda: self.profiles[0].pop(\"unit_log_sha256\")))"
+  },
+  {
+    "id": "managed-release-profile-unit-output-test",
+    "title": "对照外层成功但内层跳过或报错的测试",
+    "summary": "标准输出或错误输出出现异常也会导致拒绝",
+    "symbol": "test_inner_python_skip_and_sanitizer_output_are_rejected()",
+    "detail": "用例把跳过记录、sanitizer 报错和失效日志摘要放入报告，验证校验器会拒绝。",
+    "file": "tests/unit/test_m5_production_acceptance.py",
+    "start": "def test_inner_python_skip_and_sanitizer_output_are_rejected(self):",
+    "end": "lambda: self.profiles[0].update(scanned_logs_sha256={})))"
+  },
+  {
+    "id": "managed-release-profile-rehash",
+    "title": "结束时重新计算源码和程序摘要",
+    "summary": "用重新读取的摘要核对本轮报告",
+    "symbol": "run_profile()",
+    "detail": "所有命令和日志检查完成后重新读取源码和验收程序，随后用 validate_profile 校验前后及子报告。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "report[\"binary_after_sha256\"] = binary_hashes(build)",
+    "end": "validate_profile(dict(report, success=True), report[\"source_sha256\"])"
+  },
+  {
+    "id": "managed-release-profile-validate-identity",
+    "title": "比对验收前后的源码和程序",
+    "summary": "源码须与本轮一致，二进制须与编译后的一致",
+    "symbol": "validate_profile()",
+    "detail": "程序按完整名称清单检查摘要，随后对照验收前后两份结果。程序变化时，即使测试结果显示成功，单套报告也会失败。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "def validate_profile(report, source):",
+    "end": "require(report.get(\"binary_after_sha256\") == binaries, \"验收期间二进制改变\")"
+  },
+  {
+    "id": "managed-release-profile-child-evidence",
+    "title": "核对所需子报告是否齐全",
+    "summary": "按固定的子报告位置和步骤核对基础证据",
+    "symbol": "validate_profile()",
+    "detail": "单套报告要完整包含 CHILD_PATHS 中列出的子报告，并按其证据范围分别校验。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "evidence = report.get(\"evidence\")",
+    "end": "command_steps(baseline, (\"m4_regression\", \"fresh_process_worker\", \"formal_daemon\", \"durable_requests\"))"
+  },
+  {
+    "id": "managed-release-profile-restart-evidence",
+    "title": "核对重启子报告的程序和状态文件",
+    "summary": "两阶段都成功，且同一持久状态保持相同摘要",
+    "symbol": "validate_profile()",
+    "detail": "重启证据要引用本轮测试程序，两个阶段分别记录成功退出码与状态摘要。状态摘要被改过时会拒绝。",
+    "file": "scripts/verify_m5_production.py",
+    "start": "restart = evidence[\"restart\"]",
+    "end": "packets(restart.get(\"packets\"), {\"received\": 96, \"forwarded\": 48, \"dropped\": 48})"
+  },
+  {
+    "id": "managed-release-profile-identity-test",
+    "title": "对照源文件、程序和子报告变化的测试",
+    "summary": "替换程序摘要或篡改状态文件的摘要都应失败",
+    "symbol": "test_source_and_binary_identity()",
+    "detail": "用例覆盖验收前后身份差异、子报告引用错误的程序，以及重启两阶段状态摘要不一致。",
+    "file": "tests/unit/test_m5_production_acceptance.py",
+    "start": "def test_source_and_binary_identity(self):",
+    "end": "lambda: self.profiles[0][\"evidence\"][\"restart\"][\"stages\"][1].update(state_sha256=digest(\"changed\"))))"
+  },
+  {
+    "id": "managed-release-restart-launch",
+    "title": "分别启动 before 和 after 测试进程",
+    "summary": "两个 EAL 进程使用不同前缀，共用磁盘上的 state 文件",
+    "symbol": "m5_flow_restart.main()",
+    "detail": "Python 按阶段启动同一测试程序，每轮独立运行并写一份日志。状态文件路径相同。",
+    "file": "tests/integration/m5_flow_restart.py",
+    "start": "for stage in (\"before\", \"after\"):",
+    "end": "rc = run_command(command, root, stream, 90)"
+  },
+  {
+    "id": "managed-release-restart-open",
+    "title": "打开状态文件，核对计数器从零开始",
+    "summary": "before 用版本 11，after 恢复版本 48",
+    "symbol": "m5_flow_restart.c/main()",
+    "detail": "两个进程都打开同一个状态文件。规则 1 的版本可按阶段查到，两轮先检查次数和字节数为零，再把软件表接到 worker。",
+    "file": "tests/integration/m5_flow_restart.c",
+    "start": "assert(dppd_flow_store_open(path, NULL, &fixture.store) == 0);",
+    "end": "assert(dppd_runtime_start(&fixture.runtime) == 0);"
+  },
+  {
+    "id": "managed-release-restart-swap-rules",
+    "title": "before 先验证初始规则，再批量交换动作",
+    "summary": "UDP 9000 由 DROP 改为带标记放行，9001 改为 DROP",
+    "symbol": "m5_flow_restart.c/main()",
+    "detail": "先发包验证初始动作，再按旧版本 11、29 提交一批更新，等待结果并核对新版本是 48、49。",
+    "file": "tests/integration/m5_flow_restart.c",
+    "start": "traffic(&fixture, 9000, 16, true, false);",
+    "end": "assert(result.applied && result.generations[0] == 48 && result.generations[1] == 49);"
+  },
+  {
+    "id": "managed-release-restart-traffic",
+    "title": "更新后和恢复后都核对相同报文结果",
+    "summary": "UDP 9000 放行和打标，UDP 9001 丢弃",
+    "symbol": "m5_flow_restart.c/main()",
+    "detail": "用相同的两组报文检查 worker 的处理结果。规则 1 此轮累计 16 次和 1024 字节，缓冲池可用数恢复到原值。",
+    "file": "tests/integration/m5_flow_restart.c",
+    "start": "traffic(&fixture, 9000, 16, false, true);",
+    "end": "assert(rte_mempool_avail_count(fixture.pool) == available);"
+  },
+  {
+    "id": "managed-release-restart-exit",
+    "title": "before 直接退出，after 走正常清理",
+    "summary": "不同的退出方式都保留最新的持久规则",
+    "symbol": "m5_flow_restart.c/main()",
+    "detail": "before 输出检查结果后直接退出。after 核对恢复的版本，停止 worker、关闭存储，并重读文件检查规则数与修订号。",
+    "file": "tests/integration/m5_flow_restart.c",
+    "start": "fflush(stdout);",
+    "end": "assert(dppd_flow_state_load(path, &state) == 0 && state->rule_count == 2 && state->revision == 49);"
+  },
+  {
+    "id": "managed-release-restart-report",
+    "title": "两轮结束后核对日志与状态文件摘要",
+    "summary": "退出成功、after 的清零标记和两轮磁盘摘要都要对上",
+    "symbol": "m5_flow_restart.main()",
+    "detail": "Python 检查退出码及日志标记，计算两轮结束时的状态文件摘要并要求一致。最后写出各阶段和报文汇总。",
+    "file": "tests/integration/m5_flow_restart.py",
+    "start": "text = log.read_text()",
+    "end": "report[\"packets\"] = {\"received\": 96, \"forwarded\": 48, \"dropped\": 48}"
+  },
+  {
+    "id": "managed-release-batch-expected",
+    "title": "两条新规则各带一个旧版本",
+    "summary": "9000 用版本 11，9001 用版本 29",
+    "symbol": "m5_flow_restart.c/main()",
+    "detail": "按规则数组的顺序传入旧版本，然后用同一个任务结果检查两条新版本。",
+    "file": "tests/integration/m5_flow_restart.c",
+    "start": "uint64_t expected[2] = {11, 29};",
+    "end": "assert(result.applied && result.generations[0] == 48 && result.generations[1] == 49);"
+  },
+  {
+    "id": "managed-release-batch-submit",
+    "title": "把旧版本与新规则按下标配对",
+    "summary": "两条变更提交为一个任务",
+    "symbol": "dppd_flow_store_update()",
+    "detail": "resolve() 先把表键转换成内部模板引用，expected[i] 与 requests[i] 再一起交给规则服务。",
+    "file": "lib/control/flow_store.c",
+    "start": "int dppd_flow_store_update(struct dppd_flow_store *s, uint32_t queue, const struct dppd_flow_state_rule *rules,",
+    "end": "rc = dppd_flow_service_update(s->service, queue, updates, count, now, job);"
+  },
+  {
+    "id": "managed-release-batch-admit",
+    "title": "检查两条旧版本后返回任务 ID",
+    "summary": "规则 2 已是版本 30 时，整批返回 -ESTALE",
+    "symbol": "dppd_flow_service_update()",
+    "detail": "逐条检查版本、保存旧规则并标记忙。有一条失败时，释放前面已经取得的模板引用和忙标记。",
+    "file": "lib/control/flow_service.c",
+    "start": "rc = dppd_rule_repository_get(&service->rules, rule->id, &update->original.rule);",
+    "end": "*id = (struct dppd_flow_job_id){service->owner, job->serial, job_slot};"
+  },
+  {
+    "id": "managed-release-batch-versions",
+    "title": "处理任务时分配版本 48、49",
+    "summary": "从当前全局版本 47 继续编号",
+    "symbol": "activate()",
+    "detail": "分别加上 1 和 2，然后提交两条规则的异步创建。任务进入 JOB_CREATE_WAIT。",
+    "file": "lib/control/flow_service.c",
+    "start": "job->requests[i].rule.generation = service->rules.generation + i + 1U;",
+    "end": "job->state = JOB_CREATE_WAIT;"
+  },
+  {
+    "id": "managed-release-batch-handle",
+    "title": "软件异步创建返回句柄",
+    "summary": "每条规则各生成一个完成结果",
+    "symbol": "software_create()",
+    "detail": "软件模式创建的是记录规则 ID 和版本的句柄，worker 的匹配表在后续统一切换。",
+    "file": "lib/dataplane/software_async_flow.c",
+    "start": "object = calloc(1, sizeof(*object));",
+    "end": "*output = object;"
+  },
+  {
+    "id": "managed-release-batch-wait",
+    "title": "等待新旧句柄的异步结果",
+    "summary": "新句柄全建好，旧句柄删除完成后才发布",
+    "symbol": "advance()",
+    "detail": "waiting 表示本阶段还有多少个结果未返回。为零后，先完成从创建到删除的推进，再调用 publish()。",
+    "file": "lib/control/flow_service.c",
+    "start": "static void advance(struct dppd_flow_service *service, struct flow_job *job, uint64_t now_ns)",
+    "end": "int rc = publish(service, job);"
+  },
+  {
+    "id": "managed-release-batch-changes",
+    "title": "一次传入整批软件规则变更",
+    "summary": "每项包含规则 ID、旧版本和新规则",
+    "symbol": "software_publish()",
+    "detail": "两条替换请求都传给 dppd_software_backend_change_batch()。当前快照里的旧版本也会再核对一次。",
+    "file": "lib/control/flow_service.c",
+    "start": "static int software_publish(struct dppd_flow_service *service, struct flow_job *job)",
+    "end": "return dppd_software_backend_change_batch(service->config.software, changes, job->result.count);"
+  },
+  {
+    "id": "managed-release-batch-snapshot",
+    "title": "把两条新规则填入同一份副本",
+    "summary": "所有替换项填完才编译并发布",
+    "symbol": "dppd_software_backend_change_batch()",
+    "detail": "代码先在副本清掉旧槽位，再填入全部新规则。两条替换各自使用新的普通计数。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "if (changes[i].replacement == NULL)",
+    "end": "rc = publish_locked(backend, next);"
+  },
+  {
+    "id": "managed-release-batch-exchange",
+    "title": "一次交换 active 让新规则对 worker 可见",
+    "summary": "worker 从新快照里同时读到 9000、9001 的新规则",
+    "symbol": "publish_locked()",
+    "detail": "新匹配表准备好后只交换一次 active。已经拿到旧快照的 worker 可以继续处理，旧表由 QSBR 延后回收。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "previous = atomic_exchange_explicit(&backend->active, next, memory_order_release);",
+    "end": "if (previous == NULL) {"
+  },
+  {
+    "id": "managed-release-save-poll",
+    "title": "先推进任务，再领取结果",
+    "summary": "重启测试要求 process() 返回 0",
+    "symbol": "finish()",
+    "detail": "持续用同一个任务编号查询。如果本轮推进时写盘失败，测试会在收集结果之前报错。",
+    "file": "tests/integration/m5_flow_restart.c",
+    "start": "static struct dppd_flow_job_result finish(struct fixture *fixture, struct dppd_flow_job_id job)",
+    "end": "assert(rc == -EAGAIN && rte_get_timer_cycles() < deadline);"
+  },
+  {
+    "id": "managed-release-save-revision",
+    "title": "用当前版本与已保存版本决定写盘",
+    "summary": "49 和 47 不一致，触发 flush()",
+    "symbol": "dppd_flow_store_process()",
+    "detail": "推进规则任务后读取最新状态。若版本变化或有待写回执，就保存状态文件。",
+    "file": "lib/control/flow_store.c",
+    "start": "int dppd_flow_store_process(struct dppd_flow_store *s, uint64_t now, uint32_t budget)",
+    "end": "rc = saved;"
+  },
+  {
+    "id": "managed-release-save-snapshot",
+    "title": "把新规则和全局版本填入待保存数据",
+    "summary": "规则 48、49 和全局版本 49 随同一份状态保存",
+    "symbol": "snapshot()",
+    "detail": "从规则服务取出全部规则，恢复每条规则的表键和队列编号，再记录全局版本。",
+    "file": "lib/control/flow_store.c",
+    "start": "static int snapshot(struct dppd_flow_store *s)",
+    "end": "s->state->revision = revision;"
+  },
+  {
+    "id": "managed-release-save-sync",
+    "title": "写临时文件并同步目录",
+    "summary": "文件同步 → rename → 父目录同步",
+    "symbol": "dppd_flow_state_write()",
+    "detail": "第一次同步后才替换正式文件。第二次同步失败时，新文件已经可见，但替换尚未确认落盘。",
+    "file": "lib/control/flow_state.c",
+    "start": "fd = mkostemp(temporary, O_CLOEXEC);",
+    "end": "else if (fsync(directory) != 0)"
+  },
+  {
+    "id": "managed-release-save-saved",
+    "title": "写盘成功才推进已保存版本",
+    "summary": "失败时保留 47 并置 dirty",
+    "symbol": "flush()",
+    "detail": "保存结果决定 dirty 和 last_error。只有保存成功才把 durable_revision 更新为当前状态的 49。",
+    "file": "lib/control/flow_store.c",
+    "start": "int rc = snapshot(s);",
+    "end": "s->requests_dirty = false;"
+  },
+  {
+    "id": "managed-release-save-worker",
+    "title": "受管主循环根据 ready 停止或启动 worker",
+    "summary": "写盘故障时停止转发",
+    "symbol": "dppd_managed_run()",
+    "detail": "主循环在推进任务后查询 ready。写盘失败时停止 worker，完成修复并重新就绪后才恢复。",
+    "file": "lib/runtime/managed.c",
+    "start": "(void)dppd_flow_store_process(store, dppd_monotonic_ms() * UINT64_C(1000000), 64);",
+    "end": "rc = dppd_runtime_start(&runtime);"
+  },
+  {
+    "id": "managed-release-save-fault-test",
+    "title": "对照两次同步失败的文件版本",
+    "summary": "已保存版本都为 111，重读可见 111 或 112",
+    "symbol": "test_durable_receipts()",
+    "detail": "测试在第一次和第二次 fsync 分别注入错误，检查版本差异、领取结果被拒，以及补写后原任务可领取。",
+    "file": "tests/unit/test_flow_store.c",
+    "start": "fail_sync = fault;",
+    "end": "assert(dppd_flow_store_status(store, &status) == 0 && status.ready && status.durable_revision == 112);"
+  },
+  {
+    "id": "managed-release-save-repair",
+    "title": "显式补写已经生效的规则",
+    "summary": "允许在 dirty 时调用 flush()",
+    "symbol": "dppd_flow_store_flush()",
+    "detail": "存储问题排除后直接从当前规则重写文件，原任务继续用同一个任务 ID 查询。",
+    "file": "lib/control/flow_store.c",
+    "start": "int dppd_flow_store_flush(struct dppd_flow_store *s)",
+    "end": "int rc = !s->status.ready || s->status.closing || s->status.residual ? -EUCLEAN : flush(s);"
+  },
+  {
+    "id": "managed-release-replay-load",
+    "title": "after 打开 before 保存的文件",
+    "summary": "先取写锁，再读取状态文件",
+    "symbol": "dppd_flow_store_open()",
+    "detail": "after 使用同一个文件路径。若读取失败，会关闭刚取得的锁并退出。",
+    "file": "lib/control/flow_store.c",
+    "start": "int guard = dppd_flow_state_lock(canonical);",
+    "end": "rc = dppd_flow_state_load(canonical, &state);"
+  },
+  {
+    "id": "managed-release-replay-decode",
+    "title": "分别读取整体版本和每条规则",
+    "summary": "整体版本 49，规则版本 48、49",
+    "symbol": "decode()",
+    "detail": "文件先记录规则数和整体版本，每条规则再单独解码表键、队列和规则描述。",
+    "file": "lib/control/flow_state.c",
+    "start": "s->revision = get(&r);",
+    "end": "if (wire_rule(&r, &s->rules[i].rule, false) != 0)"
+  },
+  {
+    "id": "managed-release-replay-begin",
+    "title": "用整体版本 49 开始重放",
+    "summary": "新规则服务的版本基准来自磁盘",
+    "symbol": "dppd_flow_service_replay_begin()",
+    "detail": "只有空的规则服务才能进入重放。进入后，后续普通更新的版本也会从这个基准继续分配。",
+    "file": "lib/control/flow_service.c",
+    "start": "int dppd_flow_service_replay_begin(struct dppd_flow_service *service, uint64_t revision)",
+    "end": "service->replaying = true;"
+  },
+  {
+    "id": "managed-release-replay-queue",
+    "title": "按文件里的队列提交重放",
+    "summary": "测试里两条规则都进入队列 0",
+    "symbol": "build()",
+    "detail": "表键映射到新进程创建的表，entry->rule 原样送入任务。每批完成后再推进下一批。",
+    "file": "lib/control/flow_store.c",
+    "start": "const struct dppd_flow_state_rule *entry = &s->state->rules[offset];",
+    "end": "rc = wait_internal(s, false, &result);"
+  },
+  {
+    "id": "managed-release-replay-keep",
+    "title": "跳过重放任务的版本分配",
+    "summary": "新建的是句柄，规则版本保持 48、49",
+    "symbol": "activate()",
+    "detail": "普通安装使用当前整体版本继续编号。重放任务直接将文件里的规则提交给异步创建。",
+    "file": "lib/control/flow_service.c",
+    "start": "if (!job->replay)",
+    "end": "rc = dppd_async_flow_submit(service->config.queues[job->queue], job->requests, count, now_ns, flows);"
+  },
+  {
+    "id": "managed-release-replay-record",
+    "title": "按原版本登记恢复出的规则",
+    "summary": "每条版本都须在整体版本 49 以内",
+    "symbol": "dppd_rule_repository_replay_batch()",
+    "detail": "先核对整批的版本和 ID，再把每条规则原样复制到规则记录中。",
+    "file": "lib/control/rule_repository.c",
+    "start": "if (rules[i].id == 0 || rules[i].id == UINT64_MAX || rules[i].generation == 0 ||",
+    "end": "repository->records[slot].rule = rules[i];"
+  },
+  {
+    "id": "managed-release-replay-finish",
+    "title": "全部任务完成后一次恢复匹配表",
+    "summary": "列出整份规则再交给快照构建",
+    "symbol": "dppd_flow_service_replay_end()",
+    "detail": "各重放批次先登记规则，到这里才把全部规则一次送去构建和发布软件匹配表。",
+    "file": "lib/control/flow_service.c",
+    "start": "uint32_t count = service->rules.count;",
+    "end": "rc = dppd_software_backend_restore(service->config.software, rules, count);"
+  },
+  {
+    "id": "managed-release-replay-fresh-count",
+    "title": "新快照给每条规则创建零起点计数",
+    "summary": "hits 和 bytes 都初始化为 0",
+    "symbol": "replace_snapshot()",
+    "detail": "新版匹配表沿用规则版本，同时为每条规则重新创建普通计数。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "next = snapshot_clone(NULL, backend->capacity);",
+    "end": "rc = publish_locked(backend, next);"
+  },
+  {
+    "id": "managed-release-replay-verify",
+    "title": "先查 COUNT 为零，再把软件表交给 worker",
+    "summary": "after 在启动 worker 前已能查规则版本 48",
+    "symbol": "m5_flow_restart.c/main()",
+    "detail": "查询规则 1 的版本 48，确认初始包数和字节数都是零。随后将恢复好的表接入 worker。",
+    "file": "tests/integration/m5_flow_restart.c",
+    "start": "assert(dppd_flow_store_open(path, NULL, &fixture.store) == 0);",
+    "end": "assert(dppd_runtime_start(&fixture.runtime) == 0);"
+  },
+  {
+    "id": "managed-release-replay-fail-fixture",
+    "title": "对照测试的 129 条规则怎样进入两个队列",
+    "summary": "队列 0 共 65 条，分两批重放",
+    "symbol": "flow_state_fixture()",
+    "detail": "规则按下标奇偶放入两个队列，重放先跑队列 0。因此第 70 次创建是在队列 1 已经开始后。",
+    "file": "tests/unit/flow_state_fixture.h",
+    "start": "s->revision = (uint64_t)count * 10U + 91;",
+    "end": "s->rules[i].rule.generation = i * 10U + 3;"
+  },
+  {
+    "id": "managed-release-replay-fail-inject",
+    "title": "让第 70 次创建失败",
+    "summary": "返回 -ENOMEM，前两批已经完成",
+    "symbol": "test_restore_failures()",
+    "detail": "测试驱动计数每次创建操作。第一种情况只让第 70 次创建失败，销毁仍可正常执行。",
+    "file": "tests/unit/test_flow_store.c",
+    "start": "f.fail_create = fault == 0 ? 70 : fault == 1 ? 2 : 0;",
+    "end": "assert(rc == -ENOMEM && store == NULL);"
+  },
+  {
+    "id": "managed-release-replay-fail-cleanup",
+    "title": "清理当前任务已经创建的句柄",
+    "summary": "有句柄才提交销毁并等待结果",
+    "symbol": "cleanup()",
+    "detail": "失败任务保留已取得的句柄，销毁成功后才释放本任务的资源。清理失败会留下任务供后续重试。",
+    "file": "lib/control/flow_service.c",
+    "start": "static void cleanup(struct dppd_flow_service *service, struct flow_job *job, uint64_t now_ns)",
+    "end": "isolate(service, -EUCLEAN);"
+  },
+  {
+    "id": "managed-release-replay-fail-batch",
+    "title": "本批失败就不再推进重放",
+    "summary": "全部成功才会到统一发布点",
+    "symbol": "build()",
+    "detail": "等待返回错误，或任务结果没有应用，本次启动恢复立即返回失败。",
+    "file": "lib/control/flow_store.c",
+    "start": "rc = dppd_flow_service_replay_submit(s->service, q, requests, count, now_ns(), &s->internal_job);",
+    "end": "return dppd_flow_service_replay_end(s->service);"
+  },
+  {
+    "id": "managed-release-replay-fail-previous",
+    "title": "收尾挂起任务，再删除前面登记的规则",
+    "summary": "用规则原 ID 和版本分批提交删除",
+    "symbol": "teardown()",
+    "detail": "当前任务解决后进入关闭状态。已登记的规则通过规则服务删除，每批最多 64 条，也不能超过队列深度。",
+    "file": "lib/control/flow_store.c",
+    "start": "if (s->pending && wait_internal(s, true, &result) != 0)",
+    "end": "rc = dppd_flow_service_remove(s->service, 0, requests, count, now_ns(), &s->internal_job);"
+  },
+  {
+    "id": "managed-release-replay-fail-outcome",
+    "title": "根据清理结果决定是否保留实例和锁",
+    "summary": "清完返回原错误，清不完返回 -EUCLEAN",
+    "symbol": "dppd_flow_store_open()",
+    "detail": "清理完成时 destroy() 关闭锁。清理受阻时把实例写入 output，记录原错误和 residual。",
+    "file": "lib/control/flow_store.c",
+    "start": "int cleanup = teardown(s);",
+    "end": "s->status.ready = true;"
+  },
+  {
+    "id": "managed-release-replay-fail-retry",
+    "title": "再调用 close() 继续清理",
+    "summary": "清理成功才 destroy 并置空调用者指针",
+    "symbol": "dppd_flow_store_close()",
+    "detail": "关闭再次调用 teardown()。失败时保留对象，把本次清理错误记入状态。",
+    "file": "lib/control/flow_store.c",
+    "start": "int rc = teardown(s);",
+    "end": "*output = NULL;"
+  },
+  {
+    "id": "managed-release-replay-fail-proof",
+    "title": "验证写锁仍然占用以及释放后可以重开",
+    "summary": "残留期间返回 -EBUSY，关闭成功后原文件可重开",
+    "symbol": "test_restore_failures()",
+    "detail": "销毁故障和异步结果超时都会留下未就绪的 store。测试解除故障，再用同一个实例完成关闭。",
+    "file": "tests/unit/test_flow_store.c",
+    "start": "assert(rc == -EUCLEAN && store != NULL && dppd_flow_store_software(store) == NULL);",
+    "end": "assert(rc == 0 && store == NULL);"
+  },
+  {
+    "id": "managed-release-lock-store",
+    "title": "取得写锁后才读取状态文件",
+    "summary": "store 保留 guard 供后续保存使用",
+    "symbol": "dppd_flow_store_open()",
+    "detail": "先把父目录解析成绝对路径，再取得 .lock 的描述符。读文件失败时关闭描述符，成功后把它交给 store 持有。",
+    "file": "lib/control/flow_store.c",
+    "start": "int rc = dppd_flow_state_path(path, &canonical);",
+    "end": "s->guard = guard;"
+  },
+  {
+    "id": "managed-release-lock-acquire",
+    "title": "在独立的 .lock 文件上申请独占锁",
+    "summary": "被占用时不等，立即返回 -EBUSY",
+    "symbol": "dppd_flow_state_lock()",
+    "detail": "lock_name() 给数据文件路径加上 .lock。打开后检查文件，再用 LOCK_EX 和 LOCK_NB 尝试加锁。",
+    "file": "lib/control/flow_state.c",
+    "start": "int dppd_flow_state_lock(const char *path)",
+    "end": "return fd;"
+  },
+  {
+    "id": "managed-release-lock-identity",
+    "title": "确认 guard 仍指向当前的锁文件",
+    "summary": "路径被换到另一个 inode 时返回 -ESTALE",
+    "symbol": "dppd_flow_state_write()",
+    "detail": "fstat 查看已打开的描述符，lstat 查看当前锁路径。设备号和 inode 号须相同。",
+    "file": "lib/control/flow_state.c",
+    "start": "if (guard < 0 || fstat(guard, &held) != 0 || lstat(name, &named) != 0 || held.st_dev != named.st_dev ||",
+    "end": "return -ESTALE;"
+  },
+  {
+    "id": "managed-release-lock-rename",
+    "title": "只替换规则状态文件",
+    "summary": "锁仍在 flow.state.lock 上",
+    "symbol": "dppd_flow_state_write()",
+    "detail": "临时文件同步后 rename 到数据路径。持续持有的 guard 对应独立锁文件，发生数据文件替换时照常保护下一次写入。",
+    "file": "lib/control/flow_state.c",
+    "start": "if (rc == 0 && rename(temporary, path) != 0)",
+    "end": "else if (fsync(directory) != 0)"
+  },
+  {
+    "id": "managed-release-lock-save",
+    "title": "一次性保存也要拿同一把锁",
+    "summary": "daemon 持锁时直接保存也会返回 -EBUSY",
+    "symbol": "dppd_flow_state_save()",
+    "detail": "先按同样方式解析路径和取锁，持锁写入，最后关闭描述符。",
+    "file": "lib/control/flow_state.c",
+    "start": "int dppd_flow_state_save(const char *path, const struct dppd_flow_state *state)",
+    "end": "close(guard);"
+  },
+  {
+    "id": "managed-release-lock-release",
+    "title": "store 释放写锁时只关闭描述符",
+    "summary": "锁文件留在原位，供下一次打开",
+    "symbol": "destroy()",
+    "detail": "重放失败留下的实例只有在清理完成并调用 destroy() 后才释放描述符。",
+    "file": "lib/control/flow_store.c",
+    "start": "static void destroy(struct dppd_flow_store *s)",
+    "end": "close(s->guard);"
+  },
+  {
+    "id": "managed-release-lock-contender",
+    "title": "单测启动另一个进程争用相同文件",
+    "summary": "同一进程的另一次打开和直接保存也会失败",
+    "symbol": "test_restart_and_writer_lock()",
+    "detail": "外层 store 持锁时分别测试另一次打开、直接保存和 exec 后的独立测试进程。",
+    "file": "tests/unit/test_flow_store.c",
+    "start": "static void test_restart_and_writer_lock(const char *path)",
+    "end": "WEXITSTATUS(contender_status) == 0);"
+  },
+  {
+    "id": "managed-release-lock-busy",
+    "title": "竞争进程验证 -EBUSY",
+    "summary": "未取得锁时不会得到 store",
+    "symbol": "test_flow_store.c/main()",
+    "detail": "带 --locked 启动的进程重新打开同一路径，断言打开失败且 store 指针为空。",
+    "file": "tests/unit/test_flow_store.c",
+    "start": "if (argc == 3 && strcmp(argv[1], \"--locked\") == 0) {",
+    "end": "assert(dppd_flow_store_open(argv[2], NULL, &store) == -EBUSY && store == NULL);"
+  },
+  {
+    "id": "managed-release-decode-open",
+    "title": "加锁后读取，失败就归还锁",
+    "summary": "损坏的文件在规则重放前被拒绝",
+    "symbol": "dppd_flow_store_open()",
+    "detail": "状态文件读取失败时立即关闭 guard 并返回错误，尚未创建要重放的规则服务。",
+    "file": "lib/control/flow_store.c",
+    "start": "int guard = dppd_flow_state_lock(canonical);",
+    "end": "struct dppd_flow_store *s = calloc(1, sizeof(*s));"
+  },
+  {
+    "id": "managed-release-decode-read",
+    "title": "先检查文件再读取内容",
+    "summary": "只接受符合大小要求的普通文件",
+    "symbol": "dppd_flow_state_load()",
+    "detail": "检查实际打开的文件类型、硬链接数和大小，读取成功才交给 decode。",
+    "file": "lib/control/flow_state.c",
+    "start": "int dppd_flow_state_load(const char *path, struct dppd_flow_state **output)",
+    "end": "rc = decode(data, (size_t)st.st_size, output);"
+  },
+  {
+    "id": "managed-release-decode-header",
+    "title": "区分格式版本不支持与损坏",
+    "summary": "格式 7 返回 -EPROTONOSUPPORT，长度或 CRC 错返回 -EBADMSG",
+    "symbol": "decode()",
+    "detail": "先核对八字节标记，再核对格式 1 到 6。版本通过后再检查长度和 CRC32。",
+    "file": "lib/control/flow_state.c",
+    "start": "static int decode(uint8_t *data, size_t size, struct dppd_flow_state **output)",
+    "end": "struct dppd_flow_state *s = calloc(1, sizeof(*s));"
+  },
+  {
+    "id": "managed-release-decode-crc",
+    "title": "校验字段按零参加整份文件计算",
+    "summary": "头部和数据区一起参加 CRC32",
+    "symbol": "checksum()",
+    "detail": "偏移 24 开始的 8 个字节用来存校验值。计算 CRC32 时把这个位置看作零。",
+    "file": "lib/control/flow_state.c",
+    "start": "static uint32_t checksum(const uint8_t *data, size_t size)",
+    "end": "return dppd_crc32_record(data, size, 24, 8);"
+  },
+  {
+    "id": "managed-release-decode-rules",
+    "title": "检查每条规则的版本和引用",
+    "summary": "例如整体版本 49 不能包含版本 50 的规则",
+    "symbol": "dppd_flow_state_validate()",
+    "detail": "逐条核对 ID、版本、网口、队列和模板等要求。对应校验失败时直接返回 -EINVAL。",
+    "file": "lib/control/flow_state.c",
+    "start": "const struct dppd_flow_state_rule *entry = &state->rules[i];",
+    "end": "++queue_flows[entry->queue];"
+  },
+  {
+    "id": "managed-release-decode-compare",
+    "title": "重新编码后和原始字节比对",
+    "summary": "即使 CRC 正确，高位被截断也会被发现",
+    "symbol": "decode()",
+    "detail": "先校验解码后的配置，再重新编码逐字节比对。任何比较不符的文件都会得到 -EBADMSG。",
+    "file": "lib/control/flow_state.c",
+    "start": "if (r.error != 0 || r.offset != size)",
+    "end": "*output = s;"
+  },
+  {
+    "id": "managed-release-decode-mutated",
+    "title": "对照四种异常文件用例",
+    "summary": "校验和错误、字段截断、未知版本和文件截短",
+    "symbol": "test_flow_state.c/main()",
+    "detail": "测试分别改动这四种情形，检查返回码以及读取失败时输出仍为空。",
+    "file": "tests/unit/test_flow_state.c",
+    "start": "for (unsigned int mutation = 0; mutation < 4; ++mutation) {",
+    "end": "assert(loaded == NULL);"
+  },
+  {
+    "id": "managed-release-decode-invalid",
+    "title": "对照两个规则内容错误",
+    "summary": "原规则版本越界和模板键不存在均返回 -EINVAL",
+    "symbol": "test_flow_state.c/main()",
+    "detail": "直接调用规则状态校验，验证规则版本不能超过整体版本，模板键也必须指向已有模板。",
+    "file": "tests/unit/test_flow_state.c",
+    "start": "uint64_t saved = state->rules[0].rule.generation;",
+    "end": "state->rules[0].table_key = 100;"
+  },
+  {
+    "id": "managed-release-format-header",
+    "title": "从文件头找格式版本",
+    "summary": "从偏移 8 写入格式 1～6",
+    "symbol": "encode()",
+    "detail": "规则整体版本 49 已经写在规则区。这里看准备保存的配置，依次检查 ARP、ND6、连接跟踪和路由。都没有时，有请求记录选 v2，否则选 v1。",
+    "file": "lib/control/flow_state.c",
+    "start": "memcpy(w.data, \"DPPM4CFG\", 8);",
+    "end": "put(&w, checksum(w.data, *size));"
+  },
+  {
+    "id": "managed-release-format-write",
+    "title": "回看规则后面写了什么",
+    "summary": "先写路由和策略，最后写请求记录",
+    "symbol": "encode()",
+    "detail": "写文件头前，程序已经按顺序写好了各段。以 v6 为例，先写路由，用两个标记分别说明有没有连接跟踪和 ND6，写完 ARP 再标明有没有请求记录。",
+    "file": "lib/control/flow_state.c",
+    "start": "w.error = wire_routing(&w, s->routing, true);",
+    "end": "w.error = wire_requests(&w, s->requests, true);"
+  },
+  {
+    "id": "managed-release-format-routing",
+    "title": "读完规则，下一段是什么",
+    "summary": "v1 结束，v2 读请求记录，v3 起先读路由",
+    "symbol": "decode()",
+    "detail": "启动时已经读过文件头。读到规则末尾，v1 和 v2 都跳过路由分支。v2 的 has_requests 为真，会直接读取请求记录。",
+    "file": "lib/control/flow_state.c",
+    "start": "bool has_requests = version == 2;",
+    "end": "if (wire_routing(&r, s->routing, false) != 0)"
+  },
+  {
+    "id": "managed-release-format-conntrack",
+    "title": "路由后要读连接跟踪吗",
+    "summary": "v3 跳过，v4 直接读，v5 和 v6 看标记",
+    "symbol": "decode()",
+    "detail": "v4 的下一段一定是连接跟踪策略。v5 和 v6 先读 8 字节标记，0 跳过，1 才读策略，大于 1 就拒绝文件。",
+    "file": "lib/control/flow_state.c",
+    "start": "bool has_conntrack = version == 4;",
+    "end": "if (wire_conntrack(&r, s->conntrack, false) != 0)"
+  },
+  {
+    "id": "managed-release-format-nd6",
+    "title": "区分 v5 和 v6 的 ND6",
+    "summary": "v5 直接读，v6 需要先读标记",
+    "symbol": "decode()",
+    "detail": "v5 必有 IPv6 邻居发现策略。v6 可以只配 ARP，此时 ND6 标记为 0，读完标记就该读 ARP。",
+    "file": "lib/control/flow_state.c",
+    "start": "bool has_nd6 = version == 5;",
+    "end": "if (wire_nd6(&r, s->nd6, false) != 0)"
+  },
+  {
+    "id": "managed-release-format-requests",
+    "title": "读完 ARP 后还有什么",
+    "summary": "v3～v6 都要读请求记录标记",
+    "symbol": "decode()",
+    "detail": "只有 v6 在这里读取 ARP。所有带路由的格式随后都用标记决定是否读取请求记录。v2 早已确定有记录，直接进入同一个 wire_requests。",
+    "file": "lib/control/flow_state.c",
+    "start": "s->arp = calloc(1, sizeof(*s->arp));",
+    "end": "if (wire_requests(&r, s->requests, false) != 0)"
+  },
+  {
+    "id": "managed-release-format-legacy",
+    "title": "对照旧文件从 v1 变到 v3",
+    "summary": "保存请求后是 v2，增加路由后是 v3",
+    "symbol": "test_versions_and_requests()",
+    "detail": "测试关闭并重新打开 v2 文件，确认此时没有路由。绑定端口再更新路由，文件格式变为 v3，配置整体版本则到了 94。",
+    "file": "tests/unit/test_flow_routing.c",
+    "start": "assert(file_version(path) == 1);",
+    "end": "assert(dppd_flow_store_close(&store) == 0 && file_version(path) == 3);"
+  },
+  {
+    "id": "managed-release-format-skip",
+    "title": "没有 ND6 也能写成 v6",
+    "summary": "已有连接跟踪，直接增加 ARP",
+    "symbol": "test_policy_and_guards()",
+    "detail": "这里从 v4 直接保存为 v6。连接跟踪标记为 1，ND6 标记为 0，读完连接跟踪和 ND6 标记就能找到 ARP。",
+    "file": "tests/unit/test_flow_arp.c",
+    "start": "assert(file_version(path) == 4);",
+    "end": "assert(first.generations[0] == 1 && file_version(path) == 6);"
+  },
+  {
+    "id": "managed-release-format-coexist",
+    "title": "加上 ARP 后，原来的 ND6 还在吗",
+    "summary": "v5 写成 v6，重开后核对两份策略",
+    "symbol": "test_nd_coexistence()",
+    "detail": "这次先保存 ND6，后加 ARP，v6 的 ND6 标记为 1。关闭再打开文件，测试分别把读回的 ND6 和 ARP 策略与原值比较。",
+    "file": "tests/unit/test_flow_arp.c",
+    "start": "apply(store, &nd, 0);",
+    "end": "assert(memcmp(&recovered.policy, &arp.payload.arp.policy, sizeof(recovered.policy)) == 0);"
+  },
+  {
+    "id": "managed-release-record-entry",
+    "title": "每条记录先写哪两个数",
+    "summary": "表键 8 字节，提交队列号 8 字节",
+    "symbol": "encode()",
+    "detail": "规则数量和整体版本只写一次。循环里两次 put 各写 8 字节，随后 wire_rule 写规则内容。先对照重启测试，看看第一条记录实际传了什么。",
+    "file": "lib/control/flow_state.c",
+    "start": "put(&w, s->rule_count);",
+    "end": "int rc = wire_rule(&w, &rule, true);"
+  },
+  {
+    "id": "managed-release-record-example",
+    "title": "对照更新后的 UDP 9000",
+    "summary": "表键 200，队列 0，规则 ID 1，版本 48",
+    "symbol": "m5_flow_restart.c/main()",
+    "detail": "测试中 updates[0] 用放行模板，目的端口改成 9000。两条规则更新后分别拿到版本 48 和 49。接下来跟着第一条回到 wire_rule。",
+    "file": "tests/integration/m5_flow_restart.c",
+    "start": "struct dppd_flow_state_rule updates[2] = {{200, 0, request(&fixture, true, 1).rule},",
+    "end": "assert(result.applied && result.generations[0] == 48 && result.generations[1] == 49);"
+  },
+  {
+    "id": "managed-release-record-wire",
+    "title": "从规则 ID 开始读写",
+    "summary": "writing 为真时编码，为假时解码",
+    "symbol": "wire_rule()",
+    "detail": "当前位置已经越过表键和队列号。剩余空间不足就返回 -EBADMSG。空间够时，读和写都按 DPPD_PERSISTENCE_RULE_BYTES 前进。",
+    "file": "lib/control/flow_state.c",
+    "start": "static int wire_rule(struct codec *c, struct dppd_rule *rule, bool writing)",
+    "end": "return rc;"
+  },
+  {
+    "id": "managed-release-record-size",
+    "title": "规则占 776 字节，整条记录占 792 字节",
+    "summary": "40 + 8 × 68 + 8 × 24 = 776",
+    "symbol": "DPPD_PERSISTENCE_RULE_BYTES",
+    "detail": "六种状态文件共用 v5 规则编码。规则头、匹配项和动作一共 776 字节，加上前面的 16 字节，从这条记录的表键到下一条表键正好是 792 字节。",
+    "file": "lib/control/persistence_codec.h",
+    "start": "#define DPPD_PERSISTENCE_RULE_BYTES (40U + DPPD_RULE_MAX_ITEMS * 68U + DPPD_RULE_MAX_ACTIONS * 24U)",
+    "end": "#define DPPD_PERSISTENCE_RULE_BYTES (40U + DPPD_RULE_MAX_ITEMS * 68U + DPPD_RULE_MAX_ACTIONS * 24U)"
+  },
+  {
+    "id": "managed-release-record-encoder",
+    "title": "写入时用哪种布局",
+    "summary": "匹配项宽 68 字节，动作宽 24 字节",
+    "symbol": "dppd_persistence_rule_encode()",
+    "detail": "这里调用 encode_rule。v5 沿用 v3 的匹配项宽度，动作宽度改为 24 字节。两个常量分别确定匹配项和动作之间的间距。",
+    "file": "lib/control/persistence.c",
+    "start": "int dppd_persistence_rule_encode(const struct dppd_rule *rule, uint8_t *output)",
+    "end": "return encode_rule(rule, output, DPPD_SNAPSHOT_V3_MATCH_SIZE, DPPD_SNAPSHOT_V5_ACTION_SIZE);"
+  },
+  {
+    "id": "managed-release-record-header",
+    "title": "先清零，再写 40 字节规则头",
+    "summary": "ID 1、版本 48、3 个匹配项、3 个动作",
+    "symbol": "encode_rule()",
+    "detail": "output 指向规则 ID。ID 和版本分别从偏移 0、8 开始。偏移 32、34 记录实际用了多少个匹配项和动作。未填写的位置保持为零。",
+    "file": "lib/control/persistence.c",
+    "start": "memset(output, 0,",
+    "end": "put_u16_le(output + 36, rule->install_port_id);"
+  },
+  {
+    "id": "managed-release-record-udp",
+    "title": "从第 3 个匹配项找到 9000",
+    "summary": "40 + 2 × 68 + 8 = 184",
+    "symbol": "encode_rule()",
+    "detail": "ETH、IPv4 之后是 UDP。第 3 个匹配项的下标为 2，目的端口在项内偏移 8，保留网络字节序 23 28。从整条记录的表键开始数，偏移是 16 + 184 = 200。",
+    "file": "lib/control/persistence.c",
+    "start": "uint8_t *encoded = output + DPPD_SNAPSHOT_RULE_HEADER_SIZE + i * match_size;",
+    "end": "memcpy(encoded + 8, &match->spec.l4.dst_be, 2);"
+  },
+  {
+    "id": "managed-release-record-mark",
+    "title": "找到第一个动作 MARK(42)",
+    "summary": "动作从 584 开始，参数从 592 开始",
+    "symbol": "encode_rule()",
+    "detail": "虽然只用了 3 个匹配项，动作区仍排在全部 8 个位置之后。第一个动作的参数在项内偏移 8，42 按小端写成 2A 00 00 00。",
+    "file": "lib/control/persistence.c",
+    "start": "uint8_t *encoded = output + DPPD_SNAPSHOT_RULE_HEADER_SIZE + DPPD_RULE_MAX_ITEMS * match_size + i * action_size;",
+    "end": "put_u32_le(configuration, action->conf.mark_id);"
+  },
+  {
+    "id": "managed-release-record-read",
+    "title": "重启后从相同位置读回",
+    "summary": "两次 get，再以 writing=false 读规则",
+    "symbol": "decode()",
+    "detail": "读到 rule_count 为 2，revision 为 49。分配两条记录的空间后，先读表键和提交队列号，随后 wire_rule 把规则写回 s->rules[i].rule。",
+    "file": "lib/control/flow_state.c",
+    "start": "s->rule_count = count;",
+    "end": "if (wire_rule(&r, &s->rules[i].rule, false) != 0)"
+  },
+  {
+    "id": "managed-release-record-decoder",
+    "title": "沿读取分支回到 v5 布局",
+    "summary": "从下方的解码入口进入上方的 decode_rule_v5",
+    "symbol": "dppd_persistence_rule_decode()",
+    "detail": "wire_rule 传入当前的缓冲区地址和目标结构体。decode_rule_v5 将规则头、匹配项、动作的宽度交给 decode_rule_layout，读写两边使用相同的偏移。",
+    "file": "lib/control/persistence.c",
+    "start": "static int decode_rule_v5(const uint8_t *input, struct dppd_rule *rule)",
+    "end": "return decode_rule_v5(input, rule);"
+  },
+  {
+    "id": "managed-release-record-restore",
+    "title": "按规则头里的数量逐项还原",
+    "summary": "数量先检查，越界就返回 -EBADMSG",
+    "symbol": "decode_rule_layout()",
+    "detail": "先取回 ID、版本、安装端口和两个数量。匹配项和动作各最多 8 个，UDP 9000 这条规则两项数量都是 3。",
+    "file": "lib/control/persistence.c",
+    "start": "rule->id = get_u64_le(input);",
+    "end": "match->type = (enum dppd_match_type)get_u32_le(encoded);"
+  },
+  {
+    "id": "managed-release-record-unused",
+    "title": "第 4 个匹配位置能有数据吗",
+    "summary": "只声明了 3 项，其余 5 个位置必须全零",
+    "symbol": "decode_rule_layout()",
+    "detail": "本例中匹配区和动作区各有 5 个空位。任一空位含非零字节就返回 -EBADMSG。空位检查通过后，还要校验规则本身。",
+    "file": "lib/control/persistence.c",
+    "start": "if (action_size == DPPD_SNAPSHOT_V5_ACTION_SIZE &&",
+    "end": "if (dppd_rule_validate(rule, validation_error, sizeof(validation_error)) != 0)"
+  },
+  {
+    "id": "managed-release-record-proof",
+    "title": "对照 129 条规则的读写用例",
+    "summary": "逐条比较规则内容、版本和队列号",
+    "symbol": "test_flow_state.c/main()",
+    "detail": "测试保存 129 条规则后重新加载。dppd_rule_equal 比较规则内容，下一行单独断言 generation 和交替分配的提交队列号。",
+    "file": "tests/unit/test_flow_state.c",
+    "start": "struct dppd_flow_state *state = flow_state_fixture(129), *loaded = NULL;",
+    "end": "assert(loaded->rules[i].rule.generation == state->rules[i].rule.generation && loaded->rules[i].queue == i % 2U);"
+  },
+  {
+    "id": "managed-release-template-decode",
+    "title": "读完文件，为什么还要校验",
+    "summary": "从 decode 进入整份配置的检查",
+    "symbol": "decode()",
+    "detail": "上一节已经读回 UDP 9000、表键 200。现在要核对这张表是否存在，规则能否使用它。若表键或模板出错，校验返回 -EINVAL，在这里转成 -EBADMSG。",
+    "file": "lib/control/flow_state.c",
+    "start": "rc = dppd_flow_state_validate(s);",
+    "end": "goto fail;"
+  },
+  {
+    "id": "managed-release-template-tables",
+    "title": "先检查每张表的定义",
+    "summary": "第一次传入模板自己的示例规则",
+    "symbol": "dppd_flow_state_validate()",
+    "detail": "这轮遍历 tables。表键必须按升序排列，模板示例要符合安装端口、动作和引用等要求。接下来对照测试中这两张表是怎样创建的。",
+    "file": "lib/control/flow_state.c",
+    "start": "const struct dppd_flow_state_table *t = &state->tables[i];",
+    "end": "return -EINVAL;"
+  },
+  {
+    "id": "managed-release-template-example",
+    "title": "找到表 200 的示例",
+    "summary": "下标 1 对应表键 200，示例 ID 为 2",
+    "symbol": "initialize()",
+    "detail": "循环到 i=1 时，表键是 (1+1)×100，request 的 allow 参数为真，示例 ID 为 2。沿 request 看一下它规定了哪些匹配项和动作。",
+    "file": "tests/integration/m5_flow_restart.c",
+    "start": "state->tables[i].key = (i + 1U) * 100U;",
+    "end": "state->rules[i].rule.generation = i == 0 ? 11 : 29;"
+  },
+  {
+    "id": "managed-release-template-sample",
+    "title": "示例用 9001，规则却用 9000",
+    "summary": "表 200 要求 MARK(42)、COUNT、ALLOW",
+    "symbol": "request()",
+    "detail": "allow 为真时，示例的 UDP 端口为 9001，掩码为 0xFFFF。表 100 的示例用 COUNT、DROP。更新后规则 ID 1 仍匹配 9000，却改用表 200。带着这两个端口回到配置校验。",
+    "file": "tests/integration/m5_flow_restart.c",
+    "start": "value.rule.matches[0].type = DPPD_MATCH_ETH;",
+    "end": "value.rule.actions[allow ? 2 : 1].type = allow ? DPPD_ACTION_ALLOW : DPPD_ACTION_DROP;"
+  },
+  {
+    "id": "managed-release-template-entry",
+    "title": "再检查实际规则属于哪张表",
+    "summary": "第二次传入文件里读回的规则 r",
+    "symbol": "dppd_flow_state_validate()",
+    "detail": "entry 是表键、队列号和规则组成的记录。r 指向其中的规则。这里用 entry->table_key 查找表，再将表的 spec 和 r 交给模板匹配函数。",
+    "file": "lib/control/flow_state.c",
+    "start": "const struct dppd_flow_state_rule *entry = &state->rules[i];",
+    "end": "int t = table_index(state, entry->table_key);"
+  },
+  {
+    "id": "managed-release-template-lookup",
+    "title": "表键 200 为什么得到 1",
+    "summary": "逐个比较表键，返回数组下标",
+    "symbol": "table_index()",
+    "detail": "先比较 tables[0].key，也就是 100。再比较 tables[1].key，等于 200，于是返回 1。若查找 999，遍历结束仍没找到，返回 -1。",
+    "file": "lib/control/flow_state.c",
+    "start": "static int table_index(const struct dppd_flow_state *state, uint64_t key)",
+    "end": "return -1;"
+  },
+  {
+    "id": "managed-release-template-guard",
+    "title": "找不到表时停在哪里",
+    "summary": "t < 0 成立，跳过右边的模板访问",
+    "symbol": "dppd_flow_state_validate()",
+    "detail": "C 的 || 从左向右判断，遇到真值就停。表键 999 让 t 为 -1，程序直接走错误分支。若表键是 200，版本 48 也未超过整体版本 49，才能继续核对模板。",
+    "file": "lib/control/flow_state.c",
+    "start": "int t = table_index(state, entry->table_key);",
+    "end": "return -EINVAL;"
+  },
+  {
+    "id": "managed-release-template-copy",
+    "title": "为什么先复制两条规则",
+    "summary": "expected 来自模板，candidate 来自实际规则",
+    "symbol": "dppd_flow_template_matches()",
+    "detail": "先检查容量、示例和动态参数标记。随后把实际规则复制到 candidate，只把副本的 ID 从 1 换成示例 ID 2。文件里读回的规则没有改变。",
+    "file": "lib/control/flow_template.c",
+    "start": "static bool spec_valid(const struct dppd_flow_template_spec *spec)",
+    "end": "candidate.id = expected.id;"
+  },
+  {
+    "id": "managed-release-template-ports",
+    "title": "把副本的端口从 9000 换成 9001",
+    "summary": "单个端口值可变，端口掩码保留原值",
+    "symbol": "dppd_flow_template_matches()",
+    "detail": "UDP 和 TCP 分支只复制端口值，掩码还要参与比较。原规则仍匹配 UDP 9000。端口范围和连接状态没有这一步替换，仍要和示例一致。",
+    "file": "lib/control/flow_template.c",
+    "start": "if (candidate.matches[i].type != expected.matches[i].type)",
+    "end": "candidate.matches[i].spec.ethdev_port_id = expected.matches[i].spec.ethdev_port_id;"
+  },
+  {
+    "id": "managed-release-template-actions",
+    "title": "MARK(42) 能改成 MARK(77) 吗",
+    "summary": "先看动作类型，再看 dynamic_actions 的第 i 位",
+    "symbol": "dppd_flow_template_matches()",
+    "detail": "本例中第 0 位为 0，MARK 的值必须相同。若第 0 位为 1，可把 MARK 参数换成 77。若指定表 100，第一个动作从模板的 COUNT 变成规则的 MARK，类型不同，立即失败。",
+    "file": "lib/control/flow_template.c",
+    "start": "for (i = 0; i < candidate.nb_actions && i < expected.nb_actions; ++i) {",
+    "end": "return dppd_rule_equal(&expected, &candidate);"
+  },
+  {
+    "id": "managed-release-template-equal",
+    "title": "最后比较哪些字段",
+    "summary": "比较安装属性、匹配项和动作，版本由外层检查",
+    "symbol": "dppd_rule_equal()",
+    "detail": "ID 和允许变化的值已经在副本中换成了示例值。这里仍要核对安装端口、域、组、优先级、各项数量与内容。generation 已在配置校验中检查。",
+    "file": "lib/control/rule.c",
+    "start": "bool dppd_rule_equal(const struct dppd_rule *left, const struct dppd_rule *right)",
+    "end": "return true;"
+  },
+  {
+    "id": "managed-release-template-mask",
+    "title": "改掩码为什么会被拒绝",
+    "summary": "目的端口值已对齐，掩码还要比较",
+    "symbol": "match_equal()",
+    "detail": "模板要求 0xFFFF，表示精确匹配目的端口。若实际规则改成 0，即使副本中的端口已经是 9001，dst_mask_be 仍不同，比较返回 false。",
+    "file": "lib/control/rule.c",
+    "start": "return left->spec.l4.src_be == right->spec.l4.src_be &&",
+    "end": "left->spec.l4.dst_mask_be == right->spec.l4.dst_mask_be;"
+  },
+  {
+    "id": "managed-release-template-proof",
+    "title": "对照单测里的 MARK 和掩码",
+    "summary": "允许改 MARK 参数，仍须保留掩码",
+    "symbol": "test_shape()",
+    "detail": "这个单测使用另一份模板。第 0 位为 1 时，MARK 可从 23 改成 777。关掉第 0 位后同一条规则失败。重新打开它，再改变 IP 掩码，仍会失败。",
+    "file": "tests/unit/test_flow_template.c",
+    "start": "static void test_shape(void)",
+    "end": "assert(!dppd_flow_template_matches(&shape, &shape.example));"
+  },
+  {
+    "id": "managed-release-template-count",
+    "title": "匹配成功后回到配置校验",
+    "summary": "表 200 的计数加 1，提交队列 0 的计数也加 1",
+    "symbol": "dppd_flow_state_validate()",
+    "detail": "UDP 9000 通过后，表下标 t 为 1，队列号为 0。程序分别统计占用了多少位置，下一节继续看容量不足时哪里会返回 -ENOSPC。",
+    "file": "lib/control/flow_state.c",
+    "start": "++table_flows[t];",
+    "end": "++queue_flows[entry->queue];"
+  },
+  {
+    "id": "managed-release-capacity-count",
+    "title": "模板核对通过，给哪两处计数",
+    "summary": "当前表加 1，提交队列也加 1",
+    "symbol": "dppd_flow_state_validate()",
+    "detail": "继续看上节的 UDP 9000。表键 200 对应 t=1，队列号是 0。两次自增分别统计表和队列承担的规则数，接着按动作统计私有 COUNT 和 AGE。",
+    "file": "lib/control/flow_state.c",
+    "start": "++table_flows[t];",
+    "end": "required[DPPD_RESOURCE_AGING_OBJECT] += r->actions[a].type == DPPD_ACTION_AGE;"
+  },
+  {
+    "id": "managed-release-capacity-pair",
+    "title": "对照两条规则的提交队列",
+    "summary": "两张表各 1 条，队列 0 共 2 条",
+    "symbol": "m5_flow_restart.c/main()",
+    "detail": "更新数组的前两个字段是表键、提交队列号。第一条为 200、0，第二条为 100、0。两张表各有一条规则，但都用队列 0。",
+    "file": "tests/integration/m5_flow_restart.c",
+    "start": "struct dppd_flow_state_rule updates[2] = {{200, 0, request(&fixture, true, 1).rule},",
+    "end": "updates[1].rule.matches[2].spec.l4.dst_be = rte_cpu_to_be_16(9001);"
+  },
+  {
+    "id": "managed-release-capacity-config",
+    "title": "这些容量由谁给出",
+    "summary": "规则容量 64，队列容量 128，深度 64",
+    "symbol": "initialize()",
+    "detail": "这是重启测试创建状态文件时填入的配置。队列容量限制可容纳的规则数，深度限制并发处理的操作数。下面还给每张表分配了 128 个位置。",
+    "file": "tests/integration/m5_flow_restart.c",
+    "start": ".rule_capacity = 64,",
+    "end": "state->tables[i].spec.capacity = 128;"
+  },
+  {
+    "id": "managed-release-capacity-limits",
+    "title": "回到校验函数，比较两种容量",
+    "summary": "队列 0 的容量设为 2 刚好通过，设为 1 就失败",
+    "symbol": "dppd_flow_state_validate()",
+    "detail": "先逐表比较，再逐队列比较。假设只把队列 0 的容量改为 1，两个表都能通过，但 2 > 1，队列检查直接返回 -ENOSPC。",
+    "file": "lib/control/flow_state.c",
+    "start": "if (table_flows[i] > state->tables[i].spec.capacity)",
+    "end": "if (queue_flows[q] > c->queue_capacity[q])"
+  },
+  {
+    "id": "managed-release-capacity-required",
+    "title": "各类资源分别需要多少",
+    "summary": "逻辑规则和软件规则各 2 条，私有计数器 2 个",
+    "symbol": "dppd_flow_state_validate()",
+    "detail": "required 按类别计数。两条规则都有 COUNT，各需要一个计数器。如果改成共用一个共享计数器，计数器按定义数计，引用所占的空间另算。",
+    "file": "lib/control/flow_state.c",
+    "start": "required[DPPD_RESOURCE_RULE] = state->rule_count;",
+    "end": "required[DPPD_RESOURCE_FLOW_QUEUE] = c->queue_count;"
+  },
+  {
+    "id": "managed-release-capacity-window",
+    "title": "为什么有两个看起来相似的最小值",
+    "summary": "当前按 2 条算，预留按 64 条算",
+    "symbol": "dppd_flow_state_validate()",
+    "detail": "inflight 从已有的 rule_count 开始算，recovery_window 从配置的 rule_capacity 开始算。两者都受深度和每批最多 64 条的限制。本例分别得到 2 和 64。",
+    "file": "lib/control/flow_state.c",
+    "start": "uint64_t inflight = state->rule_count < 64 ? state->rule_count : 64;",
+    "end": "recovery_window = c->depth;"
+  },
+  {
+    "id": "managed-release-capacity-tickets",
+    "title": "凭据池为什么至少有 195 个位置",
+    "summary": "2 × 64 + 2 张表 + 0 个共享计数器 + 1 个队列 + 64",
+    "symbol": "dppd_flow_state_validate()",
+    "detail": "凭据用于跟踪一次资源申请。按规则容量预留 128 张，再算表、共享计数器、队列和重放操作，总计 195 张。配置为 320 张。下面追踪每条规则的两张凭据由谁申请。",
+    "file": "lib/control/flow_state.c",
+    "start": "if (c->template_leases < 2U * c->rule_capacity || c->shared_leases < shared_refs ||",
+    "end": "return -ENOSPC;"
+  },
+  {
+    "id": "managed-release-capacity-owner",
+    "title": "规则服务申请第一张凭据",
+    "summary": "record->pin 引用模板，record->ticket 记录规则资源",
+    "symbol": "flow_service.c/submit()",
+    "detail": "这里跟到实际提交规则的位置。规则服务先保留模板引用，再为逻辑规则申请资源，凭据保存在 record 里。下一处看队列创建流对象时还需要什么。",
+    "file": "lib/control/flow_service.c",
+    "start": "rc = dppd_flow_template_pin(service->config.templates, &requests[prepared].table, rule, &record->pin);",
+    "end": "rc = dppd_admission_reserve(service->config.admission, &demand, 1, &record->ticket);"
+  },
+  {
+    "id": "managed-release-capacity-flow",
+    "title": "提交队列申请第二张凭据",
+    "summary": "flow->lease 引用模板，flow->ticket 记录流和计数器资源",
+    "symbol": "async_flow.c/prepare_flow()",
+    "detail": "队列单独取得模板引用。流对象和 COUNT 所需的计数器一起申请，共用 flow->ticket。服务和队列合计保留两份模板引用、两张凭据。",
+    "file": "lib/control/async_flow.c",
+    "start": "rc = dppd_flow_template_acquire(queue->config.templates, &request->table, &request->rule, &flow->lease);",
+    "end": "rc = dppd_admission_reserve(queue->config.admission, demands, demand_count, &flow->ticket);"
+  },
+  {
+    "id": "managed-release-capacity-quotas",
+    "title": "回到配置校验，同时检查两层限额",
+    "summary": "全局允许 128 个，网口只允许 1 个，仍放不下两个 COUNT",
+    "symbol": "dppd_flow_state_validate()",
+    "detail": "对每类资源分别比较全局和安装网口的上限。任何一层不足都返回 -ENOSPC。使用网卡执行规则时，还会检查网卡计数器和老化对象的容量。",
+    "file": "lib/control/flow_state.c",
+    "start": "if (required[k] > c->admission.limits[k] || required[k] > c->admission.ports[port].limits[k])",
+    "end": "required[DPPD_RESOURCE_AGING_OBJECT] > c->native_aging))"
+  },
+  {
+    "id": "managed-release-capacity-fixture",
+    "title": "已有单测先读回 129 条规则",
+    "summary": "起初这份配置可以保存并加载",
+    "symbol": "test_flow_state.c/main()",
+    "detail": "前面用两条规则算容量，这里换到项目已有的边界用例。先确认 129 条规则能通过原配置的检查，再看单测怎样压低全局规则上限。",
+    "file": "tests/unit/test_flow_state.c",
+    "start": "struct dppd_flow_state *state = flow_state_fixture(129), *loaded = NULL;",
+    "end": "assert(dppd_flow_state_load(path, &loaded) == 0);"
+  },
+  {
+    "id": "managed-release-capacity-short",
+    "title": "把全局规则上限降到 128",
+    "summary": "129 > 128，直接校验得到 -ENOSPC",
+    "symbol": "test_flow_state.c/main()",
+    "detail": "测试保留 129 条规则，把全局 RULE 额度改为 128。这里直接调用配置校验，能看到容量不足的原始错误码。",
+    "file": "tests/unit/test_flow_state.c",
+    "start": "state->config.admission.limits[DPPD_RESOURCE_RULE] = 128;",
+    "end": "assert(dppd_flow_state_validate(state) == -ENOSPC);"
+  },
+  {
+    "id": "managed-release-capacity-decode",
+    "title": "启动读文件时为什么看到 -EBADMSG",
+    "summary": "配置校验失败后，decode 转换错误码",
+    "symbol": "decode()",
+    "detail": "读取文件时，配置校验返回的错误除 -ENOMEM 外都会变成 -EBADMSG。要区分容量不足与配置字段无效，可以看赋给 rc 的原始返回值。",
+    "file": "lib/control/flow_state.c",
+    "start": "rc = dppd_flow_state_validate(s);",
+    "end": "goto fail;"
+  },
+  {
+    "id": "managed-release-routing-branch",
+    "title": "从容量检查回到路由分支",
+    "summary": "有路由配置才继续检查",
+    "symbol": "dppd_flow_state_validate()",
+    "detail": "上节的两条 UDP 规则没有配置路由，会跳过这里。这次换用带路由的测试配置。这个分支只支持软件模式，随后把 state->routing 交给校验函数。",
+    "file": "lib/control/flow_state.c",
+    "start": "if (state->routing != NULL) {",
+    "end": "return rc;"
+  },
+  {
+    "id": "managed-release-routing-ports",
+    "title": "这三个端口分别连着谁",
+    "summary": "7、9、11 各有一条绑定记录",
+    "symbol": "bindings[]",
+    "detail": "拿第一条来看，7 是端口号，net_tap7 是 DPDK 设备名，net_tap 是驱动名，dpr7 是 Linux 接口名。重启时要核对这四项。",
+    "file": "tests/unit/test_flow_routing.c",
+    "start": "static const struct dppd_routing_binding bindings[] = {",
+    "end": "};"
+  },
+  {
+    "id": "managed-release-routing-exits",
+    "title": "为什么路由里只出现了 9 和 11",
+    "summary": "IPv4 走端口 9，IPv6 走端口 11",
+    "symbol": "route_request()",
+    "detail": "192.0.2.0/24 的下一跳是 192.0.2.1，出口为 9。2001:db8:2::/64 的下一跳是 fe80::1，出口为 11。端口 7 的用途要回到外层配置看。",
+    "file": "tests/unit/test_flow_routing.c",
+    "start": "c->route_count = c->neighbor_count = c->route6_count = c->neighbor6_count = 1;",
+    "end": "c->neighbors6[0].mac[5] = 11;"
+  },
+  {
+    "id": "managed-release-routing-records",
+    "title": "从绑定记录中取出端口号",
+    "summary": "检查名称和重复项，得到 ports[]",
+    "symbol": "dppd_flow_routing_validate()",
+    "detail": "检查列表长度和路由版本。三个名称都要在数组内结束，设备名和驱动名必填，TAP 还要有接口名。端口号或设备名重复都会返回 -EINVAL。",
+    "file": "lib/control/flow_routing_codec.c",
+    "start": "int dppd_flow_routing_validate(const struct dppd_flow_routing_state *r)",
+    "end": "ports[i] = b->port_id;"
+  },
+  {
+    "id": "managed-release-routing-probe",
+    "title": "为什么刚创建就销毁",
+    "summary": "probe 用来试建路由表和邻居表",
+    "symbol": "dppd_flow_routing_validate()",
+    "detail": "用刚才的端口号和保存的配置调用建表函数。试建成功后就销毁 probe。这里用的都是输入数据，尚未拿它们和本机设备比较。",
+    "file": "lib/control/flow_routing_codec.c",
+    "start": "struct dppd_ipv4_router *probe = NULL;",
+    "end": "return rc;"
+  },
+  {
+    "id": "managed-release-routing-compile",
+    "title": "临时路由器怎样检查配置",
+    "summary": "把端口列表交给路由器，再编译路由表",
+    "symbol": "dppd_ipv4_router_create()",
+    "detail": "调用方传入的 7、9、11 被复制到 router->ports。接着 compile 用这组端口检查 IPv4 和 IPv6 的路由及邻居。",
+    "file": "lib/dataplane/ipv4_router.c",
+    "start": "router->port_count = count;",
+    "end": "rc = compile(router, initial != NULL ? initial : &empty, &snapshot);"
+  },
+  {
+    "id": "managed-release-routing-ipv4",
+    "title": "出口不存在，哪里会发现",
+    "summary": "对照端口列表和前缀长度",
+    "symbol": "compile()",
+    "detail": "出口 9 在列表中。若把出口改成 8，port_present 就会失败。即使出口正确，写成 192.0.2.3/24 也会被拒绝，因为主机位没有清零。",
+    "file": "lib/dataplane/ipv4_router.c",
+    "start": "if (route->depth > 32 || route->reserved != 0 || !port_present(router, route->port_id) ||",
+    "end": "rc = -EEXIST;"
+  },
+  {
+    "id": "managed-release-routing-ipv6",
+    "title": "同一个路由器还要检查 IPv6",
+    "summary": "IPv6 路由走 compile6",
+    "symbol": "compile6()",
+    "detail": "IPv6 出口 11 同样要在列表中。对 2001:db8:2::/64，还会逐位检查后 64 位是否全为零。",
+    "file": "lib/dataplane/ipv4_router.c",
+    "start": "for (uint32_t i = 0; i < configuration->route6_count; ++i) {",
+    "end": "return -EEXIST;"
+  },
+  {
+    "id": "managed-release-routing-install",
+    "title": "回到外层，找出 7 的用途",
+    "summary": "安装口也必须出现在绑定列表中",
+    "symbol": "dppd_flow_state_validate()",
+    "detail": "c->port_id 是规则安装口。把列表改成 8、9、11，两条路由仍有出口，试建成功。这里找不到 7，返回 -EINVAL。读文件时 decode 会把它转成 -EBADMSG。",
+    "file": "lib/control/flow_state.c",
+    "start": "bool present = false;",
+    "end": "return -EINVAL;"
+  },
+  {
+    "id": "managed-release-routing-open",
+    "title": "哪个路由器会留给转发使用",
+    "summary": "加锁重读后另建 s->router",
+    "symbol": "dppd_flow_store_open()",
+    "detail": "文件预检完成后，受管启动会正式打开配置并加锁重读。规则恢复成功后，程序用保存的配置另建 s->router，供运行时使用。",
+    "file": "lib/control/flow_store.c",
+    "start": "rc = build(s, runtime);",
+    "end": "rc = dppd_ipv4_router_create(&s->router, ports, state->routing->binding_count, &state->routing->configuration);"
+  },
+  {
+    "id": "managed-release-routing-before",
+    "title": "开始核对本机设备",
+    "summary": "初始化网口前先核对一次",
+    "symbol": "dppd_managed_run()",
+    "detail": "文件带路由时必须传 --managed-routing。启用后先由 routing_bindings 读取本机设备，再交给 dppd_flow_store_routing_bind 比较。",
+    "file": "lib/runtime/managed.c",
+    "start": "if (!config->managed_routing && dppd_flow_store_router(store) != NULL) {",
+    "end": "rc = dppd_flow_store_routing_bind(store, bindings, config->nb_ports);"
+  },
+  {
+    "id": "managed-release-routing-read",
+    "title": "端口号怎样变成一条设备记录",
+    "summary": "向 DPDK 查询设备和驱动，另取 TAP 接口名",
+    "symbol": "routing_bindings()",
+    "detail": "按 --ports 中的编号查询设备信息和名称。对 net_tap，还会把 if_index 转成当前 Linux 接口名，例如 dpr7。",
+    "file": "lib/runtime/managed.c",
+    "start": "int rc = rte_eth_dev_info_get(config->ports[i], &information);",
+    "end": "return -errno;"
+  },
+  {
+    "id": "managed-release-routing-input",
+    "title": "当前网口也要先检查",
+    "summary": "用空路由表校验绑定记录",
+    "symbol": "dppd_flow_store_routing_bind()",
+    "detail": "next 只装入本次读取的网口，路由版本设为 1。这次检查能发现重复端口或 TAP 接口名为空等问题。首次启用会往下建表并保存，已有绑定则进入比较分支。",
+    "file": "lib/control/flow_store.c",
+    "start": "next->binding_count = count;",
+    "end": "rc = -ESTALE;"
+  },
+  {
+    "id": "managed-release-routing-match",
+    "title": "为什么 11、7、9 也能通过",
+    "summary": "先比数量，每条旧记录都要在当前列表里找得到",
+    "symbol": "dppd_flow_store_routing_bind()",
+    "detail": "内层循环会遍历整个当前列表。原来的第一个端口 7 现在排第二也能找到。如果 dpr7 改成 other_iface，四项就对不上，返回 -ESTALE，保留旧绑定。",
+    "file": "lib/control/flow_store.c",
+    "start": "const struct dppd_routing_binding *a = &old->bindings[i], *b = &bindings[j];",
+    "end": "rc = -ESTALE;"
+  },
+  {
+    "id": "managed-release-routing-after",
+    "title": "设备初始化后再核对一次",
+    "summary": "重新查询绑定，另外检查源 MAC",
+    "symbol": "dppd_managed_run()",
+    "detail": "初始化网口和队列可能改变接口状态。再读一次设备信息，并单独检查三层转发使用的源 MAC。全部通过后才把 s->router 交给 runtime。",
+    "file": "lib/runtime/managed.c",
+    "start": "rc = dppd_runtime_init(&runtime, config);",
+    "end": "dppd_runtime_set_ipv4_router(&runtime, router);"
+  },
+  {
+    "id": "managed-release-routing-test",
+    "title": "用单测对照换序和改名",
+    "summary": "换序沿用原对象，四个字段分别改动都会失败",
+    "symbol": "test_bindings()",
+    "detail": "测试先把顺序换成 11、7、9，检查文件和路由器都没换。然后每次只改一个字段，最后再少传一个端口，这些情况都得到 -ESTALE。",
+    "file": "tests/unit/test_flow_routing.c",
+    "start": "changed[0] = bindings[2];",
+    "end": "assert(dppd_flow_store_routing_bind(store, bindings, 2) == -ESTALE);"
+  },
+  {
+    "id": "managed-release-routing-restart",
+    "title": "进程启动失败会改掉原文件吗",
+    "summary": "检查启动结果和状态文件摘要",
+    "symbol": "重启集成测试",
+    "detail": "测试用漏传参数、少端口和接口改名等配置启动，要求进程失败退出且文件摘要不变。换回原配置后，再核对恢复的路由。下一节回到 flow_state.c 的连接跟踪检查。",
+    "file": "tests/integration/managed_routing.py",
+    "start": "before_restart = s.routing()",
+    "end": "assert s.routing() == before_restart"
+  },
+  {
+    "id": "managed-release-nat-start",
+    "title": "路由已经检查过，为什么还要传进来",
+    "summary": "NAT 策略单独指定内外网口",
+    "symbol": "dppd_flow_state_validate()",
+    "detail": "上节检查的是路由表里的出口。连接跟踪配置也会引用网口，所以接着把 conntrack 和 routing 一起交给校验函数。",
+    "file": "lib/control/flow_state.c",
+    "start": "rc = dppd_flow_conntrack_validate(state->conntrack, state->routing);",
+    "end": "return rc != 0 ? rc : -EINVAL;"
+  },
+  {
+    "id": "managed-release-nat-ports",
+    "title": "这次只绑定了 7 和 9",
+    "summary": "切换到连接跟踪单测",
+    "symbol": "bindings[]",
+    "detail": "上节路由样例有 7、9、11 三个口。这份单测只有 7 和 9，后面会用 11 模拟引用未绑定网口。",
+    "file": "tests/unit/test_flow_conntrack.c",
+    "start": "static const struct dppd_routing_binding bindings[] = {",
+    "end": "};"
+  },
+  {
+    "id": "managed-release-nat-example",
+    "title": "7、9 和 40000 分别指什么",
+    "summary": "区分网口编号与传输层端口",
+    "symbol": "SNAT 配置",
+    "detail": "inside_port 和 outside_port 指向网口 7 和 9。40000～40010 是转换后的源端口范围。这里还给出了 16 条会话的容量和 300 秒超时。",
+    "file": "tests/unit/test_flow_conntrack.c",
+    "start": "r.payload.conntrack.policy = (struct dppd_conntrack_policy){.capacity = 16, .timeout_s = 300,",
+    "end": "assert(inet_pton(AF_INET6, \"2001:db8:ffff::7\", r.payload.conntrack.policy.snat6.address6) == 1);"
+  },
+  {
+    "id": "managed-release-nat-enabled",
+    "title": "没有策略与关闭策略怎样区分",
+    "summary": "没有配置块就跳过，有配置块就查版本",
+    "symbol": "dppd_flow_conntrack_validate()",
+    "detail": "已保存的连接跟踪配置依赖路由。容量非零时版本不能为 0，保留值 UINT64_MAX 也会被拒绝。",
+    "file": "lib/control/flow_conntrack_codec.c",
+    "start": "int dppd_flow_conntrack_validate(const struct dppd_flow_conntrack_state *state,",
+    "end": "int rc = dppd_conntrack_policy_validate(p);"
+  },
+  {
+    "id": "managed-release-nat-capacity",
+    "title": "容量为 0 时还要查什么",
+    "summary": "关闭连接跟踪时须清空超时和 NAT",
+    "symbol": "dppd_conntrack_policy_validate()",
+    "detail": "容量为 0 时，超时、SNAT 和 DNAT 配置都要清空。启用时再检查超时范围、地址族和 NAT 规则本身。",
+    "file": "lib/dataplane/conntrack.c",
+    "start": "if (policy == NULL || policy->capacity > 65536 || policy->dnat_count > DPPD_MAX_DNAT_RULES)",
+    "end": "return rc == 0 ? dppd_nat_validate(&policy->snat6, policy->dnat, policy->dnat_count) : rc;"
+  },
+  {
+    "id": "managed-release-nat-match",
+    "title": "哪些网口要在列表里找到",
+    "summary": "启用的 SNAT 和每条 DNAT 都查两端",
+    "symbol": "dppd_flow_conntrack_validate()",
+    "detail": "bound 遍历保存的网口列表。内外网口只要有一个找不到，就返回 -ENODEV。传输层端口不参加这次查找。",
+    "file": "lib/control/flow_conntrack_codec.c",
+    "start": "const struct dppd_snat_config *snats[2] = {&p->snat, &p->snat6};",
+    "end": "return 0;"
+  },
+  {
+    "id": "managed-release-nat-snat-test",
+    "title": "出口换成 11 会怎样",
+    "summary": "合法编号也要在绑定列表内",
+    "symbol": "SNAT 单测",
+    "detail": "当前只绑定了 7 和 9，设置 outside_port 为 11 后，应用请求得到 -ENODEV。下面再用 DNAT 测试检查已读取的配置。",
+    "file": "tests/unit/test_flow_conntrack.c",
+    "start": "r.payload.conntrack.policy.snat.outside_port = 11;",
+    "end": "apply(store, &r, -ENODEV);"
+  },
+  {
+    "id": "managed-release-nat-bad",
+    "title": "把最后一条 DNAT 改到 12 号口",
+    "summary": "从磁盘加载状态后只改一个字段",
+    "symbol": "连接跟踪单测",
+    "detail": "前面的规则都没变。第 32 条 DNAT 的内网口改为 12，整份状态校验返回 -ENODEV。",
+    "file": "tests/unit/test_flow_conntrack.c",
+    "start": "assert(dppd_flow_state_load(path, &disk) == 0 && disk->conntrack != NULL);",
+    "end": "assert(dppd_flow_state_validate(disk) == -ENODEV);"
+  },
+  {
+    "id": "managed-release-nat-version",
+    "title": "策略版本能小于文件版本吗",
+    "summary": "回到外层比较 generation 和 revision",
+    "symbol": "dppd_flow_state_validate()",
+    "detail": "文件版本为 91 时，策略版本 90 可以沿用，92 会被拒绝。配置有效后才继续检查 ND 和 ARP。",
+    "file": "lib/control/flow_state.c",
+    "start": "if (rc != 0 || (state->conntrack != NULL && state->conntrack->generation > state->revision))",
+    "end": "rc = dppd_flow_nd6_validate(state->nd6, state->routing);"
+  },
+  {
+    "id": "managed-release-local-start",
+    "title": "接下来检查本机地址属于哪个网口",
+    "summary": "先查 IPv6 ND，再查 IPv4 ARP",
+    "symbol": "dppd_flow_state_validate()",
+    "detail": "两项策略都依赖路由绑定。检查的是配置给本机的地址，邻居的 MAC 由运行时查询或学习。",
+    "file": "lib/control/flow_state.c",
+    "start": "rc = dppd_flow_nd6_validate(state->nd6, state->routing);",
+    "end": "if (rc != 0 || (state->arp != NULL && state->arp->generation > state->revision))"
+  },
+  {
+    "id": "managed-release-local-ipv6",
+    "title": "两个网口都配 fe80::1 能通过吗",
+    "summary": "同一地址分别写入两个网口",
+    "symbol": "ND 单测",
+    "detail": "样例设置两个本机地址记录，可达时间为 30000 毫秒。端口号分别取自 7 和 9，两个地址都是 fe80::1。",
+    "file": "tests/unit/test_flow_nd6.c",
+    "start": "r.payload.nd6.policy = (struct dppd_nd6_policy){.local_count = 2, .reachable_ms = 30000};",
+    "end": "assert(inet_pton(AF_INET6, \"fe80::1\", r.payload.nd6.policy.locals[i].address) == 1);"
+  },
+  {
+    "id": "managed-release-local-vlan",
+    "title": "在哪种情况下才算地址重复",
+    "summary": "先比较网口，再比较地址和 VLAN",
+    "symbol": "dppd_nd6_policy_validate()",
+    "detail": "同一网口的地址必须互异，VLAN 层数和每层编号必须一致。两个网口编号不同，不会触发这组重复检查。",
+    "file": "lib/dataplane/nd6.c",
+    "start": "int dppd_nd6_policy_validate(const struct dppd_nd6_policy *policy)",
+    "end": "memcmp(local->vlan, other->vlan, local->vlan_depth * sizeof(local->vlan[0])) != 0))"
+  },
+  {
+    "id": "managed-release-local-nd",
+    "title": "再用路由列表核对每一个网口",
+    "summary": "合法的编号也可能没有绑定",
+    "symbol": "dppd_flow_nd6_validate()",
+    "detail": "地址检查通过后，对每个 locals[i] 查找绑定。查不到就返回 -ENODEV。配置了本机地址时，策略版本还必须非零。",
+    "file": "lib/control/flow_nd6_codec.c",
+    "start": "int dppd_flow_nd6_validate(const struct dppd_flow_nd6_state *nd6, const struct dppd_flow_routing_state *routing)",
+    "end": "return -ENODEV;"
+  },
+  {
+    "id": "managed-release-local-v4",
+    "title": "切换到 IPv4 的同一个例子",
+    "summary": "7 和 9 两个网口各配置 192.0.2.1",
+    "symbol": "ARP 单测",
+    "detail": "IPv4 的 ARP 策略与 ND 使用同样的可达时间。这个例子把同一个 IPv4 地址配到了两个网口。",
+    "file": "tests/unit/test_flow_arp.c",
+    "start": "r.payload.arp.policy = (struct dppd_arp_policy){.local_count = 2, .reachable_ms = 30000};",
+    "end": "assert(inet_pton(AF_INET, \"192.0.2.1\", r.payload.arp.policy.locals[i].address) == 1);"
+  },
+  {
+    "id": "managed-release-local-policy",
+    "title": "没有配置地址时可达时间怎么填",
+    "summary": "无地址填 0，有地址时至少 1000 毫秒",
+    "symbol": "dppd_arp_policy_validate()",
+    "detail": "有地址时上限为 3600000 毫秒，接着核对地址、VLAN 和同一网口下的重复项。",
+    "file": "lib/dataplane/arp.c",
+    "start": "int dppd_arp_policy_validate(const struct dppd_arp_policy *policy)",
+    "end": "memcmp(local->vlan, other->vlan, local->vlan_depth * sizeof(local->vlan[0])) != 0))"
+  },
+  {
+    "id": "managed-release-local-arp",
+    "title": "ARP 同样要核对绑定",
+    "summary": "策略合法后再查网口",
+    "symbol": "dppd_flow_arp_validate()",
+    "detail": "没有配置块时跳过。已有配置块时需要路由，逐个本机地址检查网口是否存在。",
+    "file": "lib/control/flow_arp_codec.c",
+    "start": "int dppd_flow_arp_validate(const struct dppd_flow_arp_state *arp, const struct dppd_flow_routing_state *routing)",
+    "end": "return -ENODEV;"
+  },
+  {
+    "id": "managed-release-local-bad",
+    "title": "最后一条本机地址填错会怎样",
+    "summary": "只把第 32 条记录改到 12 号口",
+    "symbol": "ARP 单测",
+    "detail": "单测先核对读取结果，再把最后一条地址移到未绑定的网口。校验返回 -ENODEV。",
+    "file": "tests/unit/test_flow_arp.c",
+    "start": "assert(dppd_flow_state_load(path, &disk) == 0 && disk->arp != NULL && disk->conntrack == NULL);",
+    "end": "assert(dppd_flow_state_validate(disk) == -ENODEV);"
+  },
+  {
+    "id": "managed-release-receipt-start",
+    "title": "策略核对完了，为什么还要检查回执",
+    "summary": "四类替换回执必须有对应配置块",
+    "symbol": "dppd_flow_state_validate()",
+    "detail": "只要存在 ARP 替换回执，文件中就应有 ARP 配置块。路由、连接跟踪和 ND 也要逐一对应，哪怕请求还在等待处理。",
+    "file": "lib/control/flow_state.c",
+    "start": "if (state->requests != NULL)",
+    "end": "return dppd_flow_request_ledger_validate(state->requests, state->revision);"
+  },
+  {
+    "id": "managed-release-receipt-reserve",
+    "title": "写入回执时配置块从哪来",
+    "summary": "首次替换 ARP 时先分配空配置",
+    "symbol": "dppd_flow_store_request()",
+    "detail": "受理时先准备配置块，再构造 PENDING 回执，记录该客户端已受理的最高序号。这时配置可以仍是空策略。",
+    "file": "lib/control/flow_store.c",
+    "start": "if (request->operation == DPPD_FLOW_REQUEST_ARP_REPLACE && s->state->arp == NULL) {",
+    "end": "ledger->cursor = ((uint32_t)slot + 1U) % DPPD_REQUEST_RECEIPTS;"
+  },
+  {
+    "id": "managed-release-receipt-structure",
+    "title": "客户端记录和回执各存什么",
+    "summary": "32 个客户端，128 份回执",
+    "symbol": "dppd_flow_request_ledger",
+    "detail": "clients 存每个客户端的最高序号，receipts 存具体结果。完成的回执可以被覆盖，cursor 指示从哪里开始寻找下一次写入的位置。",
+    "file": "lib/control/flow_request_io.h",
+    "start": "#define DPPD_REQUEST_CLIENTS 32U",
+    "end": "uint32_t cursor;"
+  },
+  {
+    "id": "managed-release-receipt-clients",
+    "title": "最高序号能保存两份吗",
+    "summary": "检查写入位置和客户端记录",
+    "symbol": "dppd_flow_request_ledger_validate()",
+    "detail": "cursor 必须小于 128。客户端编号和序号要同时为 0 或同时非零。已使用的客户端编号不允许重复。",
+    "file": "lib/control/flow_request.c",
+    "start": "int dppd_flow_request_ledger_validate(const struct dppd_flow_request_ledger *ledger, uint64_t revision)",
+    "end": "if (ledger->clients[c].client != 0 && ledger->clients[c].client == ledger->clients[j].client)"
+  },
+  {
+    "id": "managed-release-receipt-fields",
+    "title": "PENDING 回执可以写已应用吗",
+    "summary": "检查操作、条数、版本和处理结果",
+    "symbol": "dppd_flow_request_ledger_validate()",
+    "detail": "PENDING 只表示受理，applied 必须为假且 status 为 0。普通规则请求最多 4 条，批量配置最多 8 项，四类替换只能有 1 项。",
+    "file": "lib/control/flow_request.c",
+    "start": "if (r->key.sequence == 0 || r->operation < DPPD_FLOW_REQUEST_CREATE ||",
+    "end": "return -EINVAL;"
+  },
+  {
+    "id": "managed-release-receipt-pair",
+    "title": "最高序号为 5，能保留序号 3 吗",
+    "summary": "旧回执能保留，同一请求只能有一份",
+    "symbol": "dppd_flow_request_ledger_validate()",
+    "detail": "客户端 901 已受理到 5，序号 3 合法，序号 6 越界。还要往前查找，不能出现两份客户端和序号都相同的回执。",
+    "file": "lib/control/flow_request.c",
+    "start": "bool client = false;",
+    "end": "ledger->receipts[j].result.key.sequence == r->key.sequence)"
+  },
+  {
+    "id": "managed-release-receipt-decode",
+    "title": "校验结束，回到读取文件的地方",
+    "summary": "解码时怎样处理校验结果",
+    "symbol": "decode()",
+    "detail": "校验出错时保留 -ENOMEM，其他错误转换成 -EBADMSG。成功后重新编码，长度和每个字节都一致才交出配置。",
+    "file": "lib/control/flow_state.c",
+    "start": "rc = dppd_flow_state_validate(s);",
+    "end": "*output = s;"
+  },
+  {
+    "id": "managed-release-receipt-cancel",
+    "title": "重启后会把请求再做一次吗",
+    "summary": "正式打开配置时处理上次未完成的请求",
+    "symbol": "dppd_flow_store_open()",
+    "detail": "恢复成功后保留 DONE，把遗留的 PENDING 改为 DONE 和 -ECANCELED。有变更就写回文件。下一步回到启动总图和 UDP 9000 的完整流程。",
+    "file": "lib/control/flow_store.c",
+    "start": "if (receipt->key.client != 0 && receipt->phase == DPPD_FLOW_REQUEST_PENDING) {",
+    "end": "rc = dppd_flow_state_write(s->path, s->guard, s->state);"
   }
 ]

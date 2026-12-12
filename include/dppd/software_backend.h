@@ -19,10 +19,10 @@ struct dppd_software_decision;
 struct dppd_software_rule_metrics;
 struct dppd_flow_shared_counts;
 
-/** 每批先合并相同规则版本的 COUNT，满 32 个不同对象时先提交再继续接收 */
+/** 普通 COUNT 可暂存 32 个不同的统计对象，遇到第 33 个新对象才提前提交 */
 #define DPPD_SOFTWARE_COUNT_BATCH_SIZE 32U
 struct dppd_software_count_batch {
-    /** entries 中的有效项数，每项对应一个规则版本的统计对象 */
+    /** 有效项数，同一对象命中 33 次也只占一项 */
     uint16_t count;
     struct {
         /** 增量所属的规则统计对象，合并时按指针身份判断 */

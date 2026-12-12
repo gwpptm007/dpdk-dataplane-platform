@@ -31,7 +31,7 @@
     "title": "3 · 读取已发布规则，取得两类匹配候选",
     "short": "读取规则并匹配 packet",
     "fn": "software_backend · active / ACL / exact",
-    "location": "lib/dataplane/software_backend.c:1281 · dppd_software_backend_decide_counted → lib/dataplane/acl.c:203 · dppd_acl_classify → lib/dataplane/exact.c:181 · dppd_exact_classify",
+    "location": "lib/dataplane/software_backend.c:1278 · dppd_software_backend_decide_counted → lib/dataplane/acl.c:203 · dppd_acl_classify → lib/dataplane/exact.c:181 · dppd_exact_classify",
     "explain": "软件规则匹配函数读取已发布的规则快照 active。dppd_acl_classify 支持掩码、端口范围等条件，定位入口规则段后按优先顺序检查；dppd_exact_classify 用入口、地址族、TCP/UDP 类型及完整源/目的地址和端口组成键，做哈希查找。两者各返回本表选中的规则 tag，0 表示未命中，此时不执行动作",
     "input": "已发布的教学规则 R1：入口 0、IPv4/UDP、目的端口 9000 → DROP + COUNT",
     "output": {
@@ -51,7 +51,7 @@
     "title": "4 · 只选定一条规则，再处理它的动作",
     "short": "确定 selected 规则",
     "fn": "software_backend · rule_before / selected",
-    "location": "lib/dataplane/software_backend.c:1315 · dppd_software_backend_decide_counted → lib/dataplane/software_backend.c:1223 · rule_before",
+    "location": "lib/dataplane/software_backend.c:1309 · dppd_software_backend_decide_counted → lib/dataplane/software_backend.c:1220 · rule_before",
     "explain": "先看本例：tag = 1、exact_tag = 0，保留 ACL 候选，再取 active->objects[0]。两类都命中时，rule_before 按 group、priority、id、tag 的顺序比较，前项相等才比较下一项，数值小的优先",
     "input": {
       "hit": "tag = 1，exact_tag = 0；假设 R1 位于 active->objects[0]",
@@ -74,7 +74,7 @@
     "title": "5 · 动作填写 software_decision，并累计 COUNT",
     "short": "处理 DROP / COUNT 动作",
     "fn": "software_backend · action 循环",
-    "location": "lib/dataplane/software_backend.c:1320 · dppd_software_backend_decide_counted → lib/dataplane/software_backend.c:1252 · count_packet → lib/dataplane/worker.c:563 · process_batch",
+    "location": "lib/dataplane/software_backend.c:1314 · dppd_software_backend_decide_counted → lib/dataplane/software_backend.c:1249 · count_packet → lib/dataplane/worker.c:563 · process_batch",
     "explain": {
       "hit": "选中 R1 后，matched 设为 true。DROP 把 drop 设为 true，但不会退出动作循环；同一规则中的 COUNT 仍会执行。本例不是重试包，COUNT 暂存本包的 1 次命中和 60 字节",
       "miss": "没有选中规则，整个动作循环跳过。software_decision 保持清零后的结果：matched = false，drop = false；本包没有 COUNT 增量"

@@ -49,9 +49,9 @@ int dppd_runtime_init(struct dppd_runtime *runtime, const struct dppd_config *cf
     atomic_init(&runtime->stop_requested, false);
 
     /**
-     * candidates 收集 EAL 已启用的非主 lcore 及其 NUMA 节点，不使用未启用的 CPU
-     * port_sockets 记录各网口所在的 NUMA 节点；设备返回未知节点时保留负值
-     * NUMA 节点用于选择靠近网口的核心，不是 RX/TX 队列编号
+     * 选核要对照两组位置
+     *   candidates   → EAL 启用的非主 lcore 各在哪个 NUMA 节点
+     *   port_sockets → 各网口在哪个节点，未知时保留负值，不算作节点 0 的本地网口
      */
     RTE_LCORE_FOREACH_WORKER (lcore_id) {
         candidates[candidate_count++] = (struct dppd_numa_cpu){lcore_id, (int)rte_lcore_to_socket_id(lcore_id)};
@@ -65,12 +65,12 @@ int dppd_runtime_init(struct dppd_runtime *runtime, const struct dppd_config *cf
         return rc;
     }
     /**
-     * EAL 已准备线程及其 CPU 亲和性，本循环只记录 worker 的队列与执行 lcore，不重新创建或绑核
-     * 例：-l 0-2 --main-lcore 0，应用配置 --queues 2
-     *   主线程：lcore 0，对应逻辑 CPU 0，负责初始化、管理和监控
-     *   worker 0：queue_id 0，选中 lcore 1，对应逻辑 CPU 1，处理各网口队列 0
-     *   worker 1：queue_id 1，选中 lcore 2，对应逻辑 CPU 2，处理各网口队列 1
-     * lcore_id 来自 selected，其他配置下可能不连续；queue_id 连续分配，也用作 QSBR reader 编号
+     * 例：两个网口，--queues 2，选核结果为 lcore 2 和 5
+     *   worker 0 → lcore 2 → 轮询两个网口的 RX 0，使用出口的 TX 0
+     *   worker 1 → lcore 5 → 轮询两个网口的 RX 1，使用出口的 TX 1
+     *
+     * queue_id 从 0 连续分配，也用作 QSBR 读者编号
+     * 这里只记录分工，dppd_runtime_start 再把任务交给 EAL 已准备好的线程
      */
     for (uint16_t worker_index = 0; worker_index < cfg->nb_queues; ++worker_index) {
         struct dppd_worker *worker = &runtime->workers[worker_index];
@@ -303,14 +303,14 @@ int dppd_runtime_start(struct dppd_runtime *runtime)
         atomic_store_explicit(&worker->heartbeat_ms, dppd_monotonic_ms(), memory_order_release);
         atomic_store_explicit(&worker->state, DPPD_WORKER_STARTING, memory_order_release);
         /**
-         * 通知指定 lcore 的 EAL 工作线程执行收包函数，线程和 CPU 亲和性已由 EAL 准备
+         * 把收包任务交给 EAL 已准备好的线程，以 worker 0 在 lcore 1 上运行为例
          *
-         * dppd_worker_main  → 要执行的函数
-         * worker            → 原样传给工作函数的 arg，不复制结构体
-         * worker->lcore_id  → 执行任务的 lcore
+         * 主线程   写 STARTING → 提交 &runtime->workers[0] → 成功后记下 launched
+         * lcore 1                ↳ dppd_worker_main(worker) → 注册读者 → 写 RUNNING
          *
-         * 例：worker 0 选中 lcore 1，则该线程执行 dppd_worker_main(&runtime->workers[0])
-         * 主线程提交后继续启动下一个 worker，不等待收包循环结束
+         * 两个线程共用同一个 worker，提交成功后各自继续执行
+         *   launched → 主线程退出时要等谁
+         *   state    → 工作线程已走到哪一步
          */
         rc = rte_eal_remote_launch(dppd_worker_main, worker, worker->lcore_id);
         if (rc != 0) {
@@ -373,7 +373,7 @@ bool dppd_runtime_worker_stalled(const struct dppd_runtime *runtime, uint16_t wo
     return heartbeat == 0 || (now_ms >= heartbeat && now_ms - heartbeat > runtime->config.worker_timeout_ms);
 }
 
-/** 设置 stop_requested，供各 worker 的循环和收发检查点读取；返回时收包任务可能仍在执行 */
+/** 向所有 worker 发出停止请求，任务是否已经返回由 dppd_runtime_wait 确认 */
 void dppd_runtime_request_stop(struct dppd_runtime *runtime)
 {
     if (runtime != NULL)
@@ -406,7 +406,7 @@ int dppd_runtime_wait(struct dppd_runtime *runtime)
             struct timespec pause = {.tv_nsec = 1000000L};
             nanosleep(&pause, NULL);
         }
-        /** 等待该 lcore 上的 dppd_worker_main 返回，并取得其返回值；STOPPED 标记不能代替这一步 */
+        /** STOPPED 由 worker 在返回前写入，wait_lcore 才能确认任务已返回并取得结果 */
         rc = rte_eal_wait_lcore(worker->lcore_id);
         worker->launched = false;
         /** 等待结果是最终依据，保留失败状态供清理前的诊断读取 */
@@ -417,7 +417,7 @@ int dppd_runtime_wait(struct dppd_runtime *runtime)
     runtime->workers_started = false;
     return result;
 }
-/** 将所有 worker 自己的汇总相加，供全局遥测和日志读取 */
+/** 将各 worker 的累计值相加写入 total，各项采样时刻可能不同，计算速率要取两次读数之差 */
 void dppd_runtime_stats_read(const struct dppd_runtime *runtime, struct dppd_stats_values *total)
 {
     uint16_t i;
@@ -432,7 +432,7 @@ void dppd_runtime_stats_read(const struct dppd_runtime *runtime, struct dppd_sta
         dppd_stats_accumulate(total, &values);
     }
 }
-/** 按网口和队列编号汇总 port_stats，编号不存在时返回 -ENOENT */
+/** 按队列选 worker，按网口编号查 port_stats，合计写入 total，指定编号不存在时返回 -ENOENT */
 int dppd_runtime_stats_query(const struct dppd_runtime *runtime, uint16_t port_id, uint16_t queue_id,
     struct dppd_stats_values *total)
 {

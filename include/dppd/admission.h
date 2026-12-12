@@ -28,9 +28,11 @@ struct dppd_port_quota {
     uint64_t limits[DPPD_RESOURCE_KIND_COUNT];
 };
 
-/** 零额度明确禁止该资源，UINT64_MAX 也仍受整数溢出检查，不表示可以无限申请 */
+/** 各类资源分别设限，额度为 0 表示禁用，设为 UINT64_MAX 仍会检查整数溢出 */
 struct dppd_admission_config {
+    /** limits[k] 是全局上限，ports[p].limits[k] 是指定网口的上限 */
     uint64_t limits[DPPD_RESOURCE_KIND_COUNT];
+    /** ticket_capacity 限制同时持有的资源凭据数，一张凭据可记录多种资源 */
     uint32_t ticket_capacity, port_count;
     struct dppd_port_quota ports[DPPD_MAX_PORTS];
 };

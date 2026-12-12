@@ -1,0 +1,542 @@
+[
+  {
+    "id": "ld28-entry-first",
+    "title": "接上第 27 章的调用行",
+    "summary": "从 dppctl 发出一次查询",
+    "symbol": "main()",
+    "detail": "规则 20 更新到第 2 版后，仍然查询第 1 版。停在这里能看到 request。response 要等 exchange 成功返回后才能解释。",
+    "file": "app/dppctl/main.c",
+    "start": "rc = exchange(socket_path, &request, &response);",
+    "end": "rc = exchange(socket_path, &request, &response);"
+  },
+  {
+    "id": "ld28-entry-directory",
+    "title": "为这一轮分配临时目录",
+    "summary": "ctl.sock 和 state.bin 各有用途",
+    "symbol": "run_case()",
+    "detail": "先看调试脚本怎样准备运行目录。ctl.sock 是两端通信的地址，storage 目录留给规则快照。脚本复用集成测试的 daemon_command 生成服务端参数。",
+    "file": "docs/learning/labs/run_linux_debug.py",
+    "start": "def run(build, directory):",
+    "end": "daemon = daemon_command(build, directory, 1) + [\"--rule-capacity\", \"4\"]"
+  },
+  {
+    "id": "ld28-entry-daemon",
+    "title": "先启动常驻的 dppd",
+    "summary": "Popen 让服务进程继续运行",
+    "symbol": "run()",
+    "detail": "脚本让 GDB 启动 build/dppd 并将输出写到 dppd.log。服务进程在后台运行，脚本才能继续启动客户端查询它。",
+    "file": "docs/learning/labs/run_linux_debug.py",
+    "start": "log = directory / \"dppd.log\"",
+    "end": "wait_for(process, lambda: fields(ctl(\"health\").stdout)[\"ready\"] == \"yes\", \"ready\", seconds=60)"
+  },
+  {
+    "id": "ld28-entry-client",
+    "title": "每条命令启动一个 dppctl",
+    "summary": "--socket 指向同一个 ctl.sock",
+    "symbol": "ctl()",
+    "detail": "每次调用 ctl 都运行一个客户端，脚本收集两个输出通道和退出码。指定 trace 时再交给 GDB 跟踪。两端都取自同一个 build 目录。",
+    "file": "docs/learning/labs/run_linux_debug.py",
+    "start": "def ctl(args, trace=False):",
+    "end": "return result"
+  },
+  {
+    "id": "ld28-build-require",
+    "title": "先核对项目依赖",
+    "summary": "Meson ≥ 0.61.0，libdpdk ≥ 21.11",
+    "symbol": "project()",
+    "detail": "在仓库根目录用 meson setup build --buildtype=debug 配置新的调试目录。项目还要求线程库，配置阶段就会检查这些依赖。",
+    "file": "meson.build",
+    "start": "project(",
+    "end": "threads = dependency('threads')"
+  },
+  {
+    "id": "ld28-build-core",
+    "title": "让服务端带上核心代码",
+    "summary": "dppd_sources 编译成 dppd_core",
+    "symbol": "static_library()",
+    "detail": "dppd_sources 包含 server.c 和 control.c。dppd_core 把这些模块编进静态库，同时声明使用 DPDK 和线程库。",
+    "file": "meson.build",
+    "start": "dppd_core = static_library(",
+    "end": "dependencies: [dpdk, threads],"
+  },
+  {
+    "id": "ld28-build-dep",
+    "title": "把库交给使用它的程序",
+    "summary": "通过 dppd_core_dep 传递依赖",
+    "symbol": "declare_dependency()",
+    "detail": "link_with 指明链接的静态库。下方的 dppd 目标只需引用 dppd_core_dep，就能一起使用核心代码、头文件路径和库依赖。",
+    "file": "meson.build",
+    "start": "dppd_core_dep = declare_dependency(",
+    "end": "dependencies: [dpdk, threads],"
+  },
+  {
+    "id": "ld28-build-daemon",
+    "title": "定位服务端入口",
+    "summary": "dppd 链接 dppd_core_dep",
+    "symbol": "executable()",
+    "detail": "服务端的 main 位于 app/dppd/main.c。要在 dppd_control_query_count 里看版本比较，GDB 应调试 build/dppd。",
+    "file": "meson.build",
+    "start": "'dppd',",
+    "end": "install: false,"
+  },
+  {
+    "id": "ld28-build-client",
+    "title": "定位客户端入口",
+    "summary": "dppctl 使用自己的 main 和输出模块",
+    "symbol": "executable()",
+    "detail": "执行 meson compile -C build dppd dppctl 编译两个目标。调试 exchange 要打开 build/dppctl。两处 install 都为 false，直接从构建目录运行。",
+    "file": "meson.build",
+    "start": "'dppctl',",
+    "end": "install: false,"
+  },
+  {
+    "id": "ld28-build-select",
+    "title": "把构建目录传给集成脚本",
+    "summary": "默认运行 2 条和 4 条两组规则",
+    "symbol": "main()",
+    "detail": "集成回归命令是 python3 tests/integration/rule_status.py --build-dir build。它与调试脚本共用 daemon_command，不传 --tap 时使用虚拟端口。",
+    "file": "tests/integration/rule_status.py",
+    "start": "parser.add_argument(\"--build-dir\", type=Path, default=Path(\"build\"))",
+    "end": "run_case(args.build_dir.resolve(), count)"
+  },
+  {
+    "id": "ld28-build-debug",
+    "title": "用同一个构建目录启动调试脚本",
+    "summary": "先准备两端的调试参数",
+    "symbol": "run()",
+    "detail": "执行 python3 docs/learning/labs/run_linux_debug.py --build-dir build 跟踪版本查询。脚本调用 daemon_command，最后的 1 指定单队列。",
+    "file": "docs/learning/labs/run_linux_debug.py",
+    "start": "daemon = daemon_command(build, directory, 1) + [\"--rule-capacity\", \"4\"]",
+    "end": "server = debugger(directory, daemon, ["
+  },
+  {
+    "id": "ld28-boot-cpu",
+    "title": "给主线程与 worker 分配核心",
+    "summary": "先读取当前进程可用的 CPU",
+    "symbol": "daemon_command()",
+    "detail": "本例 queues=1。若可用 CPU 从 4 和 7 开始，参数会写成 0@4,1@7，逻辑核 0 运行主线程，另一个逻辑核运行 worker。",
+    "file": "tests/integration/health_readiness.py",
+    "start": "cpus = sorted(os.sched_getaffinity(0))",
+    "end": "lcores = \",\".join(f\"{index}@{cpu}\" for index, cpu in enumerate(cpus[:queues + 1]))"
+  },
+  {
+    "id": "ld28-boot-ports",
+    "title": "选出两个 ring 网口",
+    "summary": "单队列且未指定 TAP 接口",
+    "symbol": "daemon_command()",
+    "detail": "脚本根据 interfaces 和 queues 拼接设备名。当前组合得到 net_ring0 和 net_ring1，后续以端口 0 和 1 使用它们。",
+    "file": "tests/integration/health_readiness.py",
+    "start": "ports = [f\"--vdev=net_tap{index},iface={interface}\"",
+    "end": "f\"--vdev=net_{'null' if queues > 1 else 'ring'}1\"]"
+  },
+  {
+    "id": "ld28-boot-args",
+    "title": "按分隔符拆开两组参数",
+    "summary": "前半给 DPDK，后半给 dppd",
+    "symbol": "daemon_command()",
+    "detail": "--no-huge、--no-pci、-m 64 和虚拟设备由 EAL 解析。单独的 -- 之后是应用参数，包括两个端口、每端口一组队列、每池 1024 个 mbuf 和管理路径。",
+    "file": "tests/integration/health_readiness.py",
+    "start": "mbufs = 8191 if interfaces else 1024",
+    "end": "\"--state-path\", str(directory / \"storage/state.bin\")]"
+  },
+  {
+    "id": "ld28-boot-parse",
+    "title": "跳过 EAL 已处理的参数",
+    "summary": "主程序接手队列和路径配置",
+    "symbol": "main()",
+    "detail": "rte_eal_init 返回已消费的参数数量。调整 argc、argv 后，dppd_config_parse 才看到 --ports、--queues 和 --control-socket 等选项。",
+    "file": "app/dppd/main.c",
+    "start": "argc -= eal_consumed;",
+    "end": "parse_result = dppd_config_parse(argc, argv, &config);"
+  },
+  {
+    "id": "ld28-boot-listen",
+    "title": "让服务端监听约定路径",
+    "summary": "bind 绑定地址，listen 等待连接",
+    "symbol": "start_server()",
+    "detail": "dppd_management_start 进入这里。监听端和客户端都使用 Unix 域的 SOCK_SEQPACKET，消息之间保留边界。",
+    "file": "lib/management/server.c",
+    "start": "fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);",
+    "end": "if (chmod(socket_path, S_IRUSR | S_IWUSR) != 0 || listen(fd, 16) != 0) {"
+  },
+  {
+    "id": "ld28-boot-ready",
+    "title": "区分有入口和已就绪",
+    "summary": "先等路径出现，再检查 health",
+    "symbol": "run()",
+    "detail": "看见 ctl.sock 只说明路径出现。调试脚本还要等 health 返回 ready=yes，随后才让规则 20 从匹配 UDP 9000 更新为匹配 9001。",
+    "file": "docs/learning/labs/run_linux_debug.py",
+    "start": "wait_for(process, sock.exists, \"management socket\", seconds=120)",
+    "end": "print(f\"acl-set id=20 port={port} generation={generation}\")"
+  },
+  {
+    "id": "ld28-send-route",
+    "title": "把三个参数填进请求",
+    "summary": "count、20、1",
+    "symbol": "build_request()",
+    "detail": "切回第 27 章的示例。命令名决定 RULE_COUNT_QUERY，数字 20 写入 rule_id，数字 1 写入 expected_generation。",
+    "file": "app/dppctl/main.c",
+    "start": "if (argc == 3 && (strcmp(argv[0], \"count\") == 0 || strcmp(argv[0], \"rule-age\") == 0)) {",
+    "end": "return 0;"
+  },
+  {
+    "id": "ld28-send-header",
+    "title": "记录这次请求的编号",
+    "summary": "跨进程比较 request_id",
+    "symbol": "initialize_request()",
+    "detail": "initialize_request 设置协议版本、操作类型和长度，同时用进程号和单调时钟的纳秒部分构造编号。服务端会原样回传这个编号。",
+    "file": "app/dppctl/main.c",
+    "start": "request->version = DPPD_MANAGEMENT_VERSION;",
+    "end": "request->request_id = ((uint64_t)(uint32_t)getpid() << 32) ^ (uint64_t)now.tv_nsec;"
+  },
+  {
+    "id": "ld28-send-connect",
+    "title": "连接到这轮测试的服务",
+    "summary": "检查 socket_path 是否相同",
+    "symbol": "exchange()",
+    "detail": "客户端新建 Unix socket，把路径复制到 sun_path 后调用 connect。路径不存在或权限不足会在这里返回负错误码。",
+    "file": "app/dppctl/main.c",
+    "start": "fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);",
+    "end": "return error;"
+  },
+  {
+    "id": "ld28-send-write",
+    "title": "发送完整的结构体",
+    "summary": "检查 send 返回的字节数",
+    "symbol": "exchange()",
+    "detail": "发给服务端的是整个 request。返回值若为负就保留系统错误，若字节数不对就返回 -EMSGSIZE。",
+    "file": "app/dppctl/main.c",
+    "start": "bytes = send(fd, request, sizeof(*request), MSG_NOSIGNAL);",
+    "end": "return error;"
+  },
+  {
+    "id": "ld28-send-read",
+    "title": "客户端等待一条响应",
+    "summary": "沿 recv 切换到 dppd 主循环",
+    "symbol": "exchange()",
+    "detail": "接收长度必须与响应结构大小一致。此时客户端等待服务端处理，下一步到另一个进程里看是谁调用 recv 读取这条请求。",
+    "file": "app/dppctl/main.c",
+    "start": "bytes = recv(fd, response, sizeof(*response), 0);",
+    "end": "}"
+  },
+  {
+    "id": "ld28-serve-loop",
+    "title": "回到正常运行的主循环",
+    "summary": "管理请求由主线程轮询",
+    "symbol": "main()",
+    "detail": "网口上的 worker 继续收包。这里的 dppd_management_poll 处理本地命令，属于正常运行循环。另一个同名调用位于恢复隔离流程。",
+    "file": "app/dppd/main.c",
+    "start": "if (!recovery_isolation && now >= next_stats) {",
+    "end": "break;"
+  },
+  {
+    "id": "ld28-serve-accept",
+    "title": "取出一个新连接",
+    "summary": "空闲时直接返回主循环",
+    "symbol": "dppd_management_poll()",
+    "detail": "accept4 从监听 socket 取得连接专用的 client 描述符。若暂无连接，EAGAIN 或 EWOULDBLOCK 让本轮轮询正常结束。",
+    "file": "lib/management/server.c",
+    "start": "client = accept4(server->socket_fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);",
+    "end": "}"
+  },
+  {
+    "id": "ld28-serve-wait",
+    "title": "留意首条消息的等待时间",
+    "summary": "接入后要尽快发出请求",
+    "symbol": "dppd_management_poll()",
+    "detail": "本项目把 DPPD_MANAGEMENT_CLIENT_WAIT_MS 设为 20。连接已接入但请求还没到，超时后服务端会关闭这个连接。调试客户端时别长时间停在 connect 与 send 之间。",
+    "file": "lib/management/server.c",
+    "start": "poll_rc = poll(&ready, 1, DPPD_MANAGEMENT_CLIENT_WAIT_MS);",
+    "end": "continue;"
+  },
+  {
+    "id": "ld28-serve-recv",
+    "title": "收到完整请求再分发",
+    "summary": "当前场景走普通控制模式",
+    "symbol": "dppd_management_poll()",
+    "detail": "MSG_TRUNC 便于识别超长消息。收到的长度与 request 大小相等，且 server->flows 为空时，进入 dppd_management_handle。",
+    "file": "lib/management/server.c",
+    "start": "received = recv(client, &request, sizeof(request), MSG_TRUNC);",
+    "end": "handled_rc = dppd_management_handle(server->control, server->devices, server->runtime, &request, &response);"
+  },
+  {
+    "id": "ld28-serve-header",
+    "title": "把请求编号带回去",
+    "summary": "两端各自持有独立结构体",
+    "symbol": "response_header()",
+    "detail": "服务端填入本端的协议版本与响应大小，并回显 operation 和 request_id。断点核对时，用这两个值把本次请求与响应对应起来。",
+    "file": "lib/management/server.c",
+    "start": "static void response_header(const struct dppd_management_request *request, struct dppd_management_response *response)",
+    "end": "response->request_id = request->request_id;"
+  },
+  {
+    "id": "ld28-serve-count",
+    "title": "选中 COUNT 处理函数",
+    "summary": "把规则 20 和版本 1 交给控制面",
+    "symbol": "dppd_management_handle()",
+    "detail": "COUNT 分支传入规则 ID 和期望版本。最后一个参数指向响应里的 count，只有成功查询时才能使用其中的计数。",
+    "file": "lib/management/server.c",
+    "start": "case DPPD_MANAGEMENT_RULE_COUNT_QUERY:",
+    "end": "break;"
+  },
+  {
+    "id": "ld28-serve-stale",
+    "title": "版本比较提前结束",
+    "summary": "当前为 2，查 1 返回 -ESTALE",
+    "symbol": "dppd_control_query_count()",
+    "detail": "停在版本比较前，查看 rule.id、rule.generation 和 expected_generation。当前版本与请求值不一致，程序尚未开始读计数就返回。",
+    "file": "lib/control/control.c",
+    "start": "if (service == NULL || rule_id == 0 || result == NULL)",
+    "end": "return -ESTALE;"
+  },
+  {
+    "id": "ld28-serve-result",
+    "title": "把查询错误写进响应",
+    "summary": "response.status 与函数返回值分开",
+    "symbol": "dppd_management_handle()",
+    "detail": "查询返回的 -ESTALE 写入响应。处理函数返回 0 表明它已准备好回包，轮询代码还能正常发送。",
+    "file": "lib/management/server.c",
+    "start": "response->status = rc;",
+    "end": "return 0;"
+  },
+  {
+    "id": "ld28-serve-return",
+    "title": "把结果发回客户端",
+    "summary": "响应沿同一条连接返回",
+    "symbol": "dppd_management_poll()",
+    "detail": "服务端发送整个 response，随后关闭 client。现在可以回到 dppctl 的 recv 之后，检查它是否收到了这份响应。",
+    "file": "lib/management/server.c",
+    "start": "if (send(client, &response, sizeof(response), MSG_NOSIGNAL) < 0 && errno != EPIPE && errno != ECONNRESET) {",
+    "end": "return handled_rc;"
+  },
+  {
+    "id": "ld28-stop-script",
+    "title": "服务端两个断点放在哪里",
+    "summary": "先看版本，再看业务结果",
+    "symbol": "run()",
+    "detail": "第一处停在版本比较前，看请求版本和实际版本。第二处在写入 response->status 前记录 rc，只关心 COUNT 操作。断点打印后自动继续。",
+    "file": "docs/learning/labs/run_linux_debug.py",
+    "start": "server = debugger(directory, daemon, [",
+    "end": "], server=True)"
+  },
+  {
+    "id": "ld28-stop-pair",
+    "title": "客户端两个断点包住 exchange",
+    "summary": "发送前看请求，收到后看结果",
+    "symbol": "ctl()",
+    "detail": "第一处停在调用前，第二处选在传输成功后判断 JSON 的位置。传输失败会提前返回，第二处就不会命中。",
+    "file": "docs/learning/labs/run_linux_debug.py",
+    "start": "command = debugger(directory, command, [",
+    "end": "])"
+  },
+  {
+    "id": "ld28-stop-before",
+    "title": "断点一放在 exchange 之前",
+    "summary": "确认命令和目标路径",
+    "symbol": "main()",
+    "detail": "在 build/dppctl 里停到调用行，查看 socket_path、request.request_id 和 request.payload.count_query。尚未建立连接，此时查看变量不会消耗服务端首包等待时间。",
+    "file": "app/dppctl/main.c",
+    "start": "rc = exchange(socket_path, &request, &response);",
+    "end": "rc = exchange(socket_path, &request, &response);"
+  },
+  {
+    "id": "ld28-stop-header",
+    "title": "检查响应是否属于这条命令",
+    "summary": "四项头字段必须匹配",
+    "symbol": "exchange()",
+    "detail": "收到完整响应后再查版本、大小、操作和请求编号。头部不匹配时返回 -EPROTO，此时不能使用业务数据。",
+    "file": "app/dppctl/main.c",
+    "start": "if (response->version != DPPD_MANAGEMENT_VERSION || response->size != sizeof(*response) ||",
+    "end": "return 0;"
+  },
+  {
+    "id": "ld28-stop-transport",
+    "title": "断点二先看 rc",
+    "summary": "rc 非零进入 transport failed",
+    "symbol": "main()",
+    "detail": "让 exchange 完整跑完。若 rc 非零，先核对路径、连接和消息长度。此时不能把 response.status 当成服务端给出的结论。",
+    "file": "app/dppctl/main.c",
+    "start": "rc = exchange(socket_path, &request, &response);",
+    "end": "return EXIT_FAILURE;"
+  },
+  {
+    "id": "ld28-stop-status",
+    "title": "rc 为零再看 status",
+    "summary": "请求送达，查询仍可能失败",
+    "symbol": "main()",
+    "detail": "普通文本模式跳过 JSON 分支。若 response.status 为 -ESTALE，说明 dppd 正常应答，但拒绝了指定的版本。",
+    "file": "app/dppctl/main.c",
+    "start": "if (json_output) {",
+    "end": "int status = response.status;"
+  },
+  {
+    "id": "ld28-stop-hint",
+    "title": "追到用户能看到的错误",
+    "summary": "保留首行，提示查询当前版本",
+    "symbol": "main()",
+    "detail": "指定旧版本的 count 会补一行提示。沿用同一条 --socket 路径执行 rule-status 20，确认当前版本和 COUNT 动作后再决定如何查。",
+    "file": "app/dppctl/main.c",
+    "start": "if (request.operation == DPPD_MANAGEMENT_RULE_COUNT_QUERY && status == -ESTALE &&",
+    "end": "strcmp(socket_path, DPPD_MANAGEMENT_DEFAULT_SOCKET) == 0 ? \"\" : \" (use the same --socket path)\");"
+  },
+  {
+    "id": "ld28-stop-repeat",
+    "title": "把两次查询放在一起",
+    "summary": "第一次版本不符，第二次零命中",
+    "symbol": "run()",
+    "detail": "旧版查询触发提示后，脚本再用 rule-status 20 确认 generation=2 和 count=yes。版本 2 保留了 COUNT，因此第二次查询应成功返回零命中。",
+    "file": "docs/learning/labs/run_linux_debug.py",
+    "start": "stale = ctl(\"count 20 1\", trace=True)",
+    "end": "check(count == \"count rule=20 generation=2 hits=0 bytes=0\", count)"
+  },
+  {
+    "id": "ld28-stop-id",
+    "title": "两端说的是同一条请求吗",
+    "summary": "用 request_id 对齐两份断点记录",
+    "symbol": "run()",
+    "detail": "请求发出前、服务端处理时和客户端收到响应后的编号应该相同。下一次查第 2 版时，编号应当改变。",
+    "file": "docs/learning/labs/run_linux_debug.py",
+    "start": "sent, received = [line for line in stale.stdout.splitlines() if line.startswith(\"request_id=\")]",
+    "end": "check(sent == stale_id == received and stale_id != retry_id, stale.stdout + daemon_log)"
+  },
+  {
+    "id": "ld28-stop-log",
+    "title": "对照 Linux 的实际断点",
+    "summary": "rc 为 0，status 为 -116",
+    "symbol": "GDB",
+    "detail": "两端按同一请求编号核对。服务端看到了版本 2，客户端要求版本 1。下面的错误和提示来自实际 dppctl，查询旧版本以 1 退出。",
+    "file": "docs/learning/labs/linux-debug-results.txt",
+    "start": "request_id matched across client request, server and client response",
+    "end": "count exit=1"
+  },
+  {
+    "id": "ld28-verify-initial",
+    "title": "换到集成脚本的规则",
+    "summary": "ID 从 17000 开始",
+    "symbol": "run_case()",
+    "detail": "前面用 20/1 讲断点。集成脚本另外选择从 17000 起的一组 ID，还留出一条不会被批量替换的规则作对照。",
+    "file": "tests/integration/rule_status.py",
+    "start": "command = daemon_command(build, directory, 1)",
+    "end": "untouched, added = 18000, 19000"
+  },
+  {
+    "id": "ld28-verify-zero",
+    "title": "更新前先证明可以查计数",
+    "summary": "初始规则同时有 DROP 和 COUNT",
+    "symbol": "run_case()",
+    "detail": "脚本在软件路径安装规则并记录各自的实际版本。重复读取安装状态后，快照应保持原样，count 查询应成功并显示零命中。",
+    "file": "tests/integration/rule_status.py",
+    "start": "ctl(\"apply-filter\", rule_id, 0, 0, \"tcp\", \"any\", \"any\", \"any\", 10000,",
+    "end": "\"status changed COUNT\")"
+  },
+  {
+    "id": "ld28-verify-update",
+    "title": "批量替换为只执行 DROP",
+    "summary": "从响应获取每条规则的新版本",
+    "symbol": "run_case()",
+    "detail": "update-drop-batch 使用旧版作为更新条件。脚本再按返回的新版本读取安装记录，核对 count=no，后续能区分两种失败原因。",
+    "file": "tests/integration/rule_status.py",
+    "start": "pairs = [value for rule_id in ids",
+    "end": "value[\"commit-rules\"] == str(count), str(value))"
+  },
+  {
+    "id": "ld28-verify-old",
+    "title": "指定旧版触发版本冲突",
+    "summary": "两次 -ESTALE，只有 count 多一行",
+    "symbol": "run_case()",
+    "detail": "对同一条规则分别执行 rule-status 和 count。两者都用旧版本，脚本将通用错误与提示拼在一起，核对第二次的完整标准错误。",
+    "file": "tests/integration/rule_status.py",
+    "start": "old = original[rule_id][\"generation\"]",
+    "end": "check(stale == failure + hint, stale)"
+  },
+  {
+    "id": "ld28-verify-current",
+    "title": "按提示先查当前版本",
+    "summary": "新版查询应返回 -ENODATA",
+    "symbol": "run_case()",
+    "detail": "不指定版本查状态，得到批量更新返回的版本。用它查 count 能通过版本检查，但规则已经移除 COUNT，因此只应收到缺少计数的原错误。",
+    "file": "tests/integration/rule_status.py",
+    "start": "current = fields(ctl(\"rule-status\", rule_id))[\"generation\"]",
+    "end": "check(len(missing.splitlines()) == 1, missing)"
+  },
+  {
+    "id": "ld28-verify-action",
+    "title": "找到 -ENODATA 的来源",
+    "summary": "查到软件规则后遍历动作",
+    "symbol": "dppd_software_backend_query_count()",
+    "detail": "有 COUNT 才会读取包数、字节数并返回成功。遍历结束还没有找到 COUNT，就返回 -ENODATA。零命中则是读取成功且计数恰好为零。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "for (action = 0; action < active->objects[index].rule.nb_actions; ++action) {",
+    "end": "return -ENODATA;"
+  },
+  {
+    "id": "ld28-verify-log",
+    "title": "两组集成测试都通过",
+    "summary": "分别批量更新 2 条和 4 条规则",
+    "symbol": "rule_status.py",
+    "detail": "两组都同时验证了旧版本冲突、保存恢复、重启与删除。此次使用 net_ring，未开启 TAP，也没有让物理网卡参与。",
+    "file": "docs/learning/labs/linux-debug-results.txt",
+    "start": "===rule_status===",
+    "end": "rule_status-exit=0"
+  },
+  {
+    "id": "ld28-memory-stop",
+    "title": "先结束第一轮进程",
+    "summary": "检查 socket 消失和对象归还",
+    "symbol": "run_case()",
+    "detail": "集成脚本停止 dppd，检查正常退出和管理路径消失。还要在日志中找到 1024 个可用对象、0 个在用对象。",
+    "file": "tests/integration/rule_status.py",
+    "start": "before_restart = {rule_id: status(rule_id) for rule_id in [*ids, untouched, added]}",
+    "end": "\"first process leaked mbufs\")"
+  },
+  {
+    "id": "ld28-memory-replay",
+    "title": "用原目录再启动一次",
+    "summary": "确认规则重放后仍可查询",
+    "symbol": "run_case()",
+    "detail": "新的进程读取同一份快照。脚本按原规则版本核对身份字段，对有 COUNT 的规则检查重新开始计数，随后删除规则。",
+    "file": "tests/integration/rule_status.py",
+    "start": "check(state.read_bytes() == saved, \"replay changed rule snapshot\")",
+    "end": "ctl(\"rule-status\", rule_id, error=errno.ENOENT)"
+  },
+  {
+    "id": "ld28-memory-log",
+    "title": "服务退出前后对照一次",
+    "summary": "有响应的零命中与无响应的连接失败",
+    "symbol": "run_linux_debug.py",
+    "detail": "查第 2 版时读到零包。等 dppd 退出，池对象全部归还，socket 路径消失。再发命令只得到连接失败，此时没有业务状态可读。",
+    "file": "docs/learning/labs/linux-debug-results.txt",
+    "start": "rule-status rule=20 generation=2 count=yes",
+    "end": "gdb-exit=0"
+  },
+  {
+    "id": "ld28-memory-release",
+    "title": "关闭时的数值来自哪里",
+    "summary": "容量减去可用数量，得到在用数量",
+    "symbol": "dppd_devices_stop()",
+    "detail": "第二轮也要核对归还情况。这里在释放池之前读取 available，并打印 pool->size 减去 available 的差值。",
+    "file": "lib/device/device.c",
+    "start": "const unsigned int available = rte_mempool_avail_count(pool);",
+    "end": "rte_mempool_free(devices->pools[socket_id]);"
+  },
+  {
+    "id": "ld28-memory-create",
+    "title": "往前找 1024 的来源",
+    "summary": "每个 NUMA 节点按配置建池",
+    "symbol": "create_socket_pools()",
+    "detail": "配置里的 mbufs_per_socket 决定每个池的对象数。脚本指定的 1024 是对象数量，-m 64 是 EAL 的内存参数，两者单位不同。",
+    "file": "lib/device/device.c",
+    "start": "devices->pools[socket_id] = rte_pktmbuf_pool_create(name, cfg->mbufs_per_socket, cfg->mbuf_cache, 0,",
+    "end": "return -rte_errno;"
+  },
+  {
+    "id": "ld28-memory-next",
+    "title": "第 29 章从这里接起",
+    "summary": "DPDK 内存、大页与 DMA",
+    "symbol": "main()",
+    "detail": "本轮虚拟网口使用 --no-huge 和 --no-pci。下一步沿 rte_eal_init 看内存从哪里来，再区分软件测试和物理网卡 DMA 所需的地址映射。",
+    "file": "app/dppd/main.c",
+    "start": "eal_consumed = rte_eal_init(argc, argv);",
+    "end": "eal_consumed = rte_eal_init(argc, argv);"
+  }
+]

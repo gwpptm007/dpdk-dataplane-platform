@@ -11,14 +11,14 @@ GET /v1/ready ──┘                                  ↓
                                          ready = (blockers == 0)
 ```
 
-两个路径都调用 `health` 并拿同一种 JSON。daemon 汇总配置存储、worker、网口、本机地址和路由的阻塞原因。查询成功时，CLI 输出 `live=true` 和本次判断的 `ready`。网关对 `/v1/ready` 额外查看 `data.ready`。 [C 请求构造](../../app/dppctl/main.c#L1080) · [汇总与计算 ready](../../lib/management/flow_management.c#L89) · [输出 JSON 字段](../../app/dppctl/json.c#L609) · [网关按 ready 调整响应](../../app/dppd-api/main.py#L607)
+两个路径都调用 `health` 并拿同一种 JSON。daemon 汇总配置存储、worker、网口、本机地址和路由的阻塞原因。查询成功时，CLI 输出 `live=true` 和本次判断的 `ready`。网关对 `/v1/ready` 额外查看 `data.ready`。 [C 请求构造](../../app/dppctl/main.c#L1071) · [汇总与计算 ready](../../lib/management/flow_management.c#L89) · [输出 JSON 字段](../../app/dppctl/json.c#L609) · [网关按 ready 调整响应](../../app/dppd-api/main.py#L607)
 
 | 同一次状态下的查询 | 管理命令成功，数据面未就绪 | 管理命令成功，数据面就绪 |
 | --- | --- | --- |
 | `GET /v1/health` | HTTP `200`，`live=true ready=false` | HTTP `200`，`live=true ready=true` |
 | `GET /v1/ready` | HTTP `503`，响应仍带 `live=true ready=false` | HTTP `200`，`live=true ready=true` |
 
-直接运行 `dppctl health` 可以看具体原因。`dppctl ready` 也用 `HEALTH_GET`，但管理查询成功且 `ready=false` 时会返回非零退出码。就绪判断基于本次采到的状态。验证实际业务送达仍要看收发或外部报文证据。 [CLI 判断退出码](../../app/dppctl/main.c#L2091) · [11.11 三组流量验收证据](transfer.md#1111-怎样区分规则命中报文送达和绕过-worker)
+直接运行 `dppctl health` 可以看具体原因。`dppctl ready` 也用 `HEALTH_GET`，但管理查询成功且 `ready=false` 时会返回非零退出码。就绪判断基于本次采到的状态。验证实际业务送达仍要看收发或外部报文证据。 [CLI 判断退出码](../../app/dppctl/main.c#L2097) · [11.11 三组流量验收证据](transfer.md#1111-怎样区分规则命中报文送达和绕过-worker)
 
 下一节把 `blockers` 里的 worker 与网口原因拆开。 [13.2 怎样从健康响应看 worker 和网口链路](#132-怎样从健康响应看-worker-和网口链路)
 
@@ -26,7 +26,7 @@ GET /v1/ready ──┘                                  ↓
 
 继续用两个 worker、两个网口。`runtime_health()` 统计状态为 `RUNNING` 的 worker，再另外统计状态为 `FAILED` 或心跳超时的 worker。同一个线程可以仍标着 `RUNNING`，心跳却已超时，所以同一次查询里可能出现 `workers_running=2`、`workers_failed=1`。反过来，如果第二个线程仍是 `STARTING`、心跳正常，就可能看到 `workers_running=1`、`workers_failed=0`，此时触发的是 `workers-not-running`。 [两个计数分别计算](../../lib/management/flow_management.c#L45) · [心跳超时的条件](../../lib/runtime/runtime.c#L364)
 
-网口是否完成配置和启动，链路能否确认，是两组信息。主循环轮询网口，将结果写进 `link_state`，健康查询读取这个状态。 [轮询和 worker 检查](../../lib/runtime/managed.c#L212) · [读取实际链路结果](../../lib/device/device.c#L942) · [统计网口和链路](../../lib/management/flow_management.c#L58)
+网口是否完成配置和启动，链路能否确认，是两组信息。主循环轮询网口，将结果写进 `link_state`，健康查询读取这个状态。 [轮询和 worker 检查](../../lib/runtime/managed.c#L212) · [读取实际链路结果](../../lib/device/device.c#L928) · [统计网口和链路](../../lib/management/flow_management.c#L58)
 
 | 网口 5 已 `UP`，网口 9 当前为 | 健康查询里的变化 |
 | --- | --- |
@@ -34,7 +34,7 @@ GET /v1/ready ──┘                                  ↓
 | `DOWN` | `links_down=1`，有 `link-down` 阻塞 |
 | `UNSUPPORTED` | `links_unsupported=1`，这个状态本身只计数，链路 `UP` 仍只有 `1` 个 |
 
-首次查询链路且旧状态为 `UNKNOWN` 时，驱动返回 `-ENOTSUP` 会记为 `UNSUPPORTED`。后续仍会先检查设备是否被移除。其他链路查询错误会标为 `DOWN` 并返回错误，主循环可能据此退出。诊断时可用 CLI 文本直接看 `reasons`。如果唯一问题是 `link-unknown`，HTTP JSON 中的 `blockers` 就是 `1 << 6`，即 `64`。 [先检查设备有效性](../../lib/device/device.c#L925) · [链路错误分支](../../lib/device/device.c#L950) · [阻塞位定义](../../include/dppd/management.h#L384) · [CLI 展开原因](../../app/dppctl/main.c#L1374)
+首次查询链路且旧状态为 `UNKNOWN` 时，驱动返回 `-ENOTSUP` 会记为 `UNSUPPORTED`。后续仍会先检查设备是否被移除。其他链路查询错误会标为 `DOWN` 并返回错误，主循环可能据此退出。诊断时可用 CLI 文本直接看 `reasons`。如果唯一问题是 `link-unknown`，HTTP JSON 中的 `blockers` 就是 `1 << 6`，即 `64`。 [先检查设备有效性](../../lib/device/device.c#L911) · [链路错误分支](../../lib/device/device.c#L936) · [阻塞位定义](../../include/dppd/management.h#L386) · [CLI 展开原因](../../app/dppctl/main.c#L1367)
 
 即便两个 worker 都在跑、两个网口都启动，本机地址也可能仍需检测。 [13.3 地址还在检测时，为什么 worker 仍在运行](#133-地址还在检测时为什么-worker-仍在运行)
 
@@ -57,7 +57,7 @@ GET /v1/ready ──┘                                  ↓
 
 ## 13.4 写盘异常时，健康检查怎样反映恢复过程
 
-沿用第 12 章的例子，配置已从版本 `41` 应用到 `42`，最终写盘失败。`dppd_flow_store_status()` 汇总配置和回执的写盘状态，发现 `dirty` 后报告配置未就绪。健康查询进一步带出 `revision=42`、`durable_revision=41` 和 `dirty=true`，并加上 `recovery-required`、`persistence-dirty`。配置文件里的路由已启用时，`routing-dirty` 也可能跟着出现，因为受管模式的路由状态读取同一个写盘异常标志。 [计算配置存储状态](../../lib/control/flow_store.c#L609) · [受管路由读取写盘状态](../../lib/control/flow_store.c#L1047) · [配置状态进入健康响应](../../lib/management/flow_management.c#L98)
+沿用第 12 章的例子，配置已从版本 `41` 应用到 `42`，最终写盘失败。`dppd_flow_store_status()` 汇总配置和回执的写盘状态，发现 `dirty` 后报告配置未就绪。健康查询进一步带出 `revision=42`、`durable_revision=41` 和 `dirty=true`，并加上 `recovery-required`、`persistence-dirty`。配置文件里的路由已启用时，`routing-dirty` 也可能跟着出现，因为受管模式的路由状态读取同一个写盘异常标志。 [计算配置存储状态](../../lib/control/flow_store.c#L609) · [受管路由读取写盘状态](../../lib/control/flow_store.c#L1051) · [配置状态进入健康响应](../../lib/management/flow_management.c#L98)
 
 | 时间点 | 从健康检查能看出什么 |
 | --- | --- |
@@ -149,7 +149,7 @@ TCP HTTP 客户端  → 127.0.0.1:8443    ┘
 | `--listen 127.0.0.1 --port 8443` | HTTP 走 TCP。接受显式 IPv4 或 IPv6 地址，IPv6 使用 `AF_INET6`，默认 TCP 端口是 `8443` |
 | `--socket …/control.sock` | CLI 与 daemon 的本地管理协议使用 `AF_UNIX/SOCK_SEQPACKET`，一条管理请求对应一条响应 |
 
-两端即使都使用 Unix socket，也分别使用 HTTP 和 daemon 的二进制管理协议。daemon 绑定管理路径后也设置 `0600`。仓库的北向用例同时启动了 `api.sock` 和 `control.sock`，并从 HTTP 一侧核对查询。 [网关 Unix 绑定权限](../../app/dppd-api/main.py#L854) · [选择 Unix 或 TCP](../../app/dppd-api/main.py#L889) · [CLI 建立管理连接](../../app/dppctl/main.c#L491) · [daemon 绑定管理路径](../../lib/management/server.c#L802) · [两个地址的集成用例](../../tests/integration/m5_northbound.py#L83)
+两端即使都使用 Unix socket，也分别使用 HTTP 和 daemon 的二进制管理协议。daemon 绑定管理路径后也设置 `0600`。仓库的北向用例同时启动了 `api.sock` 和 `control.sock`，并从 HTTP 一侧核对查询。 [网关 Unix 绑定权限](../../app/dppd-api/main.py#L854) · [选择 Unix 或 TCP](../../app/dppd-api/main.py#L889) · [CLI 建立管理连接](../../app/dppctl/main.c#L482) · [daemon 绑定管理路径](../../lib/management/server.c#L831) · [两个地址的集成用例](../../tests/integration/m5_northbound.py#L83)
 
 选 TCP 时，能否监听非回环地址还要看 TLS 配置。 [13.10 TCP 监听怎样启用 TLS](#1310-tcp-监听怎样启用-tls)
 
@@ -179,7 +179,7 @@ TCP 连接到达 → 拿并发槽 → 请求线程设置 socket 超时并握手
 
 ## 13.12 daemon 重启后，网关怎样重新查到原回执
 
-假设请求 `(77, 1)` 已经完成并写盘。只重启 daemon，HTTP 网关仍在运行。`Backend` 保存的是管理 socket 的路径，每个新请求都启动一次 `dppctl`。CLI 每次都新建 socket 并执行 `connect()`，因此 daemon 重新绑定同一路径后，下一条查询可以连到新进程。 [每次启动 CLI](../../app/dppd-api/main.py#L387) · [CLI 连接当前管理路径](../../app/dppctl/main.c#L504)
+假设请求 `(77, 1)` 已经完成并写盘。只重启 daemon，HTTP 网关仍在运行。`Backend` 保存的是管理 socket 的路径，每个新请求都启动一次 `dppctl`。CLI 每次都新建 socket 并执行 `connect()`，因此 daemon 重新绑定同一路径后，下一条查询可以连到新进程。 [每次启动 CLI](../../app/dppd-api/main.py#L387) · [CLI 连接当前管理路径](../../app/dppctl/main.c#L495)
 
 ```text
 daemon 停止     → 网关还能接 HTTP → CLI 连接管理路径失败 → 查询得到 503
@@ -187,7 +187,7 @@ daemon 重新启动 → 读取原状态文件 → 恢复已保存的规则和 DO
 原客户端再查询  → 新 CLI 连到新 daemon → 按 (77, 1) 返回原回执和版本
 ```
 
-管理 socket 暂时不可达时，`dppctl` 在输出 JSON 前就因连接错误退出，网关得到空输出后返回 `503` 和 `backend_unavailable_state_unknown`。恢复后，原客户端用同一序号查询。也可以按原内容重发，daemon 会用已保存的回执识别这次重试。若启动时只读到了 `PENDING`，按 12.3 的恢复规则得到取消结果。 [CLI 传输失败的出口](../../app/dppctl/main.c#L2092) · [网关处理无 JSON 输出](../../app/dppd-api/main.py#L429) · [回顾 12.3 启动恢复](durable-request.md#123-程序重启后怎样处理-pending-和-done-回执)
+管理 socket 暂时不可达时，`dppctl` 在输出 JSON 前就因连接错误退出，网关得到空输出后返回 `503` 和 `backend_unavailable_state_unknown`。恢复后，原客户端用同一序号查询。也可以按原内容重发，daemon 会用已保存的回执识别这次重试。若启动时只读到了 `PENDING`，按 12.3 的恢复规则得到取消结果。 [CLI 传输失败的出口](../../app/dppctl/main.c#L2098) · [网关处理无 JSON 输出](../../app/dppd-api/main.py#L429) · [回顾 12.3 启动恢复](durable-request.md#123-程序重启后怎样处理-pending-和-done-回执)
 
 仓库的集成用例强制停止 daemon，清掉测试实例自己的旧管理路径，再以同一个状态文件重启 daemon。HTTP 网关始终是原进程。用例先看到 `/v1/ready` 返回 `503`，再等就绪，最后比较重启前后的完成回执和规则 `generation`。 [重启前后核对原回执与规则版本](../../tests/integration/m5_northbound.py#L146)
 

@@ -7,18 +7,19 @@
 #include <string.h>
 
 struct dppd_shared_count_object {
+    /** used 表示槽位已占用，installed 表示计数器已创建且可供规则引用 */
     bool used, installed;
+    /** 计数器 ID、版本、端口和方向 */
     struct dppd_shared_count_spec spec;
+    /** 驱动返回的计数器句柄，供多条规则共用 */
     struct dppd_shared_count_handle handle;
+    /** 每个共享计数动作占一份引用，准备规则时增加，释放规则槽位时归还 */
     uint32_t references;
-    /** 与这次 indirect 调用对应的日志编号，删除重建时重新分配 */
+    /** 本次创建的尝试编号，删除时只更新这一条日志 */
     uint64_t recovery_attempt;
 };
 
-/**
- * 硬件对象仓库中的一个槽位，既可以表示准备阶段的预留，也可以表示已安装规则
- * occupied 与 installed 分开记录，才能分清“只占了位置”和“已经需要调用驱动删除”
- */
+/** 一条网卡规则的槽位，准备时预留，创建成功后再标记为已安装 */
 struct dppd_rte_flow_object {
     /** 槽位已经被某次事务占用，尚未归还 */
     bool occupied;
@@ -34,8 +35,9 @@ struct dppd_rte_flow_object {
     struct dppd_flow_handle handle;
     /** 在 prepare 时保留安装意图，查询时据此核对驱动返回的 handle */
     struct dppd_rule_install_info installation;
-    /** 准备时借用，直到这个规则槽位真正释放才归还，回滚失败也继续保留 */
+    /** 按动作下标保存计数器地址，释放槽位时据此归还引用 */
     struct dppd_shared_count_object *shared_refs[DPPD_RULE_MAX_ACTIONS];
+    /** 同一动作下标对应的驱动句柄，提交规则时交给驱动 */
     struct dppd_flow_binding binding;
 };
 
@@ -122,7 +124,7 @@ int dppd_rte_flow_backend_resume_empty(struct dppd_rte_flow_backend *backend)
     return 0;
 }
 
-/** 不允许只给共享创建接一半日志，否则规则引用和退出清理会失去对应记录 */
+/** 创建共享计数器时，规则和计数器的六个日志回调必须全部启用或全部关闭 */
 static bool shared_recovery_ready(const struct dppd_rte_flow_backend *backend)
 {
     bool protected = backend->before_create != NULL || backend->after_create != NULL || backend->after_remove != NULL ||
@@ -165,12 +167,14 @@ static int destroy_shared(struct dppd_rte_flow_backend *backend, struct dppd_sha
     int ready = driver_preflight(backend, error);
     if (ready != 0)
         return ready;
+    /** 例如 100 和 101 共用计数器，删除 100 后还有一份引用，不能调用驱动销毁 */
     if (object->references != 0)
         return shared_error(error, -EBUSY, "object is still referenced by prepared or installed rules");
     if (object->handle.opaque == NULL)
         return shared_error(error, -EUCLEAN, "uncertain object has no handle for cleanup");
     if (backend->api.shared_count_destroy == NULL)
         return shared_error(error, -ENOTSUP, "driver does not provide indirect destroy");
+    /** 驱动可能改写传入的句柄，传副本才能在销毁失败后用原句柄重试 */
     struct dppd_shared_count_handle next = object->handle;
     dppd_flow_probe_cache_invalidate_all(backend->probes);
     int rc = backend->api.shared_count_destroy(&next, error);
@@ -205,7 +209,11 @@ static bool has_shared(const struct dppd_rule *rule)
     return false;
 }
 
-/** 按 ID 查共享计数器，核对版本、句柄、网口和方向，将句柄写到对应动作的下标 */
+/**
+ * 按动作下标匹配共享计数器，全部匹配返回 0
+ * 校验规则 → 只填 binding，供驱动检查句柄
+ * 准备规则 → 同时填 references，预留槽位后再增加引用数
+ */
 static int resolve_shared(const struct dppd_rte_flow_backend *backend, uint16_t port_id, const struct dppd_rule *rule,
     struct dppd_flow_binding *binding, struct dppd_shared_count_object **references, struct dppd_flow_error *error)
 {
@@ -291,12 +299,12 @@ static struct dppd_rte_flow_object *reserve_object(struct dppd_rte_flow_backend 
 }
 
 /**
- * 只归还本地仓库槽位，不负责删除硬件规则
- * 调用方必须先确认无需硬件清理或驱动删除已经成功，否则清空 handle 会丢失重试线索
+ * 移除索引、归还共享引用并释放规则槽位，成功返回 0
+ * 已交给驱动的规则要先删除成功，失败时保留句柄供重试
  */
 static int release_object(struct dppd_rte_flow_backend *backend, struct dppd_rte_flow_object *object)
 {
-    /** 索引和对象对不上时保留现场，不归还槽位或共享引用来掩盖内部身份不一致 */
+    /** 索引与槽位不一致时保留引用，避免误删仍被使用的计数器 */
     uint32_t slot = dppd_slot_index_find(&backend->index, object->rule_id, object->generation);
     if (slot == DPPD_SLOT_NONE || &backend->objects[slot] != object ||
         dppd_slot_index_erase(&backend->index, object->rule_id, object->generation) != 0) {
@@ -311,7 +319,7 @@ static int release_object(struct dppd_rte_flow_backend *backend, struct dppd_rte
     return 0;
 }
 
-/** 删除尝试可能影响共享资源，先清空所有探测结果，再保留原有驱动删除和失败重试语义 */
+/** 删除网卡规则并返回驱动结果，共享资源可能变化，先让旧的探测结果失效 */
 static int remove_object(struct dppd_rte_flow_backend *backend, struct dppd_rte_flow_object *object,
     struct dppd_flow_error *error)
 {
@@ -326,8 +334,8 @@ static int remove_object(struct dppd_rte_flow_backend *backend, struct dppd_rte_
 }
 
 /**
- * 正式事务的校验必须访问驱动，哪怕刚才的探测缓存记录了成功或不支持
- * 同一端口的旧诊断先失效，避免一次新的校验答复与旧缓存互相矛盾
+ * 清除本端口的探测缓存，重新向驱动校验待安装的规则，成功返回 0
+ * 探测与安装之间设备状态可能变化，安装时以这次校验为准
  */
 int dppd_rte_flow_backend_validate_rule(struct dppd_rte_flow_backend *backend, uint16_t port_id,
     const struct dppd_rule *rule, struct dppd_flow_error *error)
@@ -482,12 +490,8 @@ static int transaction_commit(void *context, const struct dppd_transaction_item 
 }
 
 /**
- * 撤销 token 指向的对象，根据槽位状态决定是否需要调用驱动删除
- *
- * 已安装或持有 handle → 删除驱动对象 → 释放本地槽位
- * 仅预留槽位         → 直接释放槽位
- *
- * 返回 0 表示清理成功；驱动删除失败时保留槽位和句柄，供恢复流程重试
+ * 撤销 token 指向的网卡规则，释放槽位后返回 0
+ * 驱动删除失败时保留句柄和槽位，返回错误供控制层安排重试
  */
 static int transaction_rollback(void *context, const struct dppd_transaction_item *item, uintptr_t token,
     bool commit_was_attempted)
@@ -504,6 +508,11 @@ static int transaction_rollback(void *context, const struct dppd_transaction_ite
     (void)commit_was_attempted;
     if (object == NULL || !object->occupied)
         return -EINVAL;
+    /**
+     * 是否调用删除取决于槽位里实际留下了什么
+     * 101 创建失败且没有句柄 → 直接归还槽位
+     * 100 已安装，或创建报错但留下句柄 → 驱动删除成功后再归还槽位
+     */
     if (object->installed || object->handle.flow != NULL)
         rc = remove_object(backend, object, &error);
     if (rc == 0)
@@ -567,8 +576,9 @@ int dppd_rte_flow_backend_init(struct dppd_rte_flow_backend *backend, uint32_t c
 }
 
 /**
- * 退出时删除所有已安装或仍有句柄的对象，全部成功后释放本地对象数组
- * 单个删除失败时继续清理其余对象，保留数组和失败句柄，返回首个错误
+ * 退出时先删除规则并归还引用，再销毁无人引用的计数器
+ * 全部成功 → 释放对象数组，返回 0
+ * 部分失败 → 保留失败对象和句柄，返回首个错误
  */
 int dppd_rte_flow_backend_fini(struct dppd_rte_flow_backend *backend)
 {
@@ -687,7 +697,7 @@ const struct dppd_flow_handle *dppd_rte_flow_backend_find(const struct dppd_rte_
     return &object->handle;
 }
 
-/** 精确查找已经安装的指定版本，更新期间用它区分同一规则的新旧对象 */
+/** 按 ID 和版本取已安装的句柄，仅预留槽位或找不到该版本时返回 NULL */
 const struct dppd_flow_handle *dppd_rte_flow_backend_find_version(const struct dppd_rte_flow_backend *backend,
     uint64_t rule_id, uint64_t generation)
 {
@@ -786,8 +796,8 @@ int dppd_rte_flow_backend_reconcile(struct dppd_rte_flow_backend *backend, uint3
         return ready;
 
     /**
-     * 只预留槽位但尚未留下 handle 的对象可以直接归还本地资源
-     * 已安装或仍有 handle 的对象交给原驱动删除，删除成功后才能归还本地槽位
+     * 未提交的规则也可能留下网卡句柄，因此扫描全部已占用槽位
+     * 先清理规则并归还引用，再清理共享计数对象
      */
     for (i = 0; i < backend->capacity; ++i) {
         struct dppd_rte_flow_object *object = &backend->objects[i];
@@ -813,8 +823,8 @@ int dppd_rte_flow_backend_reconcile(struct dppd_rte_flow_backend *backend, uint3
 }
 
 /**
- * 查询已经安装的精确版本计数，不因该 ID 还有更新版本就替换查询对象
- * 对象不存在、没有 COUNT 动作、未提供查询接口分别返回不同错误，不能混成零命中
+ * 按规则 ID 和版本查找网卡上的普通 COUNT，成功返回 0，hits 和 bytes 只统计该规则的命中
+ * 默认调用链为 api.query_count → dppd_flow_query_count → rte_flow_query
  */
 int dppd_rte_flow_backend_query_count(const struct dppd_rte_flow_backend *backend, uint64_t rule_id,
     uint64_t generation, uint64_t *hits, uint64_t *bytes, struct dppd_flow_error *error)
@@ -829,10 +839,7 @@ int dppd_rte_flow_backend_query_count(const struct dppd_rte_flow_backend *backen
     handle = dppd_rte_flow_backend_find_version(backend, rule_id, generation);
     if (handle == NULL)
         return -ENOENT;
-    /**
-     * 先根据创建时记录的元数据检查有没有 COUNT 动作，统一返回 ENODATA
-     * 这样客户端不会因为换了一种驱动，就把“规则没有计数器”误解为别的错误
-     */
+    /** 没装 COUNT → 无计数可查，缺少查询回调 → 接口不支持 */
     if (!handle->has_count)
         return -ENODATA;
     if (backend->api.query_count == NULL)
@@ -883,7 +890,7 @@ int dppd_rte_flow_backend_query_age(const struct dppd_rte_flow_backend *backend,
     return rc;
 }
 
-/** 共享对象由独立 ID 和版本标识，驱动指针只保存在网卡规则管理对象中，不进入规则定义或快照 */
+/** 按指定 ID 和版本创建共享计数器，成功时保存驱动句柄并返回 0 */
 int dppd_rte_flow_backend_shared_count_create(struct dppd_rte_flow_backend *backend,
     const struct dppd_shared_count_spec *spec, struct dppd_flow_error *error)
 {
@@ -912,6 +919,11 @@ int dppd_rte_flow_backend_shared_count_create(struct dppd_rte_flow_backend *back
     if (slot == NULL)
         return shared_error(error, -EUCLEAN, "registry occupancy is inconsistent");
     uint64_t attempt = 0;
+    /**
+     * 启用恢复保护时，用同一个 attempt 串起创建前后的两次记录
+     * 保存 INTENT → 调用驱动 → 记录 CREATED 或 CREATE_FAILED
+     * 意图保存失败 → 直接返回，跳过驱动调用
+     */
     if (backend->before_shared_create != NULL) {
         int prepared = backend->before_shared_create(backend->before_create_context, spec, &attempt);
         if (prepared != 0)
@@ -926,9 +938,14 @@ int dppd_rte_flow_backend_shared_count_create(struct dppd_rte_flow_backend *back
     dppd_flow_probe_cache_invalidate_all(backend->probes);
     int rc = backend->api.shared_count_create(spec, &next, error);
     int recorded = attempt != 0 ? backend->after_shared_create(backend->before_create_context, attempt, rc) : 0;
+    /**
+     * 驱动报错且没有句柄 → 不占槽位，日志写入成功时返回驱动错误
+     * 驱动报错却留下句柄 → 保存句柄供退出时销毁，禁止规则引用
+     * 驱动报成功却没有句柄 → 保留槽位，无法自动销毁
+     */
     if (rc != 0 && next.opaque == NULL)
         return recorded == 0 ? rc : shared_error(error, -EUCLEAN, "indirect create outcome was not durably recorded");
-    /** 失败却留下句柄时保留清理线索，不能把这类部分成功对象当成可引用的正常对象 */
+    /** 结果记录失败时，即使拿到有效句柄也不能让规则使用 */
     bool installed = rc == 0 && recorded == 0 && next.opaque != NULL && dppd_shared_count_spec_equal(spec, &next.spec);
     next.spec = *spec;
     *slot = (struct dppd_shared_count_object){.used = true,

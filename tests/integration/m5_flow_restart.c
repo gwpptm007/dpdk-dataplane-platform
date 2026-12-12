@@ -29,6 +29,7 @@ static uint64_t now_ns(void)
     return dppd_monotonic_ms() * UINT64_C(1000000);
 }
 
+/** 组装匹配 IPv4/UDP 的软件规则，累计 COUNT 后按动作放行或丢弃 */
 static struct dppd_async_flow_create_request request(struct fixture *fixture, bool allow, uint64_t id)
 {
     struct dppd_async_flow_create_request value = {.table = allow ? fixture->allow : fixture->drop};
@@ -147,6 +148,7 @@ static void initialize(const char *path, struct fixture *fixture)
     dppd_flow_state_free(&state);
 }
 
+/** 按阶段写入或恢复规则，用 net_ring 和正式 worker 验证结果 */
 int main(int argc, char **argv)
 {
     assert(argc >= 3);
@@ -179,6 +181,7 @@ int main(int argc, char **argv)
     assert(dppd_runtime_init(&fixture.runtime, &config) == 0);
     fixture.pool = fixture.runtime.devices.pools[fixture.runtime.devices.ports[0].socket_id];
     unsigned int available = rte_mempool_avail_count(fixture.pool);
+    /** before 写初始规则 → 两个进程都从磁盘重建软件表和计数器 */
     if (before)
         initialize(path, &fixture);
     assert(dppd_flow_store_open(path, NULL, &fixture.store) == 0);
@@ -202,6 +205,7 @@ int main(int argc, char **argv)
         struct dppd_flow_job_result result = finish(&fixture, job);
         assert(result.applied && result.generations[0] == 48 && result.generations[1] == 49);
     }
+    /** 批量更新后和新进程恢复后都检查 9000 放行、9001 丢弃 */
     traffic(&fixture, 9000, 16, false, true);
     traffic(&fixture, 9001, 16, true, false);
     uint64_t deadline = rte_get_timer_cycles() + 5U * rte_get_timer_hz();
@@ -211,7 +215,7 @@ int main(int argc, char **argv)
     } while (hits != 16 || bytes != 1024);
     assert(rte_mempool_avail_count(fixture.pool) == available);
     if (before) {
-        /** 故意跳过服务、worker 和 EAL 的退出清理，下一进程必须只凭磁盘配置重新安装 */
+        /** before 直接退出 → after 仅凭持久配置重建规则 */
         puts("PASS M5 before abrupt-exit rx=64 forwarded=32 dropped=32 durable-revision=49 COUNT=16/1024 mbuf-leaks=0");
         fflush(stdout);
         _exit(0);

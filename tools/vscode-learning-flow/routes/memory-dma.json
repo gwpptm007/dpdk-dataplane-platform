@@ -1,0 +1,502 @@
+[
+  {
+    "id": "mem29-size-first",
+    "title": "接着上次的 EAL 入口",
+    "summary": "先看 DPDK 处理哪一组参数",
+    "symbol": "main()",
+    "detail": "第 28 章退出时看到池中有 1024 个可用对象。从这行启动代码往下追，分清 EAL 内存、每池对象数和单个数据区的长度。",
+    "file": "app/dppd/main.c",
+    "start": "eal_consumed = rte_eal_init(argc, argv);",
+    "end": "eal_consumed = rte_eal_init(argc, argv);"
+  },
+  {
+    "id": "mem29-size-command",
+    "title": "把命令分成两段",
+    "summary": "-m 64 在前，--mbufs 1024 在后",
+    "symbol": "daemon_command()",
+    "detail": "第 28 章用两个 net_ring 网口。分隔符 -- 之前的 -m 64 让 EAL 预分配 64 MiB，后面的 --mbufs 1024 和 --cache 0 由 dppd 解析。",
+    "file": "tests/integration/health_readiness.py",
+    "start": "mbufs = 8191 if interfaces else 1024",
+    "end": "\"--control-socket\", str(directory / \"ctl.sock\"),"
+  },
+  {
+    "id": "mem29-size-parse",
+    "title": "谁来解析 --mbufs",
+    "summary": "跳过已被 EAL 消费的参数",
+    "symbol": "main()",
+    "detail": "rte_eal_init 返回已处理的参数数量。main 调整 argc 和 argv 后，把剩下的应用参数交给 dppd_config_parse。",
+    "file": "app/dppd/main.c",
+    "start": "argc -= eal_consumed;",
+    "end": "parse_result = dppd_config_parse(argc, argv, &config);"
+  },
+  {
+    "id": "mem29-size-default",
+    "title": "先看没有覆盖时的默认值",
+    "summary": "每池 32768 个对象，每核缓存 256 个",
+    "symbol": "dppd_config_defaults()",
+    "detail": "网口数、队列数、一次收包的上限和每池容量是四个独立参数。上次退出日志中的 1024 来自实验命令。",
+    "file": "lib/runtime/config.c",
+    "start": "cfg->nb_ports = 2;",
+    "end": "cfg->mbuf_cache = 256;"
+  },
+  {
+    "id": "mem29-size-count",
+    "title": "把参数写进配置",
+    "summary": "mbufs_per_socket 的单位是个",
+    "symbol": "dppd_config_parse()",
+    "detail": "应用选项 --mbufs 对应 case 'm'，本例设为允许的最小值 1024。--cache 0 关闭每核本地缓存，便于核对池中剩余对象数。",
+    "file": "lib/runtime/config.c",
+    "start": "if (parse_u32(optarg, 1024, UINT32_MAX, &cfg->mbufs_per_socket) != 0)",
+    "end": "cfg->mbuf_cache = (uint16_t)value;"
+  },
+  {
+    "id": "mem29-size-buffer",
+    "title": "第三个大小从哪里来",
+    "summary": "RTE_MBUF_DEFAULT_BUF_SIZE 的单位是字节",
+    "symbol": "create_socket_pools()",
+    "detail": "建池时第二个参数决定对象数量，第五个参数决定每个数据缓冲区有多大。整个池还需要描述信息和管理开销，不能把两者相乘当成 EAL 总用量。",
+    "file": "lib/device/device.c",
+    "start": "devices->pools[socket_id] = rte_pktmbuf_pool_create(name, cfg->mbufs_per_socket, cfg->mbuf_cache, 0,",
+    "end": "RTE_MBUF_DEFAULT_BUF_SIZE, socket_id);"
+  },
+  {
+    "id": "mem29-page-host",
+    "title": "系统准备了多少大页",
+    "summary": "先分清系统库存和进程实际用量",
+    "symbol": "inspect_environment()",
+    "detail": "项目的环境检查读取 /proc/meminfo。Hugepagesize 是默认大页大小，HugePages_Total 和 HugePages_Free 是系统统计。还要查看实验进程本身使用的内存段。",
+    "file": "scripts/inspect_m3_environment.py",
+    "start": "memory = files.read(\"/proc/meminfo\")",
+    "end": "for line in memory[\"value\"].splitlines() if line.startswith((\"HugePages_\", \"Hugepagesize:\"))}"
+  },
+  {
+    "id": "mem29-page-mode",
+    "title": "在同一套代码里切换页模式",
+    "summary": "普通页用 --no-huge，大页指定 --huge-dir",
+    "symbol": "run()",
+    "detail": "每轮独立启动一次 EAL，内存参数都用 -m 64，地址模式都用 VA。大页目录应事先挂载好，脚本不会替系统预留大页。",
+    "file": "docs/learning/labs/run_memory_dma.py",
+    "start": "memory = [\"--huge-dir\", huge_dir] if huge_dir else [\"--no-huge\"]",
+    "end": "result = subprocess.run(command, cwd=exe.parent, capture_output=True, text=True, timeout=60)"
+  },
+  {
+    "id": "mem29-page-eal",
+    "title": "实验从这里进入 DPDK",
+    "summary": "先初始化 EAL，再创建两个虚拟网口",
+    "symbol": "main()",
+    "detail": "rte_eal_init 处理传入的内存参数。实验检查当前地址模式，随后使用项目的设备初始化代码创建内存池。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "if (rte_eal_init(argc, argv) < 0)",
+    "end": "dppd_config_defaults(&cfg);"
+  },
+  {
+    "id": "mem29-page-segment",
+    "title": "这个 mbuf 具体落在哪种页上",
+    "summary": "用 buf_addr 查找对应的 DPDK 内存段",
+    "symbol": "make_frame()",
+    "detail": "实验建池并取出一个对象后，用缓冲区地址查找它所在的内存段。rte_eal_has_hugepages 看进程是否启用大页，seg->hugepage_sz 给出这一段的页大小，单位是字节。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "const struct rte_memseg *seg = rte_mem_virt2memseg(m->buf_addr, NULL);",
+    "end": "rte_eal_has_hugepages(), seg->hugepage_sz, kernel_page_kb(m->buf_addr));"
+  },
+  {
+    "id": "mem29-page-map",
+    "title": "对照内核的地址映射",
+    "summary": "在 /proc/self/smaps 中找同一个地址",
+    "symbol": "kernel_page_kb()",
+    "detail": "先确认 buf_addr 落入哪个地址区间，再读取该区间的 KernelPageSize。这里用 kB 表示页大小，换成字节才能和 DPDK 对照。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "FILE *maps = fopen(\"/proc/self/smaps\", \"r\");",
+    "end": "else if (found && sscanf(line, \"KernelPageSize: %lu kB\", &kb) == 1)"
+  },
+  {
+    "id": "mem29-page-check",
+    "title": "怎样判断两轮真的用了不同的页",
+    "summary": "普通页对照系统基础页，大页应更大",
+    "symbol": "run()",
+    "detail": "脚本把 EAL 标志和实际段页大小一起检查。有内核记录时，还要核对 kernel_kb × 1024 和段页大小是否相等。",
+    "file": "docs/learning/labs/run_memory_dma.py",
+    "start": "huge, page, kernel_kb = map(int, match.groups())",
+    "end": "if kernel_kb and kernel_kb * 1024 != page:"
+  },
+  {
+    "id": "mem29-pool-entry",
+    "title": "回到 dppd 的启动路径",
+    "summary": "初始化运行环境时传入应用配置",
+    "symbol": "main()",
+    "detail": "前一节直接检查了实验里的内存段。现在回到主程序，跟着 --mbufs 找出谁创建池、谁把它交给网口。",
+    "file": "app/dppd/main.c",
+    "start": "if (dppd_runtime_init(&runtime, &config) != 0)",
+    "end": "goto cleanup_eal;"
+  },
+  {
+    "id": "mem29-pool-devices",
+    "title": "沿着 cfg 进入设备初始化",
+    "summary": "池最终保存在 runtime.devices",
+    "symbol": "dppd_runtime_init()",
+    "detail": "同一个设备集合包含所有选中的网口和内存池。这里只创建所需的资源，worker 的收包循环稍后才启动。",
+    "file": "lib/runtime/runtime.c",
+    "start": "rc = dppd_devices_init(&runtime->devices, cfg);",
+    "end": "return rc;"
+  },
+  {
+    "id": "mem29-pool-fields",
+    "title": "两个数组的下标不同",
+    "summary": "ports 按配置顺序，pools 按节点编号",
+    "symbol": "dppd_device_set",
+    "detail": "第一个网口和第二个网口各有一份配置。取池时要看各自的 socket_id，这里的 socket 指 NUMA 节点，和上一章的管理 socket 无关。",
+    "file": "include/dppd/device.h",
+    "start": "struct dppd_port ports[DPPD_MAX_PORTS];",
+    "end": "struct dppd_topology topology;"
+  },
+  {
+    "id": "mem29-pool-node",
+    "title": "先确定网口的节点",
+    "summary": "设备报告节点，异常值回退到 0",
+    "symbol": "port_socket()",
+    "detail": "网口的 NUMA 节点来自 rte_eth_dev_socket_id。返回负数或超出数组范围时，项目统一选节点 0。",
+    "file": "lib/device/device.c",
+    "start": "int socket_id = rte_eth_dev_socket_id(port_id);",
+    "end": "return socket_id;"
+  },
+  {
+    "id": "mem29-pool-order",
+    "title": "记下节点后再建池",
+    "summary": "网口 0 和 1 都可能使用节点 0",
+    "symbol": "dppd_devices_init()",
+    "detail": "每个 port 先保存自己的 socket_id，然后统一进入 create_socket_pools。下一步看第二个网口怎样跳过重复创建。",
+    "file": "lib/device/device.c",
+    "start": "port->socket_id = port_socket(port->port_id);",
+    "end": "rc = create_socket_pools(devices, cfg);"
+  },
+  {
+    "id": "mem29-pool-reuse",
+    "title": "同节点只创建一次",
+    "summary": "同一项 pools[0] 对应 dppd_mbuf_s0",
+    "symbol": "create_socket_pools()",
+    "detail": "第一个网口使节点 0 的池被创建。若第二个网口也在节点 0，就会遇到已有指针并继续下一轮。两个端口共用这 1024 个对象。",
+    "file": "lib/device/device.c",
+    "start": "const int socket_id = port_socket(cfg->ports[i]);",
+    "end": "snprintf(name, sizeof(name), \"dppd_mbuf_s%d\", socket_id);"
+  },
+  {
+    "id": "mem29-pool-pass",
+    "title": "配置网口时传入这个池",
+    "summary": "按 port->socket_id 取出池指针",
+    "symbol": "dppd_devices_init()",
+    "detail": "两个端口可以共用一个池，各有自己的 RX 队列。先用实验核对池指针，29.8 回来接着读 configure_port。",
+    "file": "lib/device/device.c",
+    "start": "rc = configure_port(port, cfg, devices->pools[port->socket_id]);",
+    "end": "rc = configure_port(port, cfg, devices->pools[port->socket_id]);"
+  },
+  {
+    "id": "mem29-pool-fixture",
+    "title": "核对实验使用的三个常量",
+    "summary": "1024 个对象、64 字节数据、14 字节头",
+    "symbol": "POOL_COUNT",
+    "detail": "1024 决定一个池能提供多少个对象。64 和 14 都描述同一个对象里的数据，单位是字节。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "enum { POOL_COUNT = 1024, PAYLOAD_LEN = 64, HEADER_LEN = 14 };",
+    "end": "enum { POOL_COUNT = 1024, PAYLOAD_LEN = 64, HEADER_LEN = 14 };"
+  },
+  {
+    "id": "mem29-pool-model",
+    "title": "把实验条件固定下来",
+    "summary": "两个虚拟网口各一条队列，缓存关闭",
+    "symbol": "main()",
+    "detail": "实验沿用 dppd 的默认配置，再把每池对象数改成 POOL_COUNT。两个网口都建在当前 lcore 所在的 NUMA 节点。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "cfg.nb_ports = 2;",
+    "end": "cfg.ports[i] = (uint16_t)port;"
+  },
+  {
+    "id": "mem29-pool-verify",
+    "title": "直接比较两个端口的池指针",
+    "summary": "同一个指针，同一份可用数量",
+    "symbol": "main()",
+    "detail": "从 runtime.devices 取两个网口对应的池。实验在传包前断言指针相等、容量和可用数都是 1024。接下来只从这一份池取一个对象。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "assert(dppd_runtime_init(&runtime, &cfg) == 0);",
+    "end": "pass_frame(&cfg, rx[0], tx[1], pool);"
+  },
+  {
+    "id": "mem29-layout-packet",
+    "title": "从实际测试里借一块缓冲区",
+    "summary": "分配 mbuf，随后才追加 64 字节",
+    "symbol": "make_packet()",
+    "detail": "software_traffic.c 中的 64 字节是测试整包的长度。mbuf 指向描述信息，data 指向追加的空间。回到本章实验，先看这两个地址之间有哪些内容。",
+    "file": "tests/integration/software_traffic.c",
+    "start": "struct rte_mbuf *mbuf = rte_pktmbuf_alloc(fixture->pool);",
+    "end": "assert(data != NULL);"
+  },
+  {
+    "id": "mem29-layout-alloc",
+    "title": "从池里取一个直接 mbuf",
+    "summary": "对象的初始引用计数为 1",
+    "symbol": "make_frame()",
+    "detail": "从满池分配一个对象，可用数就少一个。直接 mbuf 自带数据缓冲区，m 指向记录长度、偏移和引用计数等信息的结构体。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "struct rte_mbuf *m = rte_pktmbuf_alloc(pool);",
+    "end": "assert(rte_mempool_avail_count(pool) == POOL_COUNT - 1);"
+  },
+  {
+    "id": "mem29-layout-size",
+    "title": "把一个池元素拆开看",
+    "summary": "描述结构、私有区、数据缓冲区各占多少",
+    "symbol": "make_frame()",
+    "detail": "sizeof(*m) 是描述结构的大小。建池时项目把私有区设为 0。buf_len 是数据缓冲区容量，elt_size 是池元素大小，二者都用字节计。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "printf(\"mbuf=%zu private=%u buf_len=%u element=%u available=%u\\n\", sizeof(*m),",
+    "end": "observe(\"alloc\", m);"
+  },
+  {
+    "id": "mem29-layout-room",
+    "title": "数据缓冲区还剩多少空间",
+    "summary": "头部预留 + 本段数据 + 尾部空间 = buf_len",
+    "symbol": "observe()",
+    "detail": "报文首字节在 buf_addr 后 data_off 字节处。当前实验只有一段，data_len 等于整包的 pkt_len。尾部还能追加的长度由 rte_pktmbuf_tailroom 返回。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "assert(m->nb_segs == 1 && m->pkt_len == m->data_len);",
+    "end": "assert(m->data_off + m->data_len + rte_pktmbuf_tailroom(m) == m->buf_len);"
+  },
+  {
+    "id": "mem29-move-append",
+    "title": "先在尾部写入 64 字节",
+    "summary": "数据长度增加，报文起点不动",
+    "symbol": "make_frame()",
+    "detail": "本章实验先写 64 字节负载，稍后再加头。rte_pktmbuf_append 返回新空间的首地址。这里写入 64 个 0xa5，留给接收端逐字节核对。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "uint8_t *payload = (uint8_t *)rte_pktmbuf_append(m, PAYLOAD_LEN);",
+    "end": "observe(\"append\", m);"
+  },
+  {
+    "id": "mem29-move-prepend",
+    "title": "再往前加 14 字节",
+    "summary": "起点前移，原来的 64 字节留在原处",
+    "symbol": "make_frame()",
+    "detail": "从头部预留空间借 14 字节，data_off 减 14，长度从 64 增到 78。header 加 14 正好指向原来的 payload。这里用零填充来演示布局。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "uint8_t *header = (uint8_t *)rte_pktmbuf_prepend(m, HEADER_LEN);",
+    "end": "observe(\"prepend\", m);"
+  },
+  {
+    "id": "mem29-move-bounds",
+    "title": "如果再多申请 1 字节",
+    "summary": "头尾都尝试超出可用空间",
+    "symbol": "make_frame()",
+    "detail": "两次请求分别超过剩余头部空间和尾部空间 1 字节，预期都返回空指针。随后检查报文仍从 header 开始，长度仍为 78。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "assert(!rte_pktmbuf_prepend(m, rte_pktmbuf_headroom(m) + 1));",
+    "end": "printf(\"bounds rejected=2 payload_unchanged=yes\\n\");"
+  },
+  {
+    "id": "mem29-move-read",
+    "title": "解析时按哪一个长度读取",
+    "summary": "pkt_len 是整条报文的长度",
+    "symbol": "dppd_packet_parse_mbuf()",
+    "detail": "实验观察完单段布局后，回到项目的解析入口。解析器按整包长度和临时缓冲区上限取较小值。跨段时可能复制到 scratch，始终用 rte_pktmbuf_read 返回的指针。",
+    "file": "lib/dataplane/packet_mbuf.c",
+    "start": "packet_len = rte_pktmbuf_pkt_len(mbuf);",
+    "end": "return DPPD_PARSE_MALFORMED;"
+  },
+  {
+    "id": "mem29-addr-mode",
+    "title": "先确认本轮的地址模式",
+    "summary": "--iova-mode=va 固定了比较条件",
+    "symbol": "main()",
+    "detail": "CPU 通过虚拟地址 VA 访问数据。设备进行 DMA 时使用 I/O 地址 IOVA。实验要求 DPDK 使用 VA 模式，后面才可以直接比较两者的数值。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "assert(rte_eal_iova_mode() == RTE_IOVA_VA);",
+    "end": "assert(rte_eal_iova_mode() == RTE_IOVA_VA);"
+  },
+  {
+    "id": "mem29-addr-base",
+    "title": "分别取出 CPU 和设备侧地址",
+    "summary": "mtod 取数据起点，另外两个函数取 IOVA",
+    "symbol": "observe()",
+    "detail": "rte_pktmbuf_mtod 得到 CPU 能读取的首字节指针。rte_mbuf_iova_get 取缓冲区起点的 IOVA，rte_mbuf_data_iova 则指向当前报文的首字节。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "static void observe(const char *stage, const struct rte_mbuf *m)",
+    "end": "rte_iova_t start = rte_mbuf_data_iova(m);"
+  },
+  {
+    "id": "mem29-addr-offset",
+    "title": "两侧都从缓冲区起点加同一偏移",
+    "summary": "VA = buf_addr + data_off，IOVA = base + data_off",
+    "symbol": "observe()",
+    "detail": "前面加了 14 字节的头，两侧起点就一起前移 14 字节。实验还通过 rte_mem_virt2iova 交叉核对。切到 PA 模式时，不能沿用 VA 与 IOVA 数值相等的断言。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "assert(data == (const uint8_t *)m->buf_addr + m->data_off);",
+    "end": "assert(start == (uintptr_t)data && rte_mem_virt2iova(data) == start);"
+  },
+  {
+    "id": "mem29-addr-limit",
+    "title": "地址算对，能证明网卡传输了吗",
+    "summary": "只比较地址与偏移，物理设备另行验证",
+    "symbol": "observe()",
+    "detail": "输出中的 va_delta 和 iova_delta 应该都等于 data_off。本轮禁用 PCI，net_ring 传递指针。要验证设备实际读写，还需物理网卡、对应驱动和收发证据。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "printf(\"%s off=%u len=%u tail=%u va_delta=%zu iova_delta=%\" PRIu64 \"\\n\", stage, m->data_off,",
+    "end": "m->data_len, rte_pktmbuf_tailroom(m), (size_t)(data - (const uint8_t *)m->buf_addr), (uint64_t)(start - base));"
+  },
+  {
+    "id": "mem29-free-ring",
+    "title": "让同一个对象经过两个虚拟网口",
+    "summary": "入 RX 环，收一个包，再交给 TX",
+    "symbol": "pass_frame()",
+    "detail": "本实验直接调用收发接口，没有启动 worker。RX 返回的指针应与投入环中的一致。TX 接收这个包后，程序要等另一端取出再释放。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "assert(rte_ring_enqueue(rx, sent) == 0);",
+    "end": "assert(rte_eth_tx_burst(cfg->ports[1], 0, &received, 1) == 1);"
+  },
+  {
+    "id": "mem29-free-queued",
+    "title": "发送成功后查一次池",
+    "summary": "包还在 TX 环中，占着一个对象",
+    "symbol": "pass_frame()",
+    "detail": "TX 环里有一个指针，池内可用数仍为 1023。rte_eth_tx_burst 的返回值记录驱动接收了多少个包。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "assert(rte_ring_count(tx) == 1 && rte_mempool_avail_count(pool) == POOL_COUNT - 1);",
+    "end": "printf(\"tx queued=1 available=%u\\n\", rte_mempool_avail_count(pool));"
+  },
+  {
+    "id": "mem29-free-dequeue",
+    "title": "另一端取出后再查一次",
+    "summary": "取回的是原对象，池里仍少一个",
+    "symbol": "pass_frame()",
+    "detail": "先对照指针和总长度，再逐字节核对头部之后的 64 个 0xa5。此刻 TX 环已交出指针，接收端还持有 mbuf。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "assert(rte_ring_dequeue(tx, &out) == 0 && out == sent);",
+    "end": "printf(\"dequeue same_mbuf=yes len=%u available=%u\\n\", m->pkt_len, rte_mempool_avail_count(pool));"
+  },
+  {
+    "id": "mem29-free-return",
+    "title": "放掉最后一个引用",
+    "summary": "释放后再核对 1024 个对象",
+    "symbol": "pass_frame()",
+    "detail": "本例只有一个引用，rte_pktmbuf_free 后可用数量应恢复为初值。此后实验只检查池，不能再解引用原来的 m。",
+    "file": "docs/learning/labs/memory_dma.c",
+    "start": "rte_pktmbuf_free(m);",
+    "end": "printf(\"free available=%u\\n\", rte_mempool_avail_count(pool));"
+  },
+  {
+    "id": "mem29-free-compare",
+    "title": "把两轮的记录放在一起",
+    "summary": "除页信息外，布局、偏移和归还记录应一致",
+    "symbol": "__main__",
+    "detail": "提供大页目录时，脚本再运行一轮。对比剔除页信息后的记录，检查同一个实验换了内存页后，报文的布局与归还是否一致。",
+    "file": "docs/learning/labs/run_memory_dma.py",
+    "start": "normal = run(binary, cpus)",
+    "end": "print(\"comparison=matched\")"
+  },
+  {
+    "id": "mem29-free-send",
+    "title": "发送函数接收了几个对象",
+    "summary": "sent 只统计已被发送队列接收的包",
+    "symbol": "flush_egress()",
+    "detail": "回到 worker 一次发送多个包的路径。若 count=3、sent=2，前两个已交给驱动，worker 只释放第三个。发送队列接收并不表示网卡已发完。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t sent = rte_eth_tx_burst(egress->port_id, worker->queue_id, packets, count);",
+    "end": "free_packets(packets + sent, (uint16_t)(count - sent));"
+  },
+  {
+    "id": "mem29-free-drain",
+    "title": "net_ring 的另一端谁来释放",
+    "summary": "从虚拟 TX 环取出转发后的包",
+    "symbol": "drain_round()",
+    "detail": "测试程序扮演接收端，取出指针，核对目的端口、长度和序号，再调用 rte_pktmbuf_free。直接分配的 mbuf 在最后一个引用释放时回到池。",
+    "file": "tests/integration/software_traffic.c",
+    "start": "while (rte_ring_dequeue(fixture->tx[port][queue], &object) == 0) {",
+    "end": "rte_pktmbuf_free(mbuf);"
+  },
+  {
+    "id": "mem29-free-check",
+    "title": "结束前再对一次总数",
+    "summary": "和本轮开始时的 available 相比",
+    "symbol": "run_case()",
+    "detail": "软件转发测试核对可用数量是否恢复，还会检查每一条 RX 和 TX 环都已排空。它使用独立的测试配置，不能直接套用上一章的池容量。",
+    "file": "tests/integration/software_traffic.c",
+    "start": "assert(rte_mempool_avail_count(fixture.pool) == available);",
+    "end": "assert(dppd_runtime_destroy(&fixture.runtime) == 0);"
+  },
+  {
+    "id": "mem29-free-destroy",
+    "title": "单个 mbuf 归还和销毁池",
+    "summary": "设备停下来后才释放整个池",
+    "symbol": "dppd_devices_stop()",
+    "detail": "打印的 in-use 由池容量减去可用数量得到。rte_mempool_free 释放整池。再看一眼大页文件，就能区分池内回收和内核层面的释放。",
+    "file": "lib/device/device.c",
+    "start": "const unsigned int available = rte_mempool_avail_count(pool);",
+    "end": "devices->pools[socket_id] = NULL;"
+  },
+  {
+    "id": "mem29-free-file",
+    "title": "池中可用和系统空闲分开看",
+    "summary": "在进程退出和临时文件清理后分别统计",
+    "symbol": "run_huge()",
+    "detail": "本次进程退出时还剩 32 个大页文件，共 64 MiB。清理实验目录后，系统空闲大页从 32 恢复到 64。HugePages_Free 也会受到其他进程影响。下一节回到网口配置。",
+    "file": "docs/learning/labs/run_memory_dma.py",
+    "start": "before = free_hugepages()",
+    "end": "after_exit = free_hugepages()"
+  },
+  {
+    "id": "mem29-queue-prepare",
+    "title": "回到 configure_port",
+    "summary": "准备配置后将 pool 传给队列配置函数",
+    "symbol": "configure_port()",
+    "detail": "沿 29.3 传进来的 pool 往下找。prepare_port_configuration 先准备端口参数，configure_port_queues 收到 pool，随后才启动端口。",
+    "file": "lib/device/device.c",
+    "start": "int rc = prepare_port_configuration(port, cfg, &plan, NULL, 0);",
+    "end": "rc = configure_port_queues(port, cfg, pool, &plan, NULL, 0);"
+  },
+  {
+    "id": "mem29-queue-desc",
+    "title": "先确定队列能用多少描述符",
+    "summary": "rx_desc、tx_desc 与池容量分开设置",
+    "symbol": "configure_port_queues()",
+    "detail": "驱动可能根据设备限制调整 RX 和 TX 的描述符数。记录最终值后再创建队列。即使配置中的某两个数字碰巧都是 1024，计数对象也不同。",
+    "file": "lib/device/device.c",
+    "start": "uint16_t rx_desc = plan->rx_desc, tx_desc = plan->tx_desc;",
+    "end": "plan->identity.configured_tx_desc = tx_desc;"
+  },
+  {
+    "id": "mem29-queue-setup",
+    "title": "池指针交给哪一侧",
+    "summary": "RX 建队列时传入 pool，TX 接收待发送的包",
+    "symbol": "configure_port_queues()",
+    "detail": "每条 RX 队列都拿到对应节点的池。驱动如何取得缓冲区由 PMD 实现决定。后面的 TX 队列配置没有接收这个池参数。",
+    "file": "lib/device/device.c",
+    "start": "rc = rte_eth_rx_queue_setup(port->port_id, queue, rx_desc, port->socket_id, &rx_conf, pool);",
+    "end": "rc = rte_eth_tx_queue_setup(port->port_id, queue, tx_desc, port->socket_id, &tx_conf);"
+  },
+  {
+    "id": "mem29-queue-ring",
+    "title": "看看虚拟网口如何接入",
+    "summary": "用一对环形队列连接测试程序和驱动",
+    "symbol": "run_case()",
+    "detail": "切到 software_traffic.c 的独立场景。测试先创建 RX、TX 环，再通过 rte_eth_from_rings 建立虚拟网口。程序从设备集合取回实际使用的池。",
+    "file": "tests/integration/software_traffic.c",
+    "start": "fixture.rx[i][queue] = rte_ring_create(name, 1024, rte_socket_id(), RING_F_SP_ENQ | RING_F_SC_DEQ);",
+    "end": "fixture.pool = fixture.runtime.devices.pools[fixture.runtime.devices.ports[0].socket_id];"
+  },
+  {
+    "id": "mem29-queue-inject",
+    "title": "把包送入指定 RX 环",
+    "summary": "make_packet 生成 mbuf，再把指针放进队列",
+    "symbol": "enqueue_round()",
+    "detail": "这里通过软件入队构造输入。worker 会从对应的网口和队列得到 mbuf 指针。这个过程能解释缓冲区流向，不能证明物理网卡完成了 DMA。",
+    "file": "tests/integration/software_traffic.c",
+    "start": "struct rte_mbuf *mbuf = make_packet(fixture, (uint16_t)(8000 + i % 3 * 1000), (uint16_t)port, queue);",
+    "end": "assert(rte_ring_enqueue(fixture->rx[port][queue], mbuf) == 0);"
+  },
+  {
+    "id": "mem29-queue-next",
+    "title": "下一章从收包调用进入驱动",
+    "summary": "PMD 与网卡收发",
+    "symbol": "process_ingress()",
+    "detail": "rte_eth_rx_burst 返回本次实际收到的包数，packets 保存这些 mbuf 的指针。第 30 章从这里往下看驱动怎样把队列中的包交给 worker。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t count = rte_eth_rx_burst(ingress->port_id, worker->queue_id, packets, worker->runtime->config.burst_size);",
+    "end": "process_batch(worker, ingress, packets, count, false, 0);"
+  }
+]

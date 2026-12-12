@@ -111,6 +111,6 @@ Geneve 首字节 0x02 = 00 000010
 | `dppctl stats 1 1` | 0 | 0 | 0 | 0 | 0 |
 | 普通遥测 `/dppd/stats` | 3 | 1 | 1 | 0 | 1 |
 
-管理查询和受管遥测都调 `dppd_runtime_stats_query()`，先按 `queue_id` 找 worker，再按网口编号取 `port_stats`。普通模式的 `/dppd/stats` 汇总所有 `worker->stats`。这几条路径读取当前运行实例的累计值，`dppctl` 用字段宏逐项输出。周期日志 `event=stats` 只输出预先选定的 RX、TX 和规则丢弃计数。 [CLI 生成查询](../../app/dppctl/main.c#L1062) · [管理请求分发](../../lib/management/flow_management.c#L390) · [按网口和队列筛选](../../lib/runtime/runtime.c#L436) · [CLI 输出](../../app/dppctl/main.c#L1818) · [受管遥测](../../lib/observability/production.c#L205) · [普通遥测](../../lib/observability/telemetry.c#L187) · [周期日志字段](../../lib/observability/production.c#L436)
+管理查询和受管遥测都调 `dppd_runtime_stats_query()`，先按 `queue_id` 找 worker，再按网口编号取 `port_stats`。普通模式的 `/dppd/stats` 汇总所有 `worker->stats`。这几条路径读取当前运行实例的累计值，`dppctl` 用字段宏逐项输出。周期日志 `event=stats` 只输出预先选定的 RX、TX 和规则丢弃计数。 [CLI 生成查询](../../app/dppctl/main.c#L1053) · [管理请求分发](../../lib/management/flow_management.c#L390) · [按网口和队列筛选](../../lib/runtime/runtime.c#L436) · [CLI 输出](../../app/dppctl/main.c#L1811) · [受管遥测](../../lib/observability/production.c#L205) · [普通遥测](../../lib/observability/telemetry.c#L188) · [周期日志字段](../../lib/observability/production.c#L436)
 
 到这里，同一条隧道报文从解析结果走到了统计查询。下一章转看 `transfer-plan`，从双向交换规则的参数读到两条网卡规则怎样生成。 [11.1 的命令示例](transfer.md#111-一条双向交换规则怎样展开成两条网卡规则) · [交换规则的命令入口](../../app/dppctl/transfer_cli.c#L28)

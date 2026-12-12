@@ -1,0 +1,202 @@
+[
+  {
+    "id": "rx15-call-input",
+    "title": "从 7.3 的收包调用往前追",
+    "summary": "网口 0、RX 0、指针数组、最多 32 个包",
+    "symbol": "process_ingress()",
+    "detail": "A、B、C 都是 64 字节，目的端口依次为 9001、9000、9002。packets 给驱动留出了写指针的位置。驱动从哪里拿到装着 A 的那块内存？",
+    "file": "lib/dataplane/worker.c",
+    "start": "struct rte_mbuf *packets[DPPD_MAX_BURST];",
+    "end": "process_batch(worker, ingress, packets, count, false, 0);"
+  },
+  {
+    "id": "rx15-call-size",
+    "title": "三个数字分别管什么",
+    "summary": "32 是一次上限，32768 是一池对象数，256 是本地缓存参数",
+    "symbol": "dppd_config_defaults()",
+    "detail": "默认两个网口，每口一条 RX 队列。即使把 burst_size 从 32 改成 16，也不会把每条队列的描述符数改成 16。",
+    "file": "lib/runtime/config.c",
+    "start": "cfg->ports[0] = 0;",
+    "end": "cfg->mbuf_cache = 256;"
+  },
+  {
+    "id": "rx15-call-worker",
+    "title": "队列 0 分给谁",
+    "summary": "worker_index 决定轮询的队列编号",
+    "symbol": "dppd_runtime_init()",
+    "detail": "第一个 worker 的 queue_id 是 0。它会轮询网口 0 的 RX 0 和网口 1 的 RX 0，两个队列有各自的收包进度。",
+    "file": "lib/runtime/runtime.c",
+    "start": "worker->lcore_id = selected[worker_index].lcore_id;",
+    "end": "atomic_init(&worker->state, DPPD_WORKER_IDLE);"
+  },
+  {
+    "id": "rx15-call-devices",
+    "title": "从 worker 配置接到网口初始化",
+    "summary": "把同一份配置传进 dppd_devices_init",
+    "symbol": "dppd_runtime_init()",
+    "detail": "接下来跟进 device.c。网口要先有地方接收报文，worker 才能从队列中取到已有数据的 mbuf。",
+    "file": "lib/runtime/runtime.c",
+    "start": "runtime->nb_workers = cfg->nb_queues;",
+    "end": "rc = dppd_devices_init(&runtime->devices, cfg);"
+  },
+  {
+    "id": "rx15-pool-socket",
+    "title": "按网口确定内存放在哪个节点",
+    "summary": "先记住 socket_id，再统一建池",
+    "symbol": "dppd_devices_init()",
+    "detail": "假设网口 0 和 1 都属于 NUMA 节点 0，两个 port 的 socket_id 都是 0。这个编号决定它们使用哪个池。",
+    "file": "lib/device/device.c",
+    "start": "port->socket_id = port_socket(port->port_id);",
+    "end": "rc = create_socket_pools(devices, cfg);"
+  },
+  {
+    "id": "rx15-pool-create",
+    "title": "同一节点只创建一次",
+    "summary": "第二个网口能直接复用 pools[0]",
+    "symbol": "create_socket_pools()",
+    "detail": "两个网口的 RX 0 从同一个池取不同的空 mbuf。池里默认有 32768 个对象，网口数量翻倍并不会让同一个池的容量翻倍。",
+    "file": "lib/device/device.c",
+    "start": "if (devices->pools[socket_id] != NULL)",
+    "end": "RTE_MBUF_DEFAULT_BUF_SIZE, socket_id);"
+  },
+  {
+    "id": "rx15-pool-pass",
+    "title": "把池交给这一个网口",
+    "summary": "取出 devices->pools[port->socket_id]",
+    "symbol": "dppd_devices_init()",
+    "detail": "网口 0 和网口 1 分别调用 configure_port。若它们分属节点 0 和 1，这里就分别传 pools[0] 和 pools[1]。",
+    "file": "lib/device/device.c",
+    "start": "rc = configure_port(port, cfg, devices->pools[port->socket_id]);",
+    "end": "rc = configure_port(port, cfg, devices->pools[port->socket_id]);"
+  },
+  {
+    "id": "rx15-pool-plan",
+    "title": "网口启动前有三个步骤",
+    "summary": "先准备参数，再建队列，成功后启动",
+    "symbol": "configure_port()",
+    "detail": "沿普通启动路径展开这三次调用。第一个调用决定申请多少个描述符，第二个将调整后的数量和 pool 交给驱动。",
+    "file": "lib/device/device.c",
+    "start": "int rc = prepare_port_configuration(port, cfg, &plan, NULL, 0);",
+    "end": "rc = start_configured_port(port, cfg, &plan, NULL, 0); // 启动网口"
+  },
+  {
+    "id": "rx15-pool-request",
+    "title": "一条 RX 队列先申请 1024 个槽位",
+    "summary": "rx_desc 管这条队列的描述符数量",
+    "symbol": "prepare_port_configuration()",
+    "detail": "DPPD_DEFAULT_RX_DESC 在本文件开头定义为 1024。描述符给网卡提供接收位置，报文字节写进对应的缓冲区。",
+    "file": "lib/device/device.c",
+    "start": "plan->rx_desc = DPPD_DEFAULT_RX_DESC;",
+    "end": "plan->tx_desc = DPPD_DEFAULT_TX_DESC;"
+  },
+  {
+    "id": "rx15-pool-adjust",
+    "title": "按设备限制调整数量",
+    "summary": "申请 1024，实际可能得到 768",
+    "symbol": "configure_port_queues()",
+    "detail": "设备会限制数量范围和对齐方式。假设调整后 rx_desc 为 768，建队列就用 768，worker 的收包上限仍是 32。",
+    "file": "lib/device/device.c",
+    "start": "uint16_t rx_desc = plan->rx_desc, tx_desc = plan->tx_desc;",
+    "end": "plan->identity.configured_tx_desc = tx_desc;"
+  },
+  {
+    "id": "rx15-pool-setup",
+    "title": "队列从这个池取空 mbuf",
+    "summary": "网口 0 的 RX 0 绑定描述符数和 pool",
+    "symbol": "rte_eth_rx_queue_setup()",
+    "detail": "项目把池传给驱动。以物理网卡为例，驱动准备槽位时会记住 mbuf 的 C 指针，并把数据区的 DMA 地址填进描述符。",
+    "file": "lib/device/device.c",
+    "start": "for (uint16_t queue = 0; queue < cfg->nb_queues; ++queue) {",
+    "end": "rc = rte_eth_rx_queue_setup(port->port_id, queue, rx_desc, port->socket_id, &rx_conf, pool);"
+  },
+  {
+    "id": "rx15-give-start",
+    "title": "网口启动，接收缓冲区就绪",
+    "summary": "跟着一个槽位，看看 A 写到哪里",
+    "symbol": "start_configured_port()",
+    "detail": "以下用 DPDK 24.11 的 ixgbe 单段标量收包举例。假设槽位指向 M0，网卡通过 DMA 把 A 写进 M0 的数据区，完成后在描述符中写回状态。实际收包路径由驱动选择。",
+    "file": "lib/device/device.c",
+    "start": "int rc = rte_eth_dev_start(port->port_id);",
+    "end": "return rc;"
+  },
+  {
+    "id": "rx15-give-poll",
+    "title": "回到运行中的 worker",
+    "summary": "逐个网口轮询同一编号的 RX 队列",
+    "symbol": "dppd_worker_main()",
+    "detail": "轮到网口 0 时调用 process_ingress。此时 A 可能已经在内存里了，程序还需要驱动检查完成状态并交出 M0。",
+    "file": "lib/dataplane/worker.c",
+    "start": "for (i = 0; i < runtime->devices.nb_ports; ++i)",
+    "end": "process_ingress(worker, &runtime->devices.ports[i]);"
+  },
+  {
+    "id": "rx15-give-burst",
+    "title": "怎样把 A 交给 worker",
+    "summary": "槽位换成空的 M1，packets[0] 指向装着 A 的 M0",
+    "symbol": "rte_eth_rx_burst()",
+    "detail": "这个接口会调用网口的收包函数。ixgbe 示例中，驱动看到完成标志后先取替补，再换掉槽位中的地址。A 留在原来的数据区，数组接收 M0 的指针。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t count = rte_eth_rx_burst(ingress->port_id, worker->queue_id, packets, worker->runtime->config.burst_size);",
+    "end": "uint16_t count = rte_eth_rx_burst(ingress->port_id, worker->queue_id, packets, worker->runtime->config.burst_size);"
+  },
+  {
+    "id": "rx15-give-stock",
+    "title": "三包演示 · 只有一个替补",
+    "summary": "A 交出，B 缺替补，C 尚未检查",
+    "symbol": "showBurst() · 教学演示",
+    "detail": "这里打开 RX 学习页的演示代码。假设三个槽位都完成，只有 A 能换到空 mbuf。在这条 ixgbe 路径上，B 的分配失败使循环停下，B 留待下次尝试。",
+    "file": "docs/dpdk/reader/lesson.js",
+    "start": "function showBurst() {",
+    "end": "const count = delivered.length;"
+  },
+  {
+    "id": "rx15-read-return",
+    "title": "回到 C 代码，只处理返回的包",
+    "summary": "count 传给 process_batch 的 received",
+    "symbol": "process_ingress()",
+    "detail": "刚才的情形返回 1，只有 packets[0] 有效。若三个包都顺利交出，返回 3，无需等待余下的 29 个。",
+    "file": "lib/dataplane/worker.c",
+    "start": "process_batch(worker, ingress, packets, count, false, 0);",
+    "end": "process_batch(worker, ingress, packets, count, false, 0);"
+  },
+  {
+    "id": "rx15-read-limit",
+    "title": "循环上限只看 received",
+    "summary": "返回 1 只读 A，返回 3 才依次读 A、B、C",
+    "symbol": "process_batch()",
+    "detail": "正常首次收包时，received 为 0 就直接返回。若三个包都交出，循环三次，入口累计 3 包、192 字节。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (received == 0)",
+    "end": "int parsed = dppd_packet_parse_mbuf(rx[i], &packet);"
+  },
+  {
+    "id": "rx15-read-chain",
+    "title": "一个包跨两段，只传一个头指针",
+    "summary": "另看 B 分成 16 和 48 字节的情况",
+    "symbol": "dppd_packet_parse_mbuf()",
+    "detail": "换成能交付多段包的场景。A 和 C 各一段，B 两段，总共四个 mbuf。数组仍只有三个头指针。读 B 时把 64 字节拼到 scratch，其他两个包直接读原数据区。",
+    "file": "lib/dataplane/packet_mbuf.c",
+    "start": "packet_len = rte_pktmbuf_pkt_len(mbuf);",
+    "end": "data = rte_pktmbuf_read(mbuf, 0, read_len, scratch);"
+  },
+  {
+    "id": "rx15-read-policy",
+    "title": "只有拿到 B 才会因规则丢包",
+    "summary": "规则 20 只匹配 UDP 9000",
+    "symbol": "process_batch()",
+    "detail": "只拿到 A 时，B 还没参与这批规则匹配。若拿到 A、B、C，B 才会命中并计数，随后由 worker 释放。",
+    "file": "lib/dataplane/worker.c",
+    "start": "else if (decision.drop_reason == DPPD_DROP_POLICY)",
+    "end": "delta.rule_drops++;"
+  },
+  {
+    "id": "rx15-read-next",
+    "title": "接回 7.3 的发送数组",
+    "summary": "A、C 一起提交，下一步跟着 A 看回收",
+    "symbol": "flush_egress()",
+    "detail": "这一行发生在收包和规则处理之后。若 sent 为 1，驱动接管 A，C 仍归 worker。下一节追 A 何时能回到最初的池中。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t sent = rte_eth_tx_burst(egress->port_id, worker->queue_id, packets, count);",
+    "end": "uint16_t sent = rte_eth_tx_burst(egress->port_id, worker->queue_id, packets, count);"
+  }
+]

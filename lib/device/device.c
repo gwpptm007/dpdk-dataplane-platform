@@ -260,10 +260,10 @@ static int port_socket(uint16_t port_id)
 }
 
 /**
- * 按网口所在的 NUMA 节点创建 mbuf 池，结果放在 devices->pools[节点编号]
- * 两个网口同属节点 0 → 共用 pools[0]；分属节点 0、1 → 分别创建 pools[0]、pools[1]
- * 每个池含 cfg->mbufs_per_socket 个对象；不是按网口或队列各建一个池
- * 成功返回 0，失败返回负错误码，已创建的池由调用方的设备清理流程处理
+ * 为网口所在的每个 NUMA 节点建一个 mbuf 池，按节点编号存入 devices->pools
+ *
+ * 成功 → 返回 0
+ * 失败 → 返回负错误码，调用方统一释放已经建好的池
  */
 static int create_socket_pools(struct dppd_device_set *devices, const struct dppd_config *cfg)
 {
@@ -281,17 +281,17 @@ static int create_socket_pools(struct dppd_device_set *devices, const struct dpp
         if (devices->pools[socket_id] != NULL)
             continue;
         snprintf(name, sizeof(name), "dppd_mbuf_s%d", socket_id);
-        /** priv_size = 0，不额外预留应用私有区；使用 DPDK 默认数据区大小，在选定 NUMA 节点分配
+        /**
+         * 例如两个网口都在节点 0，队列各自独立，从同一个池取空 mbuf
          *
-         *  | 参数 | 本次含义 |
-            |---|---|
-            | `name` | 池名称，例如 `dppd_mbuf_s0` |
-            | `mbufs_per_socket` | 池内对象数量，默认 32768 |
-            | `mbuf_cache` | 每个 lcore 的本地缓存规模，默认 256 |
-            | `0` | 不额外预留应用私有区 |
-            | `RTE_MBUF_DEFAULT_BUF_SIZE` | 使用 DPDK 默认数据区大小 |
-            | `socket_id` | 在指定 NUMA 节点分配 |
-        */
+         *               dppd_mbuf_s0
+         *               ├─ 网口 0 的 RX 0
+         *               └─ 网口 1 的 RX 0
+         *
+         * mbufs_per_socket 控制每池对象数（默认 32768），mbuf_cache 控制每个 lcore 的缓存大小（默认 256）
+         * 单个对象示例（字节，不含池管理开销）
+         *   mbuf 结构体 128 + 私有区 0 + 数据区 2176（头部预留 128 + 可追加 2048）
+         */
         devices->pools[socket_id] = rte_pktmbuf_pool_create(name, cfg->mbufs_per_socket, cfg->mbuf_cache, 0,
             RTE_MBUF_DEFAULT_BUF_SIZE, socket_id);
         if (devices->pools[socket_id] == NULL) {
@@ -417,13 +417,9 @@ static int prepare_port_configuration(const struct dppd_port *port, const struct
     if (cfg->nb_queues > info->max_rx_queues || cfg->nb_queues > info->max_tx_queues)
         return -ENOTSUP;
     /**
-     * RSS（接收端扩展）负责把符合配置的报文分配给 RX 队列，worker 只轮询自己的队列
-     * 典型硬件路径：报文字段 → RSS 哈希 → RETA 队列映射 → RX 队列 → 对应 worker
-     * 示例：流 A 的包 → 队列 0 → worker 0；流 B 的包 → 队列 1 → worker 1
-     * 配置不变且所选字段相同的包通常留在同一队列，不是按包轮流分配，也不保证各队列均匀
-     *
-     * requested_rss 是希望启用的类型，flow_type_rss_offloads 是设备支持的类型
-     * 按位与只启用两者共有的部分，例如请求 IP/UDP/TCP、设备只支持 IP/TCP，则不启用 UDP 类型
+     * 单队列 → 所有包都走 RX 0，无需 RSS 分流
+     * 多队列 → 只启用程序请求且网口支持的 RSS 类型
+     * 例如请求 IP、UDP、TCP，网口只支持 IP、TCP，就保留这两类
      */
     uint64_t requested_rss = RTE_ETH_RSS_IP | RTE_ETH_RSS_UDP | RTE_ETH_RSS_TCP;
     plan->rss_hf = cfg->nb_queues > 1U ? requested_rss & info->flow_type_rss_offloads : 0;
@@ -463,27 +459,17 @@ static int prepare_port_configuration(const struct dppd_port *port, const struct
         if (!rte_is_same_ether_addr(&port->mac, &plan->mac))
             return -EXDEV;
     }
-    /** 多队列但没有可用的 RSS 类型时拒绝启动，不能只建多个队列就认为已实现分流 */
+    /** 多队列要求至少一种可用的 RSS 类型 */
     if (cfg->nb_queues > 1U && plan->rss_hf == 0)
         return -ENOTSUP;
     /**
-     * 单队列不启用 RSS；多队列设置 RSS 模式和启用类型，后续 dev_configure 才提交给 PMD
-     * 此处未指定 RSS key，也未编程设置 RETA，具体默认值及分流行为由 PMD 决定
+     * RSS 选队列，dppd_runtime_init 决定谁轮询该队列
      *
-     * RSS 与 worker 通过同一个网口的 queue_id 接起来
-     *   runtime.c / dppd_runtime_init
-     *     → worker->queue_id = worker_index，worker->lcore_id = 选中的 lcore
-     *   本文件 / configure_port_queues
-     *     → 为每个网口建立队列 0..nb_queues-1，并启用这里准备的 RSS 配置
-     *   runtime.c / dppd_runtime_start
-     *     → remote_launch(worker_main, worker, worker->lcore_id)，将同一份 worker 配置传给工作函数
-     *   worker.c / process_ingress
-     *     → rx_burst(当前网口, worker->queue_id, ...)，只收这个编号的队列
+     * 报文字段 → 算哈希 → 查队列映射表 RETA
+     *   表项为 0 → RX 0 → worker 0
+     *   表项为 1 → RX 1 → worker 1
      *
-     * 例如选核结果是 lcore 3、5：
-     *   RSS → 网口 0 的 RX 队列 0 → worker 0（queue_id 0）→ 在 lcore 3 上处理
-     *   RSS → 网口 0 的 RX 队列 1 → worker 1（queue_id 1）→ 在 lcore 5 上处理
-     * RSS 选择队列，runtime 指定谁来轮询该队列；queue_id 不等于 lcore_id
+     * 本处未指定哈希密钥和 RETA，不能仅凭 UDP 端口号推断队列编号
      */
     plan->conf.rxmode.mq_mode = cfg->nb_queues > 1U ? RTE_ETH_MQ_RX_RSS : RTE_ETH_MQ_RX_NONE;
     plan->conf.rx_adv_conf.rss_conf.rss_hf = plan->rss_hf;
@@ -502,12 +488,12 @@ static void publish_port_configuration(struct dppd_port *port, const struct port
 }
 
 /**
- * 将 plan 中的网口配置交给 PMD，建立 cfg 指定数量的 RX/TX 队列
- * pool 是该网口 RX 队列共用的 mbuf 池，调整后的描述符数量记入 plan->identity
+ * 为一个网口建立收发队列，成功返回 0，失败返回负错误码
+ * 配置网口 → 调整描述符数量 → 记录实际配置 → 逐条建立 RX 和 TX 队列
  *
- * 提交端口配置 → 调整描述符数量 → 按 queue 编号分别建立 RX 和 TX 队列
- * 本函数不启动网口，后续由 start_configured_port 完成
- * 普通启动 devices 为 NULL；复位时 devices 和 sequence 用于检测设备事件
+ * 普通启动时 devices 为 NULL，复位时用 sequence 检查配置期间的设备事件
+ * 若需保留原配置，描述符数量变化就返回 -EXDEV
+ * 队列全部建好后，由 start_configured_port 启动网口
  */
 static int configure_port_queues(struct dppd_port *port, const struct dppd_config *cfg, struct rte_mempool *pool,
     struct port_configuration *plan, const struct dppd_device_set *devices, uint64_t sequence)
@@ -516,11 +502,11 @@ static int configure_port_queues(struct dppd_port *port, const struct dppd_confi
     struct rte_eth_txconf tx_conf;
     int rc;
 
-    /** 提交 RX/TX 队列数和 RSS 等端口配置，具体队列随后由 setup 建立
-     *  网口编号：0
-        RX 队列数：2
-        TX 队列数：2
-        端口配置：plan->conf，包含前面准备的 RSS 设置
+    /**
+     * nb_queues 分别指定接收和发送的队列数
+     *
+     * nb_queues = 1 → RX 0、TX 0
+     * nb_queues = 2 → RX 0、TX 0 和 RX 1、TX 1
      */
     rc = rte_eth_dev_configure(port->port_id, cfg->nb_queues, cfg->nb_queues, &plan->conf);
     if (rc != 0)
@@ -529,8 +515,8 @@ static int configure_port_queues(struct dppd_port *port, const struct dppd_confi
     if (devices != NULL && (rc = reset_event_fence(devices, sequence, false, NULL)) != 0)
         return rc;
     /**
-     * 默认每个 RX/TX 队列各请求 1024 个描述符，再按设备的数量范围和对齐要求调整
-     * 队列数是 cfg->nb_queues，描述符数是各队列的资源规模，burst_size 是单次收包上限
+     * 每条队列默认申请 1024 个描述符，按设备限制调整后再建队列
+     * 即使 RX 调整为 768 个，worker 每次仍按 burst_size 收包，默认最多 32 个
      */
     uint16_t rx_desc = plan->rx_desc, tx_desc = plan->tx_desc;
     rc = rte_eth_dev_adjust_nb_rx_tx_desc(port->port_id, &rx_desc, &tx_desc);
@@ -548,11 +534,11 @@ static int configure_port_queues(struct dppd_port *port, const struct dppd_confi
     tx_conf = plan->info.default_txconf;
     tx_conf.offloads = plan->conf.txmode.offloads;
     /**
-     * 例：当前网口按 queue 0、1 分别建立 RX 0/TX 0、RX 1/TX 1
-     * 各 RX 队列关联同一个传入的 pool，不为每个队列另建池
-     *
-     *  queue = 0 → 建立网口 0 的 RX 0、TX 0
-     *  queue = 1 → 建立网口 0 的 RX 1、TX 1
+     * RX 队列从 pool 取空缓冲区，以 ixgbe 单段标量收包为例
+     *   同一个槽位 → 硬件描述符存数据区 IOVA，驱动另存 mbuf 指针
+     *   网卡写完 → 驱动从池里取新 mbuf 补位 → 旧 mbuf 交给 worker
+     *   补位失败 → 保留当前槽，下轮再试
+     * net_ring 直接传递 mbuf 指针，不经过网卡 DMA
      */
     for (uint16_t queue = 0; queue < cfg->nb_queues; ++queue) {
         rc = rte_eth_rx_queue_setup(port->port_id, queue, rx_desc, port->socket_id, &rx_conf, pool);
@@ -573,7 +559,7 @@ static int configure_port_queues(struct dppd_port *port, const struct dppd_confi
 /**
  * 启动已配置好队列的网口，按 cfg 设置接收模式，将网口 MAC 保存到 plan
  *
- * 启动网口 → 按需启用混杂或全组播接收 → 读取 MAC
+ * 网口启动成功 → ethdev 记录驱动收发函数和队列数组，供 worker 按端口、队列号查找
  * 普通启动 devices 为 NULL；复位时还要核对设备事件及原 MAC
  * started 记录驱动启动成功，不代表物理链路已连通或 worker 已开始收包
  * 成功返回 0，失败返回负错误码；后续设置失败时也保留 started，供上层关闭已启动网口
@@ -1112,14 +1098,15 @@ int dppd_devices_stop(struct dppd_device_set *devices)
         port->configured = false;
     }
     /**
-     * 全部网口已关闭 → 释放 mbuf 池
-     * 有网口无法确认已关闭 → 保留所有池，驱动可能仍持有其中的 mbuf
+     * 仍有网口未确认关闭 → 驱动可能还持有 mbuf，保留所有池
+     * 全部网口已关闭 → 统计各池剩余对象，再销毁池
      */
     if (!all_closed)
         return result;
     for (socket_id = 0; socket_id < RTE_MAX_NUMA_NODES; ++socket_id) {
         if (devices->pools[socket_id] != NULL) {
             const struct rte_mempool *pool = devices->pools[socket_id];
+            /** available 包含共享区和各 lcore 默认缓存里的空闲对象 */
             const unsigned int available = rte_mempool_avail_count(pool);
 
             printf("[dppd] mbuf pool socket=%d available=%u capacity=%u in-use=%u\n", socket_id, available, pool->size,

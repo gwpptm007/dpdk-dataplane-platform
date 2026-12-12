@@ -391,7 +391,7 @@ int dppd_flow_service_remove(struct dppd_flow_service *service, uint32_t queue,
     return submit_remove(service, queue, requests, count, now_ns, false, id);
 }
 
-/** 更新只借用原逻辑额度，受理时锁定全部旧版本并保护新模板，失败时逐项撤销准备 */
+/** 逐条核对旧版本并将规则标为忙，全部通过才写入任务 ID */
 int dppd_flow_service_update(struct dppd_flow_service *service, uint32_t queue,
     const struct dppd_flow_update_request *requests, uint32_t count, uint64_t now_ns, struct dppd_flow_job_id *id)
 {
@@ -567,7 +567,7 @@ static int software_publish(struct dppd_flow_service *service, struct flow_job *
     return dppd_software_backend_change_batch(service->config.software, changes, job->result.count);
 }
 
-/** 按模式发布匹配表，再更新可查询的规则和版本，成功后完成任务 */
+/** 在线变更先发布软件匹配表，启动重放先登记规则，匹配表由 replay_end 统一发布 */
 static int publish(struct dppd_flow_service *service, struct flow_job *job)
 {
     struct dppd_rule rules[64];
@@ -744,7 +744,7 @@ static void receive(struct dppd_flow_service *service, uint32_t queue, const str
     }
 }
 
-/** 收齐创建结果后，删除仍需清理的规则句柄，清理失败时保留任务、句柄和关联资源 */
+/** 删除本任务残留的句柄，失败时保留任务和句柄供重试 */
 static void cleanup(struct dppd_flow_service *service, struct flow_job *job, uint64_t now_ns)
 {
     uint32_t remaining = 0;
@@ -832,9 +832,9 @@ static void restore(struct dppd_flow_service *service, struct flow_job *job, uin
 }
 
 /**
- * 等待当前阶段的结果收齐，再推进任务
+ * 收齐本阶段的异步结果后再推进任务
  *
- * 更新成功 → 新规则全部创建 → 旧规则全部删除 → 发布新版本
+ * 新句柄全部建好 → 删除旧句柄并收齐结果 → 发布整批规则
  * 更新失败 → 清理新句柄 → 补建缺失的旧规则
  */
 static void advance(struct dppd_flow_service *service, struct flow_job *job, uint64_t now_ns)

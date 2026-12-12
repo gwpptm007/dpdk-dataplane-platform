@@ -52,7 +52,7 @@ int dppd_flow_nd6_decode(const uint8_t *data, size_t length, struct dppd_nd6_pol
         return -EBADMSG;
     uint8_t canonical[DPPD_FLOW_ND6_BYTES];
     size_t size;
-    /** 重新编码比较同时拒绝整数截断、尾随数据和非规范值，不把损坏文件自动修成合法配置 */
+    /** 例如端口号读入 uint16_t 时被截断，重新编码后就与原始字节不同 */
     if (dppd_flow_nd6_encode(&candidate, canonical, sizeof(canonical), &size) != 0 || size != length ||
         memcmp(data, canonical, length) != 0)
         return -EBADMSG;
@@ -60,6 +60,7 @@ int dppd_flow_nd6_decode(const uint8_t *data, size_t length, struct dppd_nd6_pol
     return 0;
 }
 
+/** 校验 ND 策略和本机 IPv6 地址所属的网口，缺少绑定返回 -ENODEV，未配置或通过返回 0 */
 int dppd_flow_nd6_validate(const struct dppd_flow_nd6_state *nd6, const struct dppd_flow_routing_state *routing)
 {
     if (nd6 == NULL)

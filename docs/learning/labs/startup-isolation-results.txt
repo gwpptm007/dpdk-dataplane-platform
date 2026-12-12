@@ -1,0 +1,36 @@
+process=baseline mode=create-rollback
+create #1 id=700 version=1 priority=0 rc=0
+create #2 id=701 version=2 priority=0 rc=0
+enabled=true persisted_generation=2 current_generation=2
+state=READY records=2 live=2 history=0 rte_flow_commits=2
+remove #1 id=700 version=1 rc=0
+remove #2 id=701 version=2 rc=0
+exit=0 live=0 snapshot=unchanged
+process=isolated mode=replay-rollback
+create #1 id=700 version=1 priority=0 rc=0
+create #2 id=701 version=2 priority=0 rc=-EIO
+remove #1 id=700 version=1 rc=-EFAULT
+restore rc=-EUCLEAN stage=commit id=701 version=2 cause=-EIO compensation_id=700 compensation=-EFAULT
+state=RECONCILIATION_REQUIRED residual=1 last_error=-EFAULT history=1 snapshot=unchanged
+enabled=false persisted_generation=0 current_generation=0
+records=0 handle=700/1 rte_flow_commits=1
+control shared_count_create rc=-EUCLEAN
+remove #2 id=700 version=1 rc=-EFAULT
+retry #1 rc=-EUCLEAN
+state=RECONCILIATION_REQUIRED residual=1 last_error=-EFAULT history=2 snapshot=unchanged
+enabled=false persisted_generation=0 current_generation=0
+records=0 handle=700/1 rte_flow_commits=1
+remove #3 id=700 version=1 rc=0
+retry #2 rc=0
+state=RESTART_REQUIRED residual=0 last_error=0 history=2 snapshot=unchanged
+enabled=false persisted_generation=0 current_generation=0
+records=0 handle=none rte_flow_commits=1
+exit=1 live=0 snapshot=unchanged
+process=recovered mode=create-rollback
+create #1 id=700 version=1 priority=0 rc=0
+create #2 id=701 version=2 priority=0 rc=0
+enabled=true persisted_generation=2 current_generation=2
+state=READY records=2 live=2 history=0 rte_flow_commits=2
+remove #1 id=700 version=1 rc=0
+remove #2 id=701 version=2 rc=0
+exit=0 live=0 snapshot=unchanged

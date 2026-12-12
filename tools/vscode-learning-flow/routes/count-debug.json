@@ -1,0 +1,322 @@
+[
+  {
+    "id": "dbg17-entry-end",
+    "title": "一批结束时谁提交",
+    "summary": "worker 在本批结束时写出普通 COUNT",
+    "symbol": "process_batch()",
+    "detail": "上一章看到这里还剩多少项就提交多少项。要检查提前提交，得把观察时间移到这一行之前。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_software_count_batch_flush(&rule_counts);",
+    "end": "dppd_software_count_batch_flush(&rule_counts);"
+  },
+  {
+    "id": "dbg17-entry-mid",
+    "title": "沿 flush 找到另一处调用",
+    "summary": "新增对象且表已满时也会提交",
+    "symbol": "count_packet()",
+    "detail": "这里先交出整张表，再给新对象分配位置。试着用一批包把这两个动作分开检查。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "if (batch->count == DPPD_SOFTWARE_COUNT_BATCH_SIZE)",
+    "end": "batch->entries[batch->count++].bytes = bytes;"
+  },
+  {
+    "id": "dbg17-entry-old",
+    "title": "原来的 40 条规则检查了什么",
+    "summary": "处理完才手动提交并逐条查询",
+    "symbol": "main()",
+    "detail": "这一段检查不同包长有没有算错。若每条规则都算对了，提交早一个包也能通过。",
+    "file": "tests/unit/test_software_count_batch.c",
+    "start": "input = packet(i);",
+    "end": "expect_count(&backend, i + 1, 1, i == 0 ? 257 : 1, i == 0 ? 25700 : 100 + i);"
+  },
+  {
+    "id": "dbg17-entry-main",
+    "title": "把新检查接进现有单测",
+    "summary": "新用例先跑，原有用例照常执行",
+    "symbol": "main()",
+    "detail": "新用例使用独立规则表，不会把它的命中次数带给后面的 40 条规则。",
+    "file": "tests/unit/test_software_count_batch.c",
+    "start": "test_full_batch();",
+    "end": "assert(dppd_software_backend_init(&backend, RULES) == 0);"
+  },
+  {
+    "id": "dbg17-input-limit",
+    "title": "32 个位置用来存什么",
+    "summary": "每项记录对象指针、包数和字节数",
+    "symbol": "dppd_software_count_batch",
+    "detail": "这里限制同一批内不同统计对象的数量。重复命中同一对象不需要新位置。",
+    "file": "include/dppd/software_backend.h",
+    "start": "#define DPPD_SOFTWARE_COUNT_BATCH_SIZE 32U",
+    "end": "} entries[DPPD_SOFTWARE_COUNT_BATCH_SIZE];"
+  },
+  {
+    "id": "dbg17-input-setup",
+    "title": "提前安装 33 条规则",
+    "summary": "32 条填表，再留 1 条触发换批",
+    "symbol": "test_full_batch()",
+    "detail": "规则表容量比本地计数表多 1，安装用的循环包括 i 等于 capacity 的那一次。",
+    "file": "tests/unit/test_software_count_batch.c",
+    "start": "static void test_full_batch(void)",
+    "end": "}"
+  },
+  {
+    "id": "dbg17-input-rule",
+    "title": "让每个包命中指定规则",
+    "summary": "index 对应目的端口，规则 ID 为 index 加 1",
+    "symbol": "make_rule()",
+    "detail": "测试中规则 1 和规则 33 使用相同的 IP 和源端口，目的端口字段分别填 0 和 32。两条都计数并丢弃。",
+    "file": "tests/unit/test_software_count_batch.c",
+    "start": "struct dppd_rule rule = {.id = index + 1,",
+    "end": "rule.actions[1].type = DPPD_ACTION_DROP;"
+  },
+  {
+    "id": "dbg17-input-call",
+    "title": "指定本次命中的包长",
+    "summary": "复用匹配字段，单独设置 packet_len",
+    "symbol": "count_drop()",
+    "detail": "这一步验证确实命中并产生 DROP 决定，避免把没有匹配误读为没有提交。",
+    "file": "tests/unit/test_software_count_batch.c",
+    "start": "static void count_drop(struct dppd_software_backend *backend, struct dppd_software_count_batch *batch,",
+    "end": "assert(decision.matched && decision.drop);"
+  },
+  {
+    "id": "dbg17-input-fill",
+    "title": "先让 32 个对象各命中一次",
+    "summary": "本地占用 32 项，逐条查询仍为零",
+    "symbol": "test_full_batch()",
+    "detail": "每包 64 字节，合计 2048 字节。表刚好填满，还没遇到需要新位置的对象。",
+    "file": "tests/unit/test_software_count_batch.c",
+    "start": "for (unsigned int i = 0; i < capacity; ++i)",
+    "end": "expect_count(&backend, id, 1, 0, 0);"
+  },
+  {
+    "id": "dbg17-input-query",
+    "title": "查询读取的是哪一份计数",
+    "summary": "查询只读 metrics 里的累计值",
+    "symbol": "dppd_software_backend_query_count()",
+    "detail": "前 32 包还记在 batch.entries 里。这里得到零，说明它们尚未提交。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "if (active->objects[index].rule.actions[action].type == DPPD_ACTION_COUNT) {",
+    "end": "reclaim_locked((struct dppd_software_backend *)backend);"
+  },
+  {
+    "id": "dbg17-check-repeat",
+    "title": "第 33 包重复命中规则 1",
+    "summary": "参数 0 选规则 1，96 是本次包长",
+    "symbol": "test_full_batch()",
+    "detail": "这次调用前后表都应占 32 项。下面的 1、1、0、0 表示规则 1、版本 1、已提交 0 包和 0 字节。",
+    "file": "tests/unit/test_software_count_batch.c",
+    "start": "count_drop(&backend, &batch, 0, 96);",
+    "end": "expect_count(&backend, 1, 1, 0, 0);"
+  },
+  {
+    "id": "dbg17-check-action",
+    "title": "从测试调用走到普通 COUNT",
+    "summary": "匹配后把同一份 batch 传给 count_packet",
+    "symbol": "dppd_software_backend_decide_counted()",
+    "detail": "测试没有设置邻居重试，走普通 COUNT 分支。共享计数直接写入，不参与本次合并。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "} else if (source->type == DPPD_ACTION_SHARED_COUNT && !packet->neighbor_retry) {",
+    "end": "count_packet(selected->metrics, packet->packet_len, batch);"
+  },
+  {
+    "id": "dbg17-check-merge",
+    "title": "已有位置就直接累加",
+    "summary": "同一对象多了 96 字节，第一项变成 2 包、160 字节",
+    "symbol": "count_packet()",
+    "detail": "return 退出本次计数，后面的容量检查不会运行。这正是第 33 包不应提交的原因。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "if (batch->entries[i].metrics == metrics) {",
+    "end": "return;"
+  },
+  {
+    "id": "dbg17-check-new",
+    "title": "第 34 包首次命中规则 33",
+    "summary": "这次需要给新对象找一个空位",
+    "symbol": "test_full_batch()",
+    "detail": "先看传入的 index 等于 32，包长为 128 字节。进入同一个函数，这次没有任何指针能匹配。",
+    "file": "tests/unit/test_software_count_batch.c",
+    "start": "count_drop(&backend, &batch, capacity, 128);",
+    "end": "assert(batch.entries[0].hits == 1 && batch.entries[0].bytes == 128);"
+  },
+  {
+    "id": "dbg17-check-flush",
+    "title": "32 个旧项一起提交",
+    "summary": "写入每个对象的增量后，把有效项数清零",
+    "symbol": "dppd_software_count_batch_flush()",
+    "detail": "前 32 项一共含 33 包、2144 字节。新来的 128 字节包要等这段返回后才写进下标 0。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "for (uint16_t i = 0; i < batch->count; ++i) {",
+    "end": "batch->count = 0;"
+  },
+  {
+    "id": "dbg17-check-verify",
+    "title": "核对哪些值已经可以查询",
+    "summary": "规则 1 已提交两包，规则 33 还没提交",
+    "symbol": "test_full_batch()",
+    "detail": "新批次只有 1 项。旧规则逐条核对，规则 33 要等显式提交才查到 1 包、128 字节。",
+    "file": "tests/unit/test_software_count_batch.c",
+    "start": "assert(batch.entries[0].hits == 1 && batch.entries[0].bytes == 128);",
+    "end": "expect_count(&backend, capacity + 1, 1, 1, 128);"
+  },
+  {
+    "id": "dbg17-check-empty",
+    "title": "空批次再提交一次",
+    "summary": "逐条核对包数和字节数都没增加",
+    "symbol": "test_full_batch()",
+    "detail": "34 包共 2272 字节。还有一件事需要验证，提交顺序错了，前面的断言能不能发现。",
+    "file": "tests/unit/test_software_count_batch.c",
+    "start": "/** 空批次再提交一次，所有规则的计数都应保持不变 */",
+    "end": "dppd_software_backend_fini(&backend);"
+  },
+  {
+    "id": "dbg17-fault-copy",
+    "title": "构造一次提前提交",
+    "summary": "只在临时副本中移动两行代码",
+    "symbol": "variants()",
+    "detail": "将满表判断移到查找已有对象之前，其余逻辑保持不变。原始项目文件仍使用正确顺序。",
+    "file": "docs/learning/labs/run_count.py",
+    "start": "flush = (\"    if (batch->count == DPPD_SOFTWARE_COUNT_BATCH_SIZE)\\n\"",
+    "end": "early.write_text(source[:lookup] + flush + source[lookup:].replace(flush, \"\"), encoding=\"utf8\")"
+  },
+  {
+    "id": "dbg17-fault-state",
+    "title": "看两种顺序怎样分开",
+    "summary": "五个停点都使用相同输入",
+    "symbol": "replay()",
+    "detail": "学习页按源码推演。错误顺序在第 33 包先交出 32 项，随后把 96 字节写到刚清空的表里。",
+    "file": "docs/learning/count-lab.js",
+    "start": "function hit(id, bytes) {",
+    "end": "if (stop >= 4) flush();"
+  },
+  {
+    "id": "dbg17-fault-end",
+    "title": "为什么收尾后看不出差异",
+    "summary": "最后两边都能查到 34 包、2272 字节",
+    "symbol": "replay()",
+    "detail": "临时错误版在第 34 包到来时只占 1 项，可以直接加到第 2 项。手动提交以后，两次命中最终仍归到同一个计数器。",
+    "file": "docs/learning/count-lab.js",
+    "start": "let hits = 0, bytes = 0;",
+    "end": "count(published.get(1)), count(published.get(33)), count({ hits, bytes })];"
+  },
+  {
+    "id": "dbg17-fault-stop",
+    "title": "实际运行停在第 99 行",
+    "summary": "断言没有让错误版本继续处理后面的包",
+    "symbol": "boundary-early",
+    "detail": "这里只读真实输出。77 是隔离实验的退出码。先记录出错位置，再去查谁提前提交了批次。",
+    "file": "docs/learning/labs/count-results.txt",
+    "start": "boundary-early exit=77 line 99: batch.count == capacity",
+    "end": "boundary-early exit=77 line 99: batch.count == capacity"
+  },
+  {
+    "id": "dbg17-gdb-line",
+    "title": "找到重复命中后的断言",
+    "summary": "根据 96 字节的输入定位下一条容量检查",
+    "symbol": "variants()",
+    "detail": "代码里有两次相同的断言。用前一条具体输入定位第二处，避免把刚填满误当成重复命中。",
+    "file": "docs/learning/labs/run_count.py",
+    "start": "repeat = unique(test, \"count_drop(&backend, &batch, 0, 96);\")",
+    "end": "return baseline, early, line"
+  },
+  {
+    "id": "dbg17-gdb-repeat",
+    "title": "观察第 33 包返回时的现场",
+    "summary": "读取本地项数、第一项和规则 1 已提交的值",
+    "symbol": "trace()",
+    "detail": "停在断言执行前，错误版本也能取到现场。两种顺序下此处首项都属于规则 1。",
+    "file": "docs/learning/labs/run_count.py",
+    "start": "break {TEST.name}:{line}",
+    "end": "end"
+  },
+  {
+    "id": "dbg17-gdb-stack",
+    "title": "拦住第一次满表提交",
+    "summary": "回到上一层 count_packet，查看触发包长",
+    "symbol": "trace()",
+    "detail": "断点只在刚好满表时生效。进入 flush 时还没把新包记入批次，上一层的 bytes 能指出触发者。",
+    "file": "docs/learning/labs/run_count.py",
+    "start": "break dppd_software_count_batch_flush if batch->count == sizeof(batch->entries)/sizeof(batch->entries[0])",
+    "end": "end"
+  },
+  {
+    "id": "dbg17-gdb-current",
+    "title": "当前代码先合并，再由新对象触发提交",
+    "summary": "第一次满表提交对应 128 字节",
+    "symbol": "boundary-current",
+    "detail": "重复命中后，本地 32 项，规则 1 在本地为 2 包、160 字节。下一包要求新位置才提交。",
+    "file": "docs/learning/labs/count-results.txt",
+    "start": "boundary-current exit=0 OK",
+    "end": "gdb flush bytes=128"
+  },
+  {
+    "id": "dbg17-gdb-early",
+    "title": "临时错误版先提交，再处理重复命中",
+    "summary": "96 字节触发提交，表里只剩 1 项",
+    "symbol": "boundary-early",
+    "detail": "64 字节已经写进累计值，96 字节仍在本地。根因是检查容量早于查找已有对象。",
+    "file": "docs/learning/labs/count-results.txt",
+    "start": "gdb flush bytes=96",
+    "end": "gdb repeat slots=1 local=1/96 published=1/64"
+  },
+  {
+    "id": "dbg17-proof-base",
+    "title": "让基线只跳过新增用例",
+    "summary": "基线保留原有的所有检查",
+    "symbol": "variants()",
+    "detail": "两套测试用同一份源文件生成。先固定实现，只改变是否调用 test_full_batch。",
+    "file": "docs/learning/labs/run_count.py",
+    "start": "def variants(temp):",
+    "end": "baseline.write_text(test.replace(call, \"    if (0) test_full_batch();\"), encoding=\"utf8\")"
+  },
+  {
+    "id": "dbg17-proof-run",
+    "title": "把两种测试与两种实现交叉运行",
+    "summary": "四次运行，只有新增检查遇到临时错误才应失败",
+    "symbol": "run()",
+    "detail": "脚本同时比较退出码、出错行和表达式。若发生了其他错误，实验也会失败。",
+    "file": "docs/learning/labs/run_count.py",
+    "start": "for test in [baseline, TEST]:",
+    "end": "trace(exe, line, impl == early)"
+  },
+  {
+    "id": "dbg17-proof-log",
+    "title": "核对四次运行记录",
+    "summary": "基线都通过，新测试只捕获提前提交",
+    "symbol": "count-results.txt",
+    "detail": "当前实现通过，临时版本在第 33 包后被识别。这里增加的是防止以后改错顺序的测试。",
+    "file": "docs/learning/labs/count-results.txt",
+    "start": "baseline-current exit=0 OK",
+    "end": "gdb repeat slots=1 local=1/96 published=1/64"
+  },
+  {
+    "id": "dbg17-proof-limit",
+    "title": "分清隔离回归与原生验证",
+    "summary": "临时 QSBR 将旧快照留到退出时释放",
+    "symbol": "rte_rcu_qsbr_check()",
+    "detail": "本机实验验证计数的时机。真实并发回收需要在带 DPDK 的 Linux 环境中另行验证。",
+    "file": "docs/learning/labs/count_compat.h",
+    "start": "static inline int rte_rcu_qsbr_check(struct rte_rcu_qsbr *q, uint64_t token, int wait)",
+    "end": "}"
+  },
+  {
+    "id": "dbg17-proof-native",
+    "title": "回到正式单测的注册位置",
+    "summary": "编译目标和测试名都能在这里找到",
+    "symbol": "meson.build",
+    "detail": "Linux 原生运行时保留 assert。编译目标叫 test_software_count_batch，测试名取下一行第一个参数。",
+    "file": "tests/unit/meson.build",
+    "start": "count_batch_test = executable('test_software_count_batch', 'test_software_count_batch.c', dependencies: dppd_core_dep)",
+    "end": "test('batched rule counters and protected version lifetime', count_batch_test)"
+  },
+  {
+    "id": "dbg17-proof-next",
+    "title": "同一条规则的计数还可能来自哪里",
+    "summary": "管理请求先确认规则当前版本的安装位置",
+    "symbol": "dppd_control_query_count()",
+    "detail": "本章直接查询 CPU 计数。第六阶段将顺着下方网卡分支看驱动如何返回命中数和字节数。",
+    "file": "lib/control/control.c",
+    "start": "if (dppd_software_backend_contains_version(&service->software, rule.id, rule.generation)) {",
+    "end": "&result->bytes, &flow_error);"
+  }
+]

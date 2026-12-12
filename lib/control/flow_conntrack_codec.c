@@ -77,7 +77,7 @@ int dppd_flow_conntrack_decode(const uint8_t *data, size_t length, struct dppd_c
         return -EBADMSG;
     uint8_t canonical[DPPD_FLOW_CONNTRACK_BYTES];
     size_t canonical_length;
-    /** 再编码比较可发现整数截断、非法布尔值和尾部多余数据，损坏文件不能被悄悄修正 */
+    /** 重新编码后逐字节比较，识别字段截断和非法布尔值 */
     rc = dppd_flow_conntrack_encode(&candidate, canonical, sizeof(canonical), &canonical_length);
     if (rc != 0 || length != canonical_length || memcmp(data, canonical, length) != 0)
         return -EBADMSG;
@@ -93,6 +93,11 @@ static bool bound(const struct dppd_flow_routing_state *routing, uint16_t port)
     return false;
 }
 
+/**
+ * 校验连接跟踪策略，再从路由绑定列表查找 NAT 使用的网口
+ * 例如 7 和 9 是内外网口，40000～40010 是转换后的端口范围
+ * 未配置或校验通过返回 0，找不到网口返回 -ENODEV
+ */
 int dppd_flow_conntrack_validate(const struct dppd_flow_conntrack_state *state,
     const struct dppd_flow_routing_state *routing)
 {

@@ -110,7 +110,7 @@ def hash_map(value, names=None):
 
 
 def no_skips(value):
-    """JSON 标记和 Python 内层跳过都不能被外层成功标记掩盖"""
+    """递归检查嵌套报告里的跳过标记和异常结果"""
     if isinstance(value, dict):
         for key, child in value.items():
             if key in ("skip", "skips", "skipped", "tests_skipped"):
@@ -124,6 +124,7 @@ def no_skips(value):
 
 
 def matching(report, source, scope=None, hardware=True):
+    """核对报告的成功状态、源码与验收范围，并检查跳过项"""
     require(isinstance(report, dict) and report.get("success") is True and "error" not in report,
             "报告缺失、失败或仍带错误")
     require(report.get("source_sha256") == source, "证据与本轮源码不同")
@@ -158,6 +159,7 @@ def packets(report, expected):
 
 
 def validate_feature(report, kind, source, binaries, tap=False):
+    """核对功能报告的源码、二进制和测试范围，校验失败时抛出异常"""
     matching(report, source, SCOPES[kind])
     require(report.get("steps") == list(STEPS[kind]), kind + " 验收步骤缺失、重复或顺序变化")
     names = PROGRAMS + ((FAULT,) if kind in ("daemon", "requests") else (STALL,) if kind == "observability" else ())
@@ -177,7 +179,7 @@ def validate_feature(report, kind, source, binaries, tap=False):
         else:
             require(not any(name in report for name in (received, "forwarded", "dropped")), "无 TAP 报告不应记录 TAP 结果")
     if kind == "release":
-        # 发布交接和注入故障不能扩大为历史版本兼容性证明，缺少范围字段时拒绝验收
+        # 核对健康版本的构造方式、两个注入故障和报告的结论范围
         require(report.get("release_pair") == "same_binaries_distinct_manifests" and
                 report.get("incompatible_reader") == "injected_failure" and
                 report.get("failed_start") == "injected_failure", "发布报告缺少真实版本与故障注入范围")
@@ -201,7 +203,7 @@ def validate_feature(report, kind, source, binaries, tap=False):
 
 
 def validate_units(report):
-    """使用 Meson 注册清单核对全量结果，不允许只留下几条成功测试"""
+    """按 Meson 注册清单核对测试结果和输出，缺项或异常时抛出错误"""
     expected, units = report.get("expected_unit_names"), report.get("unit_results")
     require(isinstance(expected, list) and expected and all(isinstance(name, str) and name for name in expected) and
             len(set(expected)) == len(expected), "注册测试清单缺失或重复")
@@ -222,6 +224,7 @@ def validate_units(report):
 
 
 def validate_profile(report, source):
+    """核对一套构建的源码、程序与子报告，返回它在验收矩阵中的组合"""
     matching(report, source, PROFILE_SCOPE)
     require(type(report.get("schema_version")) is int and report["schema_version"] == 1 and
             report.get("complete_m5_software_validation") is False and report.get("complete_m5_validation") is False,
@@ -290,7 +293,7 @@ def validate_m2(report, source, tap):
 
 
 def validate_benchmark(report, source, contract):
-    """由五轮原始样本重算中位数，避免把手写汇总数字当成真实测量"""
+    """核对五轮原始样本，复算中位数和门槛，失败时抛出异常"""
     matching(report, source)
     strict_options(report.get("build_options"))
     require(report.get("schema_version") == 1 and sha256(report.get("binary_sha256")) and
@@ -305,6 +308,7 @@ def validate_benchmark(report, source, contract):
     def positive(value):
         return type(value) in (int, float) and math.isfinite(value) and value > 0
 
+    # 按测量路径核对每轮样本 → 重算五轮中位数 → 比较报告中的门槛结果
     if report.get("scope") == "production_async_batch_service_with_memory_driver":
         expected = {"hardware_acceptance": "not_run", "path": "memory_driver_async_batch_service", "rules": rules,
                     "batch": 64, "queues": 8, "queue_depth": 256, "window_rules": 2048, "samples": rules // 64}
@@ -343,13 +347,14 @@ def validate_benchmark(report, source, contract):
 
 
 def complete_software(source, contract, profiles, tap, feature_taps, reproducibility, benchmarks):
-    """所有独立证据都对齐后才给出软件完成标记，八项旧性能门槛继续由原验收器计算"""
+    """核对各套软件验收报告，返回按冻结标准复算的性能结果"""
     hash_map(source)
     require(isinstance(profiles, list) and len(profiles) == 4, "需要四套完整生产化报告")
     keys = [validate_profile(report, source) for report in profiles]
     require(set(keys) == MATRIX and len(set(keys)) == len(keys), "四套构建缺项或重复")
     validate_m2(tap, source, True)
     require(isinstance(feature_taps, dict) and set(feature_taps) == {"daemon", "requests", "release"}, "TAP 功能类别不完整")
+    # 按三个程序摘要匹配构建 → 核对 TAP 成绩 → 发布测试再核对包摘要
     for kind, reports in feature_taps.items():
         require(isinstance(reports, list) and len(reports) == 4, kind + " 需要四套正式程序 TAP 证据")
         covered = set()
@@ -367,6 +372,7 @@ def complete_software(source, contract, profiles, tap, feature_taps, reproducibi
             require(key not in covered, "同一套构建的 TAP 证据重复")
             covered.add(key)
         require(covered == MATRIX, "TAP 尚未覆盖全部构建")
+    # 对齐本轮代码和发布源码包 → 比较两次构建的三个程序摘要
     result = reproducibility
     require(isinstance(result, dict) and type(result.get("schema")) is int and result["schema"] == 1 and
             result.get("success") is True and "error" not in result and
@@ -390,7 +396,7 @@ def complete_software(source, contract, profiles, tap, feature_taps, reproducibi
     require(isinstance(benchmarks, list) and len(benchmarks) == 4, "需要原四份冻结性能报告")
     for benchmark in benchmarks:
         validate_benchmark(benchmark, source, contract)
-    # 保留原有八项计算和全部规模约束，生产化不能通过降低旧门槛来完成
+    # 逐份复算通过后，复用 M4 验收器核对四份覆盖和八项门槛
     return verify_m4.complete_software(source, contract, [profile["evidence"]["m4"] for profile in profiles], tap, benchmarks)
 
 
@@ -412,6 +418,7 @@ def binary_hashes(build):
 
 
 def run_profile(root, build, destination, report):
+    """运行一套构建的验收命令，收集日志与子报告并校验本轮证据"""
     metadata = read_json(build / "meson-info/meson-info.json")
     require(Path(metadata["directories"]["source"]).resolve() == root, "构建目录对应另一份源码")
     commands = (("compile", ["meson", "compile", "-C", str(build)], 180),
@@ -420,6 +427,7 @@ def run_profile(root, build, destination, report):
     commands += tuple((kind, [sys.executable, f"tests/integration/m5_{kind}.py", "--build-dir", str(build),
                              "--report-dir", str(destination / kind)], 300)
                       for kind in ("northbound", "observability", "release"))
+    # 清理该步骤的旧报告 → 执行命令并记退出码 → 成功才继续下一步
     for name, command, timeout in commands:
         (destination / name / "report.json").unlink(missing_ok=True)
         with (destination / (name + ".log")).open("w") as output:
@@ -448,12 +456,14 @@ def run_profile(root, build, destination, report):
         require(not SANITIZER_ERROR.search(content.decode("utf-8", errors="replace")), "日志存在 sanitizer 错误：" + str(path))
         scanned[path.relative_to(destination).as_posix()] = hashlib.sha256(content).hexdigest()
     report["sanitizer_errors"], report["scanned_logs_sha256"] = 0, scanned
+    # 验收结束重新计算产物和源码摘要，再与本轮基准和子报告核对
     report["binary_after_sha256"] = binary_hashes(build)
     report["source_after_sha256"] = source_digest(root)
     validate_profile(dict(report, success=True), report["source_sha256"])
 
 
 def main():
+    """运行单套验收或汇总现有证据，并写入 report.json"""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path)
     parser.add_argument("--report-dir", type=Path, required=True)
@@ -506,6 +516,7 @@ def main():
                     for kind in ("daemon", "requests", "release")), "联合证据参数必须配合 --complete-software")
             report["build"] = str(args.build_dir.resolve())
             run_profile(root, args.build_dir.resolve(), destination, report)
+        # 结论写出前再比源码，有异常就撤销软件通过标记
         require(source_digest(root) == report["source_sha256"], "验收期间源码改变")
         report["success"] = True
     except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, subprocess.SubprocessError) as error:

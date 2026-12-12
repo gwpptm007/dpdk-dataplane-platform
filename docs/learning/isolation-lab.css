@@ -1,0 +1,92 @@
+#isolation-lab {
+  container-type: inline-size;
+  margin: 18px 0;
+  padding: clamp(10px, 2vw, 18px);
+  background: #f4f8fc;
+  border: 1px solid #c6d7e8;
+  border-radius: 10px;
+  color: #16283a;
+  font-size: 15px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+#isolation-lab .iso-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: #536579;
+  gap: 4px 10px;
+}
+#isolation-lab .iso-heading strong { color: #16283a; font-size: 17px; }
+#isolation-lab [role="radiogroup"] {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  margin: 14px 0 18px;
+}
+#isolation-lab label {
+  position: relative;
+  text-align: center;
+  line-height: 1.45;
+  background: white;
+  border: 1px solid #aabfd1;
+  border-radius: 6px;
+  padding: 8px 2px;
+  color: #254b72;
+}
+#isolation-lab input { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+#isolation-lab label span { display: block; font-size: 13px; }
+#isolation-lab label:hover { border-color: #185cab; }
+#isolation-lab label:has(:focus-visible) { outline: 2px solid #185cab; outline-offset: 2px; }
+#isolation-lab label:has(:checked) { background: #185cab; color: white; border-color: #185cab; font-weight: 700; }
+#isolation-lab code { padding: 2px 6px; font-size: 13px; border-radius: 4px; overflow-wrap: anywhere; }
+#isolation-lab .iso-event { margin-top: 6px; }
+#isolation-lab .iso-event span, #isolation-lab .iso-lanes span span { white-space: nowrap; }
+#isolation-lab .iso-counts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+#isolation-lab .iso-counts > div {
+  background: white;
+  border: 1px solid #c6d7e8;
+  border-radius: 6px;
+  padding: 12px;
+  color: #23496f;
+  display: grid;
+  gap: 3px;
+}
+#isolation-lab .iso-counts b { font-size: 23px; line-height: 1.4; }
+#isolation-lab .iso-counts span { font-size: 14px; text-wrap: balance; }
+#isolation-lab .iso-counts .iso-file, #isolation-lab .iso-ok { background: #e3f7f0; border-color: #b7e2d4; color: #065748; }
+#isolation-lab .iso-counts .iso-left, #isolation-lab .iso-wait { background: #fff1e4; border-color: #efccb0; color: #8a3709; }
+#isolation-lab .iso-lanes {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 5px 12px;
+  color: #465a70;
+  overflow-wrap: anywhere;
+}
+#isolation-lab .iso-lanes strong { color: #1b3d60; }
+@container (max-width: 670px) {
+  #isolation-lab .iso-counts { grid-template-columns: 1fr; gap: 5px; }
+  #isolation-lab .iso-counts > div { grid-template-columns: 110px 64px 1fr; align-items: center; padding: 7px 10px; }
+  #isolation-lab .iso-counts b { font-size: 18px; }
+}
+@container (max-width: 440px) {
+  #isolation-lab [role="radiogroup"] { gap: 3px; margin: 10px 0 14px; }
+  #isolation-lab label { font-size: 14px; padding: 6px 1px; text-wrap: balance; }
+  #isolation-lab label span { font-size: 12px; }
+  #isolation-lab [role="status"] { font-size: 14px; }
+  #isolation-lab .iso-counts > div { grid-template-columns: 1fr auto; }
+  #isolation-lab .iso-counts span { grid-column: 1 / -1; }
+  #isolation-lab .iso-lanes { gap: 6px; }
+}
+@container (max-width: 310px) {
+  #isolation-lab .iso-heading > span { font-size: 12px; text-wrap: balance; }
+  #isolation-lab .iso-lanes { grid-template-columns: 1fr; gap: 0; }
+  #isolation-lab .iso-lanes strong { margin-top: 4px; }
+}

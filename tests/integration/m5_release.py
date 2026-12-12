@@ -22,7 +22,7 @@ from verify_m2 import source_digest
 
 
 def variant(original, original_hash, output, tag, failure=None):
-    """版本标签只用于区分交接两端，失败包仅由测试替换启动器，不修改正式程序"""
+    """加标签生成测试版本，按需替换包内程序以注入预检或启动失败"""
     _, manifest, files = release.verify_bundle(original, original_hash)
     files.pop("manifest.json")
     files["release-test-tag.txt"] = (tag.encode(), 0o644)
@@ -90,6 +90,7 @@ def main():
             return run([instance / "current/bin/dppctl", "--socket", instance / "run/control.sock", *arguments], expected)
 
         def packets(instance, number, dropped):
+            """用 worker 的 RX 增量和 TAP 出口结果核对转发或丢包"""
             if not args.tap:
                 return
             interfaces = ("dppm5ra", "dppm5rb") if number == 0 else ("dppm5rc", "dppm5rd")
@@ -124,6 +125,7 @@ def main():
         with contextlib.nullcontext(tempfile.mkdtemp(prefix="dppd-m5-release-")) as scratch:
             temporary = Path(scratch)
             report["work_directory"] = str(temporary)
+            # 同一构建重复打包校验字节，再用标签生成不同的发布 ID
             first, duplicate = temporary / "first.tar", temporary / "duplicate.tar"
             package = release.pack(root, build, first)
             repeated = release.pack(root, build, duplicate)
@@ -168,6 +170,7 @@ def main():
                     assert result.returncode == 0 and "durable=yes" in result.stdout, result.stdout + result.stderr
                     return True
 
+                # 等到规则持久化成功，再把它作为升级和恢复的检查基准
                 wait_for(collect)
             first_instance = instances[0]
             packets(first_instance, 0, True)
@@ -182,6 +185,7 @@ def main():
             assert cli(first_instance, "get", "10").stdout == rule
             packets(first_instance, 0, True)
             report["steps"].append("healthy_upgrade_and_explicit_rollback_keep_exact_policy")
+            # 启动失败要恢复旧版本，预检失败则保留原进程
             manage(first_instance, "upgrade", "--release", bad, expected=1)
             assert manage(first_instance, "status")["current"]["release"] == old
             assert (first_instance / "var/flow.state").read_bytes() == policy
@@ -191,7 +195,7 @@ def main():
             manage(first_instance, "upgrade", "--release", incompatible_id, expected=1)
             assert manage(first_instance, "status")["process"]["identity"] == before
             report["steps"].append("incompatible_reader_rejected_before_stopping_current_process")
-            # 只终止升级控制进程，受管 daemon 与监督者继续运行，恢复命令完成持久事务
+            # 控制进程退出 → 候选 daemon 继续运行 → recover 补完切换
             program = """import os,sys
 sys.path.insert(0, sys.argv[1])
 import m5_deploy
@@ -216,6 +220,7 @@ raise SystemExit(m5_deploy.main())
                 assert status["ready"] and status["current"]["release"] == new
                 packets(instance, index, True)
             report["steps"].append("two_independent_instances_roll_with_other_ready_gate")
+            # daemon 退出 → recover 重启当前版本 → 从磁盘恢复规则
             current = manage(first_instance, "status")["process"]["identity"]
             descriptor = os.pidfd_open(current["pid"], 0)
             signal.pidfd_send_signal(descriptor, signal.SIGKILL)

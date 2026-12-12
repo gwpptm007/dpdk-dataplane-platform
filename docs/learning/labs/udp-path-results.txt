@@ -1,0 +1,42 @@
+case=acl-set validate=skipped
+apply expected=0 rule=20/1 dst=9000 actions=COUNT,DROP plan=software-requested
+cpu dst=9000 matched=1 drop=1 pending=1
+count rule=20/1 hits=0 bytes=0
+count rule=20/1 hits=1 bytes=64
+apply expected=1 rule=20/2 dst=9001 actions=COUNT,DROP plan=software-requested
+count rule=20/1 rc=-ESTALE
+cpu dst=9000 matched=0 drop=0 pending=0
+cpu dst=9001 matched=1 drop=1 pending=1
+count rule=20/2 hits=0 bytes=0
+count rule=20/2 hits=1 bytes=64
+remove rule=20/2 revision=3 count=-ENOENT
+cpu dst=9001 matched=0 drop=0 pending=0
+mock validations=0 creates=0 queries=0 removes=0
+case=apply-filter validate=mock-accept
+mock create=20/1 live=1
+apply expected=0 rule=20/1 dst=9000 actions=COUNT,DROP plan=hardware-selected
+count rule=20/1 hits=0 bytes=0
+mock injected=7 packets-sent=0
+count rule=20/1 hits=7 bytes=448
+mock create=20/2 live=2
+mock remove=20/1 live=1
+apply expected=1 rule=20/2 dst=9001 actions=COUNT,DROP plan=hardware-selected
+count rule=20/1 rc=-ESTALE
+count rule=20/2 hits=0 bytes=0
+mock remove=20/2 live=0
+remove rule=20/2 revision=3 count=-ENOENT
+mock validations=2 creates=2 queries=3 removes=2
+case=apply-filter validate=mock-reject
+apply expected=0 rule=20/1 dst=9000 actions=COUNT,DROP plan=software-fallback
+cpu dst=9000 matched=1 drop=1 pending=1
+count rule=20/1 hits=0 bytes=0
+count rule=20/1 hits=1 bytes=64
+apply expected=1 rule=20/2 dst=9001 actions=COUNT,DROP plan=software-fallback
+count rule=20/1 rc=-ESTALE
+cpu dst=9000 matched=0 drop=0 pending=0
+cpu dst=9001 matched=1 drop=1 pending=1
+count rule=20/2 hits=0 bytes=0
+count rule=20/2 hits=1 bytes=64
+remove rule=20/2 revision=3 count=-ENOENT
+cpu dst=9001 matched=0 drop=0 pending=0
+mock validations=2 creates=0 queries=0 removes=0

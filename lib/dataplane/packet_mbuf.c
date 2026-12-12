@@ -28,10 +28,10 @@ int dppd_packet_parse_mbuf(const struct rte_mbuf *mbuf, struct dppd_packet *pack
     packet_len = rte_pktmbuf_pkt_len(mbuf);
     read_len = packet_len < sizeof(scratch) ? packet_len : sizeof(scratch);
     /**
-     * 用于安全、连续地读取网络报文数据（mbuf）的核心函数
-     * 连续时返回mbuf原始报文数据指针，零拷贝且不写 scratch
-     * 跨段时将 read_len 个字节复制到 scratch，再返回其数据指针，发生拷贝
-     * 返回值指向报文字节而非 struct rte_mbuf 管理结构，实际读取位置统一以 data 为准
+     * 从头 mbuf 开始读，按所需字节是否连续决定是否复制
+     *
+     * 读取 64 字节，首段已有 64 字节 → data 指向原数据区，不写 scratch
+     * 读取 64 字节，分成 16 和 48 字节 → 两段复制到 scratch，data 指向 scratch
      */
     data = rte_pktmbuf_read(mbuf, 0, read_len, scratch);
     if (data == NULL)

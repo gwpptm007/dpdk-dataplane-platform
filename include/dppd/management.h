@@ -137,6 +137,8 @@ enum dppd_management_operation {
     DPPD_MANAGEMENT_ARP_STATUS,
     DPPD_MANAGEMENT_ARP_LIST,
     DPPD_MANAGEMENT_ARP_FLUSH,
+    /** 复用 rule_status 的请求参数，一次读取安装位置和同版本的普通 COUNT */
+    DPPD_MANAGEMENT_RULE_INSPECT,
 };
 
 /** 随机启动标识阻止重启前的任务凭据误领本次进程的新任务 */
@@ -286,10 +288,10 @@ struct dppd_management_request {
         } probe;
         struct {
             uint64_t rule_id;
-            /* 查询也检查 generation，防止把更新后新规则的计数返回给旧客户端 */
+            /** count 20 1 只查规则 20 的第 1 版，避免把新版计数算到旧版上 */
             uint64_t expected_generation;
         } count_query;
-        /** 不传 ANY 时只接受账本当前的精确版本，避免把新对象的状态返回给旧客户端 */
+        /** rule-status 和 rule-inspect 默认查当前版本，指定版本时要求完全匹配 */
         struct {
             uint64_t rule_id;
             uint64_t expected_generation;
@@ -435,6 +437,12 @@ struct dppd_management_capability_profile {
     uint64_t cache_ttl_ns;
 };
 
+/** 以安装记录为准，只有 status.installation.has_count 为真时两项累计值才有效 */
+struct dppd_management_rule_inspect {
+    struct dppd_control_rule_status status;
+    uint64_t hits, bytes;
+};
+
 struct dppd_management_response {
     uint16_t version;    /* daemon 实际使用的协议版本 */
     uint16_t operation;  /* 回显请求 operation */
@@ -527,6 +535,7 @@ struct dppd_management_response {
         struct dppd_stats_values stats;
         struct dppd_management_health health;
         struct dppd_control_rule_status rule_status;
+        struct dppd_management_rule_inspect rule_inspect;
         struct dppd_management_capability_profile capability;
         struct dppd_flow_probe_result probe;
         struct dppd_rule_metrics rule_metrics;

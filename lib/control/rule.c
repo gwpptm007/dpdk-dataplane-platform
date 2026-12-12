@@ -72,6 +72,7 @@ static bool action_equal(const struct dppd_action *left, const struct dppd_actio
     return false;
 }
 
+/** 规则 ID、安装属性、匹配项和动作相同则返回 true，版本号 generation 不参与比较 */
 bool dppd_rule_equal(const struct dppd_rule *left, const struct dppd_rule *right)
 {
     uint16_t i;

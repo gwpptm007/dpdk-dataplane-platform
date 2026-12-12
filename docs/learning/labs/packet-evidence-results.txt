@@ -1,0 +1,20 @@
+test_exact_frames_and_hardware_count_delta (test_m3_hardware.PacketEvidenceTests.test_exact_frames_and_hardware_count_delta) ... ok
+test_rewrite_duplicate_missing_and_stale_frame_are_rejected (test_m3_hardware.PacketEvidenceTests.test_rewrite_duplicate_missing_and_stale_frame_are_rejected) ... ok
+test_private_count_cannot_fake_missing_packet_or_byte_evidence (test_m3_hardware.PacketEvidenceTests.test_private_count_cannot_fake_missing_packet_or_byte_evidence) ... ok
+test_cpu_processing_or_missing_worker_field_is_rejected (test_m3_hardware.PacketEvidenceTests.test_cpu_processing_or_missing_worker_field_is_rejected) ... ok
+test_pcap_parser_rejects_truncation_unknown_link_and_trailing_bytes (test_m3_hardware.PacketEvidenceTests.test_pcap_parser_rejects_truncation_unknown_link_and_trailing_bytes) ... ok
+test_delayed_service_counter_requires_exact_bounded_result_without_overshoot (test_m3_hardware.PciOnlyTests.test_delayed_service_counter_requires_exact_bounded_result_without_overshoot) ... ok
+test_count_response_from_another_generation_is_never_accepted (test_m3_hardware.PlannedResetTests.test_count_response_from_another_generation_is_never_accepted) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.002s
+
+OK
+synthetic copies=3 reorder accepted packets=6 bytes=672
+synthetic copies=3 missing rejected by PCAP
+synthetic copies=3 extra-byte rejected by COUNT
+synthetic copies=3 worker-rx rejected by worker
+synthetic copies=8 reorder accepted packets=16 bytes=1792
+synthetic copies=8 missing rejected by PCAP
+synthetic copies=8 extra-byte rejected by COUNT
+synthetic copies=8 worker-rx rejected by worker

@@ -51,8 +51,8 @@
           <tr><th scope="row">设备完成依据成立</th><td>驱动可以按设备协议推进相应资源的回收</td><td>另一端应用处理成功，或者软件回收代码已经执行</td></tr>
           <tr><th scope="row">软件回收执行</th><td>驱动释放引用、更新队列可用资源</td><td>所有共享引用都已消失，或每个对象立即进入其他核心可用的公共池</td></tr>
         </tbody></table></div>
-        <p>可以借用“把材料交给加工设备”的类比，但不能把设备完成当作快递签收。
-          网卡报告的是本地发送协议中的进度；对端可能因链路错误、过滤、拥塞或自身资源不足而丢弃。
+        <p><a href="#three-packet-tx">接着看 A、B、C 的去向</a>，可以对照发送函数返回和驱动回收之间的变化。
+          网卡报告的是本地发送进度。对端可能因链路错误、过滤、拥塞或自身资源不足而丢弃。
           如果业务要知道对方是否收到，需要上层协议的确认机制。即便收到 TCP ACK，也只是相应协议语义下的确认，不等于对方业务已经把结果持久化。</p>
         <aside class="callout"><strong>这里最重要的纪律</strong><p>在普通“把当前引用交给 TX”的用法中，已接受包不再由调用者访问或释放。
           不能用“函数还没退出”“设备应该没那么快”来证明旧指针仍安全。
@@ -254,6 +254,36 @@ if (sent &lt; count) {
         <p>还要注意数组的身份：<code>packets</code> 是当前出口实际待发数组。
           有些 RX 包已经因解析、规则或路由失败被丢弃，其他包可能走了另一个出口。
           <code>sent = 3</code> 指这个出口数组的前三项，不是原始 RX burst 的前三项。</p>
+        <div class="lab tx-batch" id="three-packet-tx" role="region" aria-labelledby="tx-batch-title">
+          <h3 id="tx-batch-title"><span class="section-no">15.2 → 15.3 / 从发送到回收</span>三个包的 mbuf 什么时候能再用？</h3>
+          <p>这批收到 <a href="index.html#three-packets">15.1 的 A、B、C</a>，各 64 字节。worker 释放命中规则 20 的 B，向出口 1 一次提交 <code>[A, C]</code>。</p>
+          <fieldset class="tx-sent" disabled>
+            <legend>发送函数返回值</legend>
+            <label><input name="tx-sent" type="radio" value="0">sent = 0</label>
+            <label><input name="tx-sent" type="radio" value="1" checked>sent = 1</label>
+            <label><input name="tx-sent" type="radio" value="2">sent = 2</label>
+          </fieldset>
+          <table aria-labelledby="tx-batch-title">
+            <thead>
+              <tr><th scope="col">时刻</th><th scope="col">worker</th><th scope="col">驱动</th><th scope="col">已归还池</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">函数刚返回</th><td>C</td><td>A</td><td>B（1）</td></tr>
+              <tr><th scope="row">尾部处理后</th><td>—</td><td>A</td><td>B C（2）</td></tr>
+              <tr><th scope="row">网卡完成后</th><td>—</td><td>A</td><td>B C（2）</td></tr>
+              <tr><th scope="row">驱动回收后</th><td>—</td><td>—</td><td>A B C（3）</td></tr>
+            </tbody>
+          </table>
+          <div class="tx-outcome" role="status" aria-atomic="true">
+            <strong id="tx-batch-stats">出口统计增加 1 包、64 字节，发送队列丢弃 1 包</strong>
+            <p id="tx-batch-note">worker 释放 C。网卡完成发送时，A 仍由驱动持有。驱动归还 A 后，三个 mbuf 才都可复用。</p>
+          </div>
+          <p class="small">物理网卡示例中，每包独占一个 mbuf，归还后暂不再分配。括号内是本批归还数。对象可能先进入<a href="https://doc.dpdk.org/guides-24.11/prog_guide/mempool_lib.html">本核缓存</a>，其他核未必能立即取到。</p>
+          <div class="tx-links">
+            <a href="../../learning/notes.html#rx-tx--152-发送返回后谁把-mbuf-还给池">15.2 对照发送代码</a>
+            <a href="../../learning/notes.html#rx-tx--153-池里还有多少可用的-mbuf">15.3 计算池中余量 →</a>
+          </div>
+        </div>
         <p>本项目这条发送路径没有调用 <code>rte_eth_tx_prepare()</code>，也没有通过 <code>rte_eth_tx_done_cleanup()</code> 定期催收。
           这些 API 在本章用于理解机制和可选能力，不能据此声称项目已经实现相关功能。
           现有路径中的报文改写自行维护所需校验和；要新增硬件卸载，应另行核对配置与元数据，而非只插入一个函数调用。</p>

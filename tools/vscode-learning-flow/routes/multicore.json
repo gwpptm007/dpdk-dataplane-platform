@@ -1,0 +1,712 @@
+[
+  {
+    "id": "mc31-queue-scan",
+    "title": "回到上章最后一行",
+    "summary": "切换网口，worker 保持不变",
+    "symbol": "dppd_worker_main()",
+    "detail": "i 先后选中网口 0 和网口 1。每次传下去的第一个参数都是同一个 worker，继续看它从哪条队列收包。",
+    "file": "lib/dataplane/worker.c",
+    "start": "process_ingress(worker, &runtime->devices.ports[i]);",
+    "end": "process_ingress(worker, &runtime->devices.ports[i]);"
+  },
+  {
+    "id": "mc31-queue-rx",
+    "title": "谁负责网口 0 的 RX 1",
+    "summary": "端口来自 ingress，队列来自 worker",
+    "symbol": "process_ingress()",
+    "detail": "worker 0 轮询各网口的 RX 0，worker 1 轮询各网口的 RX 1。两个线程可以同时从网口 0 收包，各管一条队列。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t count = rte_eth_rx_burst(ingress->port_id, worker->queue_id, packets, worker->runtime->config.burst_size);",
+    "end": "process_batch(worker, ingress, packets, count, false, 0);"
+  },
+  {
+    "id": "mc31-queue-tx",
+    "title": "转到网口 1，队列号跟谁走",
+    "summary": "出口来自转发决定，队列号仍取自 worker",
+    "symbol": "flush_egress()",
+    "detail": "A 由 worker 0 收到并转发，走出口的 TX 0。B 由 worker 1 收到并转发，走同一出口的 TX 1。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t sent = rte_eth_tx_burst(egress->port_id, worker->queue_id, packets, count);",
+    "end": "output->tx_packets += sent;"
+  },
+  {
+    "id": "mc31-queue-assign",
+    "title": "队列号在启动前就已分好",
+    "summary": "queue_id 取数组下标，lcore_id 取选核结果",
+    "symbol": "dppd_runtime_init()",
+    "detail": "正式初始化按队列数准备 worker。下标 0 和 1 分别负责队列 0 和 1，至于在哪个逻辑核执行，要看 selected 中分配的 lcore。",
+    "file": "lib/runtime/runtime.c",
+    "start": "for (uint16_t worker_index = 0; worker_index < cfg->nb_queues; ++worker_index) {",
+    "end": "dppd_stats_init(&worker->stats);"
+  },
+  {
+    "id": "mc31-queue-rss",
+    "title": "双队列实验为什么要单独配置",
+    "summary": "正式多队列启动要求网口支持 RSS 分流",
+    "symbol": "prepare_port_configuration()",
+    "detail": "普通启动时，多队列找不到可用的 RSS 类型就返回 -ENOTSUP。实验用 net_ring，沿用集成测试的方法直接指定入队位置，只验证队列分工。",
+    "file": "lib/device/device.c",
+    "start": "if (cfg->nb_queues > 1U && plan->rss_hf == 0)",
+    "end": "return -ENOTSUP;"
+  },
+  {
+    "id": "mc31-queue-config",
+    "title": "先按单队列启动，再补第二条队列",
+    "summary": "测试专用配置，两个端口各有两条 RX 和两条 TX",
+    "symbol": "setup()",
+    "detail": "先用 nb_queues = 1 初始化项目资源，再调用 add_second_queue。这样可以在不改变正式 RSS 检查的前提下，让两个 worker 实际收发。",
+    "file": "docs/learning/labs/multicore.c",
+    "start": "assert(dppd_runtime_init(&lab->runtime, &cfg) == 0);",
+    "end": "add_second_queue(lab);"
+  },
+  {
+    "id": "mc31-queue-pair",
+    "title": "重新配置两个虚拟网口",
+    "summary": "停止网口，逐条设置队列，再重新启动",
+    "symbol": "add_second_queue()",
+    "detail": "实验由主线程把包送进指定的 RX 环。没有测量硬件如何根据报文内容选择队列。",
+    "file": "docs/learning/labs/multicore.c",
+    "start": "assert(rte_eth_dev_stop(p) == 0);",
+    "end": "assert(rte_eth_dev_start(p) == 0);"
+  },
+  {
+    "id": "mc31-queue-second",
+    "title": "给队列 1 另选一个 lcore",
+    "summary": "跳过 worker 0 已经使用的逻辑核",
+    "symbol": "add_second_queue()",
+    "detail": "新 worker 仍引用原来的 runtime，队列号设为 1，状态、心跳和统计各自初始化。两个 worker 的队列号不同，但共享同一份配置。",
+    "file": "docs/learning/labs/multicore.c",
+    "start": "RTE_LCORE_FOREACH_WORKER(lcore) {",
+    "end": "rt->nb_workers = rt->config.nb_queues = QUEUES;"
+  },
+  {
+    "id": "mc31-launch-shared",
+    "title": "两个 worker 共用哪部分数据",
+    "summary": "一份 runtime，两项 worker，一个停止标志",
+    "symbol": "struct dppd_runtime",
+    "detail": "两个 worker 分别保存自己的队列号和计数，主线程通过同一个 stop_requested 通知它们停止。",
+    "file": "include/dppd/runtime.h",
+    "start": "struct dppd_worker workers[DPPD_MAX_WORKERS];",
+    "end": "atomic_bool stop_requested;"
+  },
+  {
+    "id": "mc31-launch-fields",
+    "title": "一次提交和一次运行是两件事",
+    "summary": "launched 记待收回的任务，state 记运行状态",
+    "symbol": "struct dppd_worker",
+    "detail": "主线程写 launched 来决定退出时要等谁。worker 会更新 state 和 heartbeat_ms，主线程也会读取它们，所以这两个字段使用原子类型。",
+    "file": "include/dppd/runtime.h",
+    "start": "uint16_t queue_id;",
+    "end": "struct dppd_worker_stats port_stats[DPPD_MAX_PORTS];"
+  },
+  {
+    "id": "mc31-launch-cpu",
+    "title": "主线程和两个 worker 各用一个逻辑核",
+    "summary": "lcore 0 是主核，1 和 2 执行收包任务",
+    "symbol": "run()",
+    "detail": "脚本把三个 lcore 映射到进程允许使用的三个 CPU。lcore 编号由 EAL 使用，队列号由项目分配，两个编号不必相等。",
+    "file": "docs/learning/labs/run_multicore.py",
+    "start": "mapping = \",\".join(f\"{lcore}@{cpu}\" for lcore, cpu in enumerate(cpus))",
+    "end": "\"--no-telemetry\", \"-m\", \"64\", f\"--file-prefix={exe.parent.name}-{iteration}\"]"
+  },
+  {
+    "id": "mc31-launch-test",
+    "title": "先安装实验回调，再启动收包",
+    "summary": "只在网口 1 的 TX 1 观察 B",
+    "symbol": "main()",
+    "detail": "这次启动仍走项目的 dppd_runtime_start。附加的回调只在 B 发送前暂停 worker 1，后面用它观察另一个 worker 的进度。",
+    "file": "docs/learning/labs/multicore.c",
+    "start": "const struct rte_eth_rxtx_callback *cb = rte_eth_add_tx_callback(1, 1, hold_b, &lab);",
+    "end": "wait_running(rt);"
+  },
+  {
+    "id": "mc31-launch-reset",
+    "title": "把本次任务的停止标志清零",
+    "summary": "先清除旧请求，再逐个启动",
+    "symbol": "dppd_runtime_start()",
+    "detail": "一次正常停止后可以再次启动。先把共享的停止请求设为 false，避免新一轮 worker 刚进循环就因为上一轮请求退出。",
+    "file": "lib/runtime/runtime.c",
+    "start": "atomic_store_explicit(&runtime->stop_requested, false, memory_order_release);",
+    "end": "struct dppd_worker *worker = &runtime->workers[i];"
+  },
+  {
+    "id": "mc31-launch-start",
+    "title": "先写 STARTING 再提交",
+    "summary": "避免覆盖已经发布的 RUNNING",
+    "symbol": "dppd_runtime_start()",
+    "detail": "任务一旦交给工作线程，两个线程就能并行。如果提交后才写 STARTING，工作线程有可能已经把状态改成了 RUNNING。",
+    "file": "lib/runtime/runtime.c",
+    "start": "atomic_store_explicit(&worker->heartbeat_ms, dppd_monotonic_ms(), memory_order_release);",
+    "end": "atomic_store_explicit(&worker->state, DPPD_WORKER_STARTING, memory_order_release);"
+  },
+  {
+    "id": "mc31-launch-call",
+    "title": "沿指针进入工作线程",
+    "summary": "函数、worker 地址、目标 lcore",
+    "symbol": "rte_eal_remote_launch()",
+    "detail": "以 worker 1 为例，传入的是 workers[1] 的地址。EAL 让选中的逻辑核执行 dppd_worker_main，主线程不在这里等它跑完。",
+    "file": "lib/runtime/runtime.c",
+    "start": "rc = rte_eal_remote_launch(dppd_worker_main, worker, worker->lcore_id);",
+    "end": "rc = rte_eal_remote_launch(dppd_worker_main, worker, worker->lcore_id);"
+  },
+  {
+    "id": "mc31-launch-success",
+    "title": "提交成功就要记住这份任务",
+    "summary": "已有一个任务需要等待",
+    "symbol": "dppd_runtime_start()",
+    "detail": "worker 0 已提交，即使 worker 1 随后提交失败，清理时也得等 worker 0 返回。这里还不能判断两个线程都进入了收包循环。",
+    "file": "lib/runtime/runtime.c",
+    "start": "worker->launched = true;",
+    "end": "runtime->workers_started = true;"
+  },
+  {
+    "id": "mc31-launch-arg",
+    "title": "工作线程拿到原来的结构体",
+    "summary": "arg 指向本 worker，runtime 指向共享对象",
+    "symbol": "dppd_worker_main()",
+    "detail": "函数在工作线程里执行，取回主线程传入的指针。两个线程用不同的 worker 结构体，沿各自的 runtime 指针却能找到同一份规则表。",
+    "file": "lib/dataplane/worker.c",
+    "start": "struct dppd_worker *worker = arg;",
+    "end": "runtime = worker->runtime;"
+  },
+  {
+    "id": "mc31-state-register",
+    "title": "先让规则表知道有哪些读者",
+    "summary": "本实验用队列号 0、1 区分两位读者",
+    "symbol": "dppd_worker_main()",
+    "detail": "启用软件规则时，worker 在读表前先注册。注册失败就发布 FAILED 并返回，不能把这个线程算作已就绪。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (runtime->software_backend != NULL &&",
+    "end": "return -1;"
+  },
+  {
+    "id": "mc31-state-online",
+    "title": "注册后上线",
+    "summary": "QSBR 从这里开始跟踪该读者",
+    "symbol": "dppd_software_backend_worker_register()",
+    "detail": "队列号作为读者编号。上线后，这个线程可能会借用当前规则表，回收旧表时要考虑它的进展。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "rc = rte_rcu_qsbr_thread_register(backend->qsbr, worker_id);",
+    "end": "rte_rcu_qsbr_thread_online(backend->qsbr, worker_id);"
+  },
+  {
+    "id": "mc31-state-release",
+    "title": "worker 发布 RUNNING",
+    "summary": "就绪状态用 release 写入",
+    "symbol": "dppd_worker_main()",
+    "detail": "此时所需的读者注册已经成功，初始心跳也已经写好。主线程用 acquire 读到本次发布的 RUNNING，就能看到发布前的写入。",
+    "file": "lib/dataplane/worker.c",
+    "start": "atomic_store_explicit(&worker->state, DPPD_WORKER_RUNNING, memory_order_release);",
+    "end": "atomic_store_explicit(&worker->state, DPPD_WORKER_RUNNING, memory_order_release);"
+  },
+  {
+    "id": "mc31-state-acquire",
+    "title": "主线程怎样数正在运行的线程",
+    "summary": "对每个 worker 分别用 acquire 读取 state",
+    "symbol": "build_health()",
+    "detail": "只有读到 RUNNING 才计入 workers_running。这个值说明相应线程已经完成启动准备，不能据此判断它已处理多少包，也不能保证两个读数来自同一时刻。",
+    "file": "lib/management/server.c",
+    "start": "const unsigned int state = atomic_load_explicit(&runtime->workers[i].state, memory_order_acquire);",
+    "end": "output->workers_failed += state == DPPD_WORKER_FAILED;"
+  },
+  {
+    "id": "mc31-state-check",
+    "title": "启动中也可能没有异常",
+    "summary": "检查异常时允许 STARTING 和 RUNNING",
+    "symbol": "dppd_runtime_check_workers()",
+    "detail": "这个检查负责发现异常，启动中的线程可以继续等待。健康查询要统计真正发布了 RUNNING 的线程，两处判断的用途不同。",
+    "file": "lib/runtime/runtime.c",
+    "start": "const unsigned int state = atomic_load_explicit(&runtime->workers[i].state, memory_order_acquire);",
+    "end": "if (state != DPPD_WORKER_STARTING && state != DPPD_WORKER_RUNNING) {"
+  },
+  {
+    "id": "mc31-state-wait",
+    "title": "实验要等两位读者都上线",
+    "summary": "逐个确认状态和队列编号",
+    "symbol": "wait_running()",
+    "detail": "只有两个 worker 都发布了 RUNNING，实验才开始送 A 和 B。循环有时间限制，启动异常会中止本次实验。",
+    "file": "docs/learning/labs/multicore.c",
+    "start": "while (atomic_load_explicit(&rt->workers[q].state, memory_order_acquire) != DPPD_WORKER_RUNNING) {",
+    "end": "assert(rt->workers[q].queue_id == q);"
+  },
+  {
+    "id": "mc31-state-heartbeat",
+    "title": "没包也能更新心跳",
+    "summary": "心跳反映循环能否继续推进",
+    "symbol": "dppd_worker_main()",
+    "detail": "扫完各网口后再检查时间间隔。队列空时仍可刷新心跳，若停在某次回调里，之前读到的 RUNNING 也不会自动变成失败。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint64_t cycle = rte_get_timer_cycles();",
+    "end": "heartbeat_cycle = cycle;"
+  },
+  {
+    "id": "mc31-stats-local",
+    "title": "批次里的临时数字归谁",
+    "summary": "delta 和 outputs 只在本次调用中使用",
+    "symbol": "process_batch()",
+    "detail": "两个线程可以同时进入这个函数。每次调用都有自己的临时数组和增量，不会把两个 worker 的报文指针放进同一个发送数组。",
+    "file": "lib/dataplane/worker.c",
+    "start": "struct rte_mbuf *tx[DPPD_MAX_PORTS][DPPD_MAX_BURST];",
+    "end": "struct dppd_software_count_batch rule_counts = {0};"
+  },
+  {
+    "id": "mc31-stats-delta",
+    "title": "B 已经收到，为何队列 1 的 RX 还是零",
+    "summary": "接收数量先写在本地 delta 中",
+    "symbol": "process_batch()",
+    "detail": "实验让 B 停在发送回调里。此时本批的接收数已经记在 delta，主线程查询的累计统计却还没更新。",
+    "file": "lib/dataplane/worker.c",
+    "start": "delta.rx_packets = retry ? 0 : received;",
+    "end": "delta.rx_packets = retry ? 0 : received;"
+  },
+  {
+    "id": "mc31-stats-flush",
+    "title": "先发送，再更新累计值",
+    "summary": "实验的暂停点在 flush_egress 里面",
+    "symbol": "process_batch()",
+    "detail": "worker 1 还在这次函数调用里。即便主线程马上查询队列 1，也读不到 B 这一批尚未提交的增量。",
+    "file": "lib/dataplane/worker.c",
+    "start": "flush_egress(worker, &runtime->devices.ports[index], tx[index], tx_lengths[index], counts[index], &delta,",
+    "end": "&outputs[index]);"
+  },
+  {
+    "id": "mc31-stats-merge",
+    "title": "一批处理完才累加",
+    "summary": "先更新网口计数，再累加到当前 worker",
+    "symbol": "process_batch()",
+    "detail": "入口记录收包和规则丢弃，出口记录发送。两边合到 delta 后再加到 worker 的总数。主线程可能同时查询这些累计值。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_stats_add(&worker->port_stats[ingress - runtime->devices.ports], &delta);",
+    "end": "dppd_stats_add(&worker->stats, &delta);"
+  },
+  {
+    "id": "mc31-stats-declare",
+    "title": "每个累计字段都是原子变量",
+    "summary": "宏给每个字段声明 atomic_uint_fast64_t",
+    "symbol": "struct dppd_worker_stats",
+    "detail": "一个 worker 更新自己的累计值，主线程也会读取它。这里把并发读写的范围落实到单个字段。",
+    "file": "include/dppd/stats.h",
+    "start": "struct dppd_worker_stats {",
+    "end": "#undef DPPD_STATS_ATOMIC"
+  },
+  {
+    "id": "mc31-stats-add",
+    "title": "relaxed 仍然是原子加",
+    "summary": "只为当前字段执行不可分割的读、加、写",
+    "symbol": "ADD_FIELD",
+    "detail": "加包数的目的只是更新这个计数。这里不靠它通知其他核规则已经就绪，也不靠它发布其他字段。",
+    "file": "lib/observability/stats.c",
+    "start": "#define ADD_FIELD(field) atomic_fetch_add_explicit(&stats->field, delta->field, memory_order_relaxed);",
+    "end": "#define ADD_FIELD(field) atomic_fetch_add_explicit(&stats->field, delta->field, memory_order_relaxed);"
+  },
+  {
+    "id": "mc31-stats-read",
+    "title": "一次读取只取一个字段",
+    "summary": "相邻两次读取可能跨过一次更新",
+    "symbol": "READ_FIELD",
+    "detail": "假设 worker 刚累加 RX，还没累加 TX，主线程可能看到新的 RX 和旧的 TX。即使每个字段都能单独读对，整组数也未必对应同一时刻。",
+    "file": "lib/observability/stats.c",
+    "start": "#define READ_FIELD(field) values->field = atomic_load_explicit(&stats->field, memory_order_relaxed);",
+    "end": "#define READ_FIELD(field) values->field = atomic_load_explicit(&stats->field, memory_order_relaxed);"
+  },
+  {
+    "id": "mc31-stats-query",
+    "title": "按队列查询时先选 worker",
+    "summary": "再按网口筛选该 worker 的端口计数",
+    "symbol": "dppd_runtime_stats_query()",
+    "detail": "要看队列 1 的情况，就只读 worker 1 的记录。若要严格核对一批包是否全部处理完，还要给这批包设定明确的结束条件。",
+    "file": "lib/runtime/runtime.c",
+    "start": "const struct dppd_worker *worker = &runtime->workers[i];",
+    "end": "dppd_stats_accumulate(total, &values);"
+  },
+  {
+    "id": "mc31-stats-sample",
+    "title": "对照 B 暂停期间的采样",
+    "summary": "队列 0 已收 3 发 2，队列 1 的累计值仍为零",
+    "symbol": "sample_paused()",
+    "detail": "此时队列 0 已处理 A、C、D，队列 1 正在处理 B。队列 1 的零来自整批还没有累加，不能把它归因于 relaxed 读到了过期值。",
+    "file": "docs/learning/labs/multicore.c",
+    "start": "assert(dppd_runtime_stats_query(rt, DPPD_STATS_ALL, 0, &q0) == 0);",
+    "end": "assert(q1.rx_packets == 0 && q1.tx_packets == 0 && q1.rule_drops == 0);"
+  },
+  {
+    "id": "mc31-stats-guard",
+    "title": "哪些数据不能只靠 relaxed 交接",
+    "summary": "先写 held_lcore，再用 release 发布 entered",
+    "symbol": "hold_b()",
+    "detail": "回到实验的 TX 回调。worker 1 先把逻辑核编号写进普通字段 held_lcore，再通知主线程。这里需要保证另一个字段也能被正确读取。",
+    "file": "docs/learning/labs/multicore.c",
+    "start": "if (count && rte_pktmbuf_mtod(packets[0], const char *)[UDP_DATA] == 'B') {",
+    "end": "while (!atomic_load_explicit(&lab->resume, memory_order_acquire)) {"
+  },
+  {
+    "id": "mc31-publish-a",
+    "title": "先用 A 验证旧表放行",
+    "summary": "A 已经出环，再把 B 交给队列 1",
+    "symbol": "overlap()",
+    "detail": "A 和 B 都发往 UDP 9000。A 已按旧表发出，B 进入前面设置的发送回调时也已完成决策。",
+    "file": "docs/learning/labs/multicore.c",
+    "start": "inject(lab, 0, 'A', 9000);",
+    "end": "inject(lab, 1, 'B', 9000);"
+  },
+  {
+    "id": "mc31-publish-hold",
+    "title": "主线程读到 entered 才检查 B",
+    "summary": "held_lcore 对上 worker 1，TX 1 仍为空",
+    "symbol": "overlap()",
+    "detail": "acquire 读到本次 release 写入的 true 后，主线程可以读取先前写好的 held_lcore。B 还没进出口环，回调正等主线程允许继续。",
+    "file": "docs/learning/labs/multicore.c",
+    "start": "while (!atomic_load_explicit(&lab->entered, memory_order_acquire)) {",
+    "end": "assert(lab->held_lcore == rt->workers[1].lcore_id && rte_ring_empty(lab->tx[1][1]));"
+  },
+  {
+    "id": "mc31-publish-rule",
+    "title": "在线增加 UDP 9000 丢弃规则",
+    "summary": "规则 20 仅由软件执行，命中要计数",
+    "symbol": "install_drop()",
+    "detail": "主线程在网口 0 安装一条 IPv4/UDP 规则，限定目的端口 9000。沿 dppd_control_apply 进入第 2 章的安装流程，接下来看提交阶段如何切表。",
+    "file": "docs/learning/labs/multicore.c",
+    "start": "struct dppd_rule rule = {",
+    "end": "assert(dppd_control_apply(&lab->control, 0, &rule, 0, &result) == 0);"
+  },
+  {
+    "id": "mc31-publish-prepare",
+    "title": "把规则写入新表",
+    "summary": "先将待安装规则填入空槽",
+    "symbol": "transaction_commit()",
+    "detail": "沿软件安装路径看 next。写线程把新规则和它的计数对象放在这份副本里，此时 worker 仍通过 active 使用之前的表。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "for (i = 0; i < backend->capacity; ++i) {",
+    "end": "next->count++;"
+  },
+  {
+    "id": "mc31-publish-build",
+    "title": "先把查找结构准备好",
+    "summary": "只限定 UDP 目的端口时可以走 ACL",
+    "symbol": "publish_locked()",
+    "detail": "先尝试精确匹配。若规则还允许任意源地址和端口，不适合精确匹配，就改用 ACL。构建失败时不会把未完成的新表交给 worker。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "int rc = dppd_exact_add(exact, &next->objects[i].rule, i + 1);",
+    "end": "return rc;"
+  },
+  {
+    "id": "mc31-publish-exchange",
+    "title": "发布时同时取得旧表",
+    "summary": "active 指向 next，previous 接住原来的指针",
+    "symbol": "publish_locked()",
+    "detail": "原子交换把当前入口切到已经准备好的新表。release 配合收包线程后面的 acquire，让取到新指针的线程也能看到建表时写好的内容。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "previous = atomic_exchange_explicit(&backend->active, next, memory_order_release);",
+    "end": "previous = atomic_exchange_explicit(&backend->active, next, memory_order_release);"
+  },
+  {
+    "id": "mc31-publish-enter",
+    "title": "回到另一个 worker 的包处理流程",
+    "summary": "每个包都要取得对应的处理决定",
+    "symbol": "dppd_pipeline_decide_counted()",
+    "detail": "C 到达网口 0，worker 0 带着入口和解析结果进入软件匹配。若匹配结果要求丢弃，调用方会把原因写成 DPPD_DROP_POLICY。",
+    "file": "lib/dataplane/pipeline.c",
+    "start": "dppd_software_backend_decide_counted(software_backend, ingress_port, packet, &software_decision, counts);",
+    "end": "decision->drop_reason = DPPD_DROP_POLICY;"
+  },
+  {
+    "id": "mc31-publish-load",
+    "title": "沿 active 找到这次使用的表",
+    "summary": "使用 acquire 读取当前指针",
+    "symbol": "dppd_software_backend_decide_counted()",
+    "detail": "本次读取拿到刚发布的指针，后面的匹配就能读到新表里的规则。已经做出决定的 B 不会因此重新匹配。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "if (backend == NULL || packet == NULL)",
+    "end": "active = atomic_load_explicit(&backend->active, memory_order_acquire);"
+  },
+  {
+    "id": "mc31-publish-match",
+    "title": "一次匹配使用同一份表",
+    "summary": "两种查找都使用刚才取得的 active",
+    "symbol": "dppd_software_backend_decide_counted()",
+    "detail": "同一个包的两次查找使用同一个局部指针，即便共享的 active 后来又切换了，这里的指针也不会自动变化。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "uint32_t tag = dppd_acl_classify(snapshot_acl(active, backend->capacity), ingress_port, packet);",
+    "end": "uint32_t exact_tag = dppd_exact_classify(snapshot_exact(active, backend->capacity), ingress_port, packet);"
+  },
+  {
+    "id": "mc31-publish-drop",
+    "title": "命中 DROP 就标记结果",
+    "summary": "C 发往 UDP 9000，D 发往 UDP 9001",
+    "symbol": "dppd_software_backend_decide_counted()",
+    "detail": "C 命中丢弃规则，返回的 drop 为真。D 的目的端口不同，仍能按端口配对发往网口 1。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "if (source->type == DPPD_ACTION_DROP)",
+    "end": "decision->drop = true;"
+  },
+  {
+    "id": "mc31-publish-count",
+    "title": "从处理决定找到丢包计数",
+    "summary": "规则丢弃记入 rule_drops",
+    "symbol": "process_batch()",
+    "detail": "C 在这里计入规则丢弃，不会进入发送数组。上一章的 tx_queue_drops 对应驱动未接管的包，和这次的丢弃原因不同。",
+    "file": "lib/dataplane/worker.c",
+    "start": "else if (decision.drop_reason == DPPD_DROP_POLICY)",
+    "end": "delta.rule_drops++;"
+  },
+  {
+    "id": "mc31-publish-ad",
+    "title": "在 worker 0 上验证新规则",
+    "summary": "队列 0 依次送入 C、D，出口只等到 D",
+    "symbol": "overlap()",
+    "detail": "A 之前已经从 TX 0 发出。现在同样发往 UDP 9000 的 C 被丢弃，发往 UDP 9001 的 D 被转发，因此累计出环顺序是 A、D。",
+    "file": "docs/learning/labs/multicore.c",
+    "start": "inject(lab, 0, 'C', 9000);",
+    "end": "expect_packet(lab, 0, 'D');"
+  },
+  {
+    "id": "mc31-qsbr-retire",
+    "title": "把旧表和进度标记配成一对",
+    "summary": "切换 active 后才取得 token",
+    "symbol": "publish_locked()",
+    "detail": "回到发布函数。旧表已经退出当前入口，仍可能有线程在用它。QSBR 用这个标记检查相关读者是否已结束此前的访问。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "retired->snapshot = previous;",
+    "end": "retired->token = rte_rcu_qsbr_start(backend->qsbr);"
+  },
+  {
+    "id": "mc31-qsbr-link",
+    "title": "把旧表挂到待回收链表",
+    "summary": "发布新表后就能尝试回收",
+    "symbol": "publish_locked()",
+    "detail": "retired 记录要检查的旧表。调用 reclaim_locked 只处理已经满足条件的项，不要求所有读者立刻追上发布进度。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "retired->next = backend->retired;",
+    "end": "reclaim_locked(backend);"
+  },
+  {
+    "id": "mc31-qsbr-check",
+    "title": "还有读者没报告，就跳过这张旧表",
+    "summary": "检查返回 0，保留记录并继续往后查",
+    "symbol": "reclaim_locked()",
+    "detail": "此时 worker 1 停在 B 的发送回调里，还没完成本轮扫描。即使它已经不用旧表，回收方也要等到能确认这一点。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "if (rte_rcu_qsbr_check(backend->qsbr, retired->token, false) == 0) {",
+    "end": "continue;"
+  },
+  {
+    "id": "mc31-qsbr-first",
+    "title": "worker 0 前进了，旧表仍保留",
+    "summary": "等心跳更新再检查回收链",
+    "symbol": "overlap()",
+    "detail": "此时 D 已出环，worker 0 也已走过轮末。主线程主动尝试回收，发现仍有记录待处理，TX 1 也还没收到 B。",
+    "file": "docs/learning/labs/multicore.c",
+    "start": "wait_heartbeat(&rt->workers[0]);",
+    "end": "assert(pending(software) && rte_ring_empty(lab->tx[1][1]));"
+  },
+  {
+    "id": "mc31-qsbr-resume",
+    "title": "让 B 从发送回调继续",
+    "summary": "队列 1 先收到 B，再验证 E 和 F",
+    "symbol": "overlap()",
+    "detail": "主线程用 release 写入 resume，回调读到 true 后才继续提交 B。随后送入 E 和 F，只有发往 9001 的 F 应该出环。",
+    "file": "docs/learning/labs/multicore.c",
+    "start": "atomic_store_explicit(&lab->resume, true, memory_order_release);",
+    "end": "expect_packet(lab, 1, 'F');"
+  },
+  {
+    "id": "mc31-qsbr-report",
+    "title": "每轮扫描结束才报告静默",
+    "summary": "两个队列各用自己的读者编号",
+    "symbol": "dppd_worker_main()",
+    "detail": "工作线程扫完所有网口才走到这里。静默表示它已结束此前对旧表的借用，线程可以继续处理下一轮报文。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_software_backend_worker_quiescent(runtime->software_backend, worker->queue_id);",
+    "end": "dppd_ipv4_router_reader_quiescent(runtime->ipv4_router, worker->queue_id);"
+  },
+  {
+    "id": "mc31-qsbr-progress",
+    "title": "把本线程的进展交给 QSBR",
+    "summary": "同一份进度记录里区分读者 0 和 1",
+    "symbol": "dppd_software_backend_worker_quiescent()",
+    "detail": "即使 worker 0 连续报告多次，也不能替 worker 1 报告。等 worker 1 离开发送回调、完成扫描后，它也可以报告自己的进度。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "if (backend != NULL && backend->qsbr_initialized && worker_id < DPPD_MAX_WORKERS)",
+    "end": "rte_rcu_qsbr_quiescent(backend->qsbr, worker_id);"
+  },
+  {
+    "id": "mc31-qsbr-destroy",
+    "title": "确认安全后才释放旧表",
+    "summary": "先从链表摘下，再销毁旧表和记录",
+    "symbol": "reclaim_locked()",
+    "detail": "回收方再次检查同一个 token，确认相关读者都通过检查后才走到这里。释放的是旧规则表，报文 mbuf 由收发流程另行管理。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "*link = retired->next;",
+    "end": "free(retired);"
+  },
+  {
+    "id": "mc31-qsbr-last",
+    "title": "两个线程仍在运行，旧表已经回收",
+    "summary": "等 worker 1 走过轮末，再次检查",
+    "symbol": "overlap()",
+    "detail": "在 F 出环后等到 worker 1 的心跳推进，再尝试回收。待回收链表已经清空，两个 worker 仍处于 RUNNING。",
+    "file": "docs/learning/labs/multicore.c",
+    "start": "wait_heartbeat(&rt->workers[1]);",
+    "end": "wait_running(rt);"
+  },
+  {
+    "id": "mc31-stop-join",
+    "title": "停止和等待为何分成两步",
+    "summary": "先通知所有 worker，再分别确认任务已返回",
+    "symbol": "dppd_runtime_stop_workers()",
+    "detail": "这是项目把两个操作合起来的写法。实验为了观察每一步，直接按相同顺序调用下面的两个函数。",
+    "file": "include/dppd/runtime.h",
+    "start": "static inline int dppd_runtime_stop_workers(struct dppd_runtime *runtime)",
+    "end": "}"
+  },
+  {
+    "id": "mc31-stop-request",
+    "title": "通知两个 worker 停止",
+    "summary": "主线程用 release 写入共享标志",
+    "symbol": "dppd_runtime_request_stop()",
+    "detail": "函数只写入一次 true。两个 worker 可能正在处理不同的包，何时走到下一次检查取决于各自的执行进度。",
+    "file": "lib/runtime/runtime.c",
+    "start": "atomic_store_explicit(&runtime->stop_requested, true, memory_order_release);",
+    "end": "atomic_store_explicit(&runtime->stop_requested, true, memory_order_release);"
+  },
+  {
+    "id": "mc31-stop-loop",
+    "title": "每轮开始前都检查",
+    "summary": "循环条件由当前 worker 自己判断",
+    "symbol": "dppd_worker_main()",
+    "detail": "主线程发出请求后，不会直接把另一个核上的函数强行结束。工作线程在循环和收发检查位置读取请求。",
+    "file": "lib/dataplane/worker.c",
+    "start": "while (!worker_io_quiesced(worker)) {",
+    "end": "while (!worker_io_quiesced(worker)) {"
+  },
+  {
+    "id": "mc31-stop-load",
+    "title": "看见停止请求或设备暂停就停止收发",
+    "summary": "acquire 读到本次写入的 true 后返回",
+    "symbol": "worker_io_quiesced()",
+    "detail": "普通停止走 stop_requested 这条路径。即使没有停止请求，设备状态也可能让线程退出，排查时要分清两种来源。",
+    "file": "lib/dataplane/worker.c",
+    "start": "return atomic_load_explicit(&worker->runtime->stop_requested, memory_order_acquire) ||",
+    "end": "dppd_devices_io_quiesced(&worker->runtime->devices);"
+  },
+  {
+    "id": "mc31-stop-unregister",
+    "title": "退出前结束读者身份",
+    "summary": "先下线，再注销编号",
+    "symbol": "dppd_software_backend_worker_unregister()",
+    "detail": "工作线程离开收包循环后不再使用规则表。下线并注销能让后续回收检查不再等待这个读者。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "rte_rcu_qsbr_thread_offline(backend->qsbr, worker_id);",
+    "end": "(void)rte_rcu_qsbr_thread_unregister(backend->qsbr, worker_id);"
+  },
+  {
+    "id": "mc31-stop-finish",
+    "title": "工作线程报告 STOPPED",
+    "summary": "注销完成后写状态，随后返回",
+    "symbol": "dppd_worker_main()",
+    "detail": "STOPPED 写在 return 前。主线程可能在工作函数真正返回之前就读到这个值，仍然需要等待任务结束。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_ipv4_router_reader_unregister(runtime->ipv4_router, worker->queue_id);",
+    "end": "return 0;"
+  },
+  {
+    "id": "mc31-stop-wait",
+    "title": "逐个等待并收回已提交的任务",
+    "summary": "wait_lcore 返回后再清除 launched",
+    "symbol": "dppd_runtime_wait()",
+    "detail": "主线程用每个 worker 的 lcore_id 等待对应任务，按返回值记录 STOPPED 或 FAILED。即使一个任务已结束，另一个也可能仍在执行。",
+    "file": "lib/runtime/runtime.c",
+    "start": "rc = rte_eal_wait_lcore(worker->lcore_id);",
+    "end": "atomic_store_explicit(&worker->state, rc == 0 ? DPPD_WORKER_STOPPED : DPPD_WORKER_FAILED, memory_order_release);"
+  },
+  {
+    "id": "mc31-stop-clear",
+    "title": "全部收回才清除总标志",
+    "summary": "等待超时会在此之前返回",
+    "symbol": "dppd_runtime_wait()",
+    "detail": "启用超时检查时，超过等待期限会提前返回，可能还有任务借用资源。只有走到这里才清除 workers_started。",
+    "file": "lib/runtime/runtime.c",
+    "start": "runtime->workers_started = false;",
+    "end": "return result;"
+  },
+  {
+    "id": "mc31-stop-test",
+    "title": "回到实验主线程清理回调",
+    "summary": "先请求停止并等待，再检查计数、移除回调",
+    "symbol": "main()",
+    "detail": "两项工作都已返回，回调不会再被执行。此时可以移除实验回调并释放其占用的内存。",
+    "file": "docs/learning/labs/multicore.c",
+    "start": "dppd_runtime_request_stop(rt);",
+    "end": "rte_free((void *)cb);"
+  },
+  {
+    "id": "mc31-base-bytes",
+    "title": "理解 TX 的统计口径",
+    "summary": "按驱动接管数累加包数和字节数",
+    "symbol": "flush_egress()",
+    "detail": "第 30 章确认过 sent 的含义。这里的 TX 统计对应驱动接管，验证实际出环还要再核对消费者取出的标记。",
+    "file": "lib/dataplane/worker.c",
+    "start": "output->tx_packets += sent;",
+    "end": "output->tx_bytes += lengths[i];"
+  },
+  {
+    "id": "mc31-base-read",
+    "title": "消费者检查的是实际出环的包",
+    "summary": "按出口队列号取指针，比对负载标记",
+    "symbol": "expect_packet()",
+    "detail": "前面的 A、D 和 B、F 由这个函数逐一核对。检查通过后归还 mbuf，后续才能核对池里的对象是否齐全。",
+    "file": "docs/learning/labs/multicore.c",
+    "start": "while (rte_ring_dequeue(lab->tx[1][queue], &object) != 0) {",
+    "end": "rte_pktmbuf_free(m);"
+  },
+  {
+    "id": "mc31-base-queue",
+    "title": "两个队列都是收 3、发 2、规则丢 1",
+    "summary": "分别查询两个 worker 的端口统计",
+    "symbol": "verify_stopped()",
+    "detail": "队列 0 收 A、C、D，丢 C。队列 1 收 B、E、F，丢 E。两次查询都覆盖所有网口，避免把入口 RX 和出口 TX 漏掉。",
+    "file": "docs/learning/labs/multicore.c",
+    "start": "assert(dppd_runtime_stats_query(rt, DPPD_STATS_ALL, q, &stats) == 0);",
+    "end": "assert(stats.policy_drops == 1 && stats.tx_drops == 0);"
+  },
+  {
+    "id": "mc31-base-total",
+    "title": "从三个方向核对同一组结果",
+    "summary": "收发汇总、规则命中、池中可用对象",
+    "symbol": "verify_stopped()",
+    "detail": "6 个输入包中 4 个转发、2 个规则丢弃。两个命中包每个 64 字节，规则计数应为 2 次、128 字节。池中可用对象应恢复到 1024 个。",
+    "file": "docs/learning/labs/multicore.c",
+    "start": "dppd_runtime_stats_read(rt, &stats);",
+    "end": "assert(rte_mempool_avail_count(lab->pool) == POOL_SIZE);"
+  },
+  {
+    "id": "mc31-base-repeat",
+    "title": "独立运行时重复核对同一条顺序",
+    "summary": "两条队列的实际输出、回收顺序和最终数字",
+    "symbol": "run()",
+    "detail": "每次运行都核对 B 等待、D 出环、B 恢复三个时刻。这里刻意控制了执行顺序，适合验证并发行为，不适合当成吞吐量数据。",
+    "file": "docs/learning/labs/run_multicore.py",
+    "start": "f\"old q0=A q1=B_pending held_lcore={match[2]} retired=0\",",
+    "end": "raise SystemExit(f\"run={iteration} 记录与预期不符\\n{result.stdout}\")"
+  },
+  {
+    "id": "mc31-base-log",
+    "title": "把预期和五次运行记录对上",
+    "summary": "B 暂停时队列 1 还没有提交本批统计",
+    "symbol": "multicore-results.txt",
+    "detail": "看首轮记录的 paused、new 和 resumed。队列 1 暂时显示 0 收 0 发时，另一个 worker 已完成三包处理。旧表从待回收变为已回收时，两名 worker 都还在运行。末尾记录五次独立检查的结果。",
+    "file": "docs/learning/labs/multicore-results.txt",
+    "start": "running=2 main=0 q0_lcore=1 q1_lcore=2",
+    "end": "run=5 verified"
+  },
+  {
+    "id": "mc31-base-next",
+    "title": "下一章从这份汇总数开始",
+    "summary": "先读每个 worker，再累加到 total",
+    "symbol": "dppd_runtime_stats_read()",
+    "detail": "本轮六个包可以核对去向。要比较性能，还得固定流量和配置，记录两次采样之间的收发增量与经过时间，再一次只改一个条件。",
+    "file": "lib/runtime/runtime.c",
+    "start": "dppd_stats_read(&runtime->workers[i].stats, &values);",
+    "end": "dppd_stats_accumulate(total, &values);"
+  }
+]

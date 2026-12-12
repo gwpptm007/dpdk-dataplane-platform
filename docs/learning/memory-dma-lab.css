@@ -1,0 +1,154 @@
+#memory-dma-lab {
+  container-type: inline-size;
+  margin: 18px 0;
+  padding: clamp(9px, 2vw, 18px);
+  border: 1px solid #c7d8e8;
+  border-radius: 12px;
+  background: #f3f8fc;
+  color: #17314c;
+  font-size: 15px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+#memory-dma-lab :is(.md-title, .md-api, .md-meta div, .md-addr) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+#memory-dma-lab .md-title strong { font-size: 18px; }
+#memory-dma-lab .md-title span { color: var(--muted); font-size: 13px; }
+#memory-dma-lab [role="group"] {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin: 12px 0;
+}
+#memory-dma-lab button {
+  min-height: 40px;
+  padding: 4px;
+  font: inherit;
+  color: #244969;
+  border: 1px solid #acc6db;
+  border-radius: 7px;
+  background: white;
+  cursor: pointer;
+}
+#memory-dma-lab button:hover { border-color: var(--blue); }
+#memory-dma-lab button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+#memory-dma-lab button[aria-pressed="true"] {
+  border-color: var(--blue);
+  color: white;
+  background: var(--blue);
+}
+#memory-dma-lab .md-api {
+  border-radius: 8px;
+  padding: 9px 14px;
+  color: #dbedfd;
+  background: #17344e;
+}
+#memory-dma-lab .md-api a { color: white; }
+#memory-dma-lab .md-api code { font-size: 15px; }
+#memory-dma-lab .md-layout {
+  display: grid;
+  grid-template-columns: 214px minmax(0, 1fr);
+  gap: 10px;
+  margin: 10px 0;
+}
+#memory-dma-lab :is(.md-meta, .md-buffer, .md-return) {
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid #d1e0ee;
+  background: white;
+}
+#memory-dma-lab .md-meta div {
+  border-top: 1px solid #e2eaf3;
+  margin-top: 6px;
+  padding-top: 5px;
+  font-size: 14px;
+}
+#memory-dma-lab .md-meta div code { font-size: inherit; }
+#memory-dma-lab .md-ruler { position: relative; padding-top: 40px; }
+#memory-dma-lab .md-pointer {
+  position: absolute;
+  left: var(--start);
+  bottom: calc(100% - 30px);
+  transform: translateX(-50%);
+  font-size: 14px;
+  color: #0c6259;
+  white-space: nowrap;
+}
+#memory-dma-lab .md-pointer::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  border: 6px solid transparent;
+  border-top: 9px solid currentColor;
+}
+#memory-dma-lab .md-bar {
+  display: flex;
+  height: 52px;
+  border-radius: 6px;
+  overflow: hidden;
+  text-align: center;
+  font-size: 14px;
+}
+#memory-dma-lab .md-bar > div { display: grid; place-items: center; min-width: 0; }
+#memory-dma-lab .md-space { flex: 0 0 var(--start); background: #d7eaff; color: #174f82; }
+#memory-dma-lab .md-header { flex: 0 0 calc(50% - var(--start)); background: #ffd683; color: #693d04; }
+#memory-dma-lab .md-data { flex: 0 0 25%; color: white; background: #0e7166; }
+#memory-dma-lab .md-bar .md-tail {
+  flex: 1;
+  background: #e8eef5;
+  color: #465d76;
+  display: flex;
+  align-content: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  column-gap: 4px;
+  padding: 0 3px;
+}
+#memory-dma-lab .md-scale {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 12px;
+}
+#memory-dma-lab .md-scale :nth-child(2) { position: absolute; left: 75%; transform: translateX(-50%); }
+#memory-dma-lab .md-addr {
+  margin-top: 9px;
+  color: #15584f;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+#memory-dma-lab .md-return {
+  margin: 10px 0;
+  min-height: 180px;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  text-align: center;
+  gap: 8px;
+  color: #0c6259;
+}
+#memory-dma-lab .md-return strong { font-size: 18px; }
+@container (max-width: 825px) {
+  #memory-dma-lab .md-header span { display: none; }
+}
+@container (max-width: 640px) {
+  #memory-dma-lab .md-layout { grid-template-columns: 1fr; }
+  #memory-dma-lab .md-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 14px; }
+  #memory-dma-lab .md-meta b { grid-column: span 2; }
+  #memory-dma-lab :is(.md-meta, .md-buffer, .md-api) { padding: 8px 10px; }
+  #memory-dma-lab :is(.md-addr, .md-note, button, .md-api, .md-api code) { font-size: 14px; }
+}
+@container (max-width: 440px) {
+  #memory-dma-lab [role="group"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #memory-dma-lab :is(.md-bar, .md-meta div, .md-addr, .md-api code) { font-size: 13px; }
+  #memory-dma-lab .md-title strong { font-size: 16px; }
+  #memory-dma-lab .md-meta div { gap: 0 4px; }
+}

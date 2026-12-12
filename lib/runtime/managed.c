@@ -40,7 +40,7 @@ static int stop_managed_workers(struct dppd_runtime *runtime, struct dppd_flow_s
     return rc;
 }
 
-/** EAL 已发现端口后读取真实设备名和驱动，TAP 还要核对当前命名空间中的接口名 */
+/** 按启动参数中的端口号读取设备名和驱动，TAP 还要取 Linux 接口名，成功返回 0 */
 static int routing_bindings(const struct dppd_config *config, struct dppd_routing_binding *bindings)
 {
     memset(bindings, 0, DPPD_MAX_PORTS * sizeof(*bindings));
@@ -74,7 +74,7 @@ static int routing_bindings(const struct dppd_config *config, struct dppd_routin
  */
 int dppd_managed_run(const struct dppd_config *config, struct dppd_recovery_scope *scope)
 {
-    /** 注销失败时 EAL 仍持有 &runtime.devices，外层 main 清理 EAL 期间该地址也须有效。 */
+    /** 注销失败时 EAL 仍持有 &runtime.devices，该地址须保留到 main 清理 EAL */
     static struct dppd_runtime runtime;
     static atomic_flag in_use = ATOMIC_FLAG_INIT;
     struct dppd_flow_state *state = NULL;
@@ -114,7 +114,7 @@ int dppd_managed_run(const struct dppd_config *config, struct dppd_recovery_scop
         rc = -ENOTSUP;
         goto finish;
     }
-    /** 已保存的路由模式不能因为漏写启动参数而退回端口配对，否则同一配置会产生不同的报文路径 */
+    /** 文件已启用路由，漏传 --managed-routing 就拒绝启动，避免退回端口配对 */
     if (!config->managed_routing && dppd_flow_store_router(store) != NULL) {
         rc = -EINVAL;
         goto finish;
@@ -127,12 +127,12 @@ int dppd_managed_run(const struct dppd_config *config, struct dppd_recovery_scop
         if (rc != 0)
             goto finish;
     }
-    /** 先拿到配置写锁并恢复规则，再由与普通路径相同的 runtime_init 准备网口和队列 */
+    /** 核对网口 → 配置设备和队列 → 再次核对网口并检查源 MAC */
     rc = dppd_runtime_init(&runtime, config);
     if (rc != 0)
         goto finish;
     if (config->managed_routing) {
-        /** 设备配置可能改变接口状态，开放收包前再次核对身份并检查可用于三层改写的源 MAC */
+        /** 接口状态可能随设备配置改变，三层转发还需要有效的源 MAC */
         struct dppd_routing_binding bindings[DPPD_MAX_PORTS];
         rc = routing_bindings(config, bindings);
         for (uint16_t i = 0; rc == 0 && i < runtime.devices.nb_ports; ++i)

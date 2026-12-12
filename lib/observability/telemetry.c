@@ -129,7 +129,7 @@ static int parse_number(const char **cursor, uint64_t *value)
     return 0;
 }
 
-/** 只有拥有 control 的管理线程调用此函数，复制期间没有仓库写入者 */
+/** 管理线程汇总规则状态并复制已发布的规则，成功返回 0 */
 static int build_snapshot(const struct dppd_control_service *control, struct telemetry_rule *rows, uint32_t capacity,
     struct telemetry_rules *summary)
 {
@@ -137,10 +137,11 @@ static int build_snapshot(const struct dppd_control_service *control, struct tel
 
     memset(summary, 0, sizeof(*summary));
     dppd_control_rule_metrics(control, &summary->metrics);
-    /** 已完成历史随同一份规则镜像发布，查询线程不借用变化中的观察上下文 */
+    /** 查询线程只读本次复制的历史记录 */
     summary->history = control->observation.history;
     dppd_control_rule_latency(control, &summary->latency);
     dppd_control_persistence_status(control, &summary->persistence);
+    /** 重放失败时，已发布规则可能为 0，驱动仍有待清理的对象 */
     summary->generation = control->rules.generation;
     summary->count = control->rules.count;
     summary->recovery = control->recovery_state;
@@ -183,7 +184,7 @@ static int build_snapshot(const struct dppd_control_service *control, struct tel
     return 0;
 }
 
-/** 无参数查询，汇总所有 worker 的累计计数，读取期间持锁保护 runtime */
+/** /dppd/stats 返回所有 worker 的累计计数，锁保护 runtime 的生命周期，worker 仍可更新计数 */
 static int stats_callback(const char *command, const char *parameters, struct rte_tel_data *data)
 {
     struct dppd_stats_values stats;

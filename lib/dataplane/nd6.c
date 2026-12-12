@@ -223,7 +223,7 @@ static int transmit(struct dppd_nd6 *table, const struct local_address *owner, u
     return rc;
 }
 
-/** 这里只核对策略本身，实际端口存在性和 MAC 由创建容器时的设备绑定另行核对 */
+/** 校验 ND 可达时间和本机地址，同一网口的地址须互异且 VLAN 配置一致，通过返回 0 */
 int dppd_nd6_policy_validate(const struct dppd_nd6_policy *policy)
 {
     if (policy == NULL || policy->local_count > DPPD_ND6_LOCAL_LIMIT)

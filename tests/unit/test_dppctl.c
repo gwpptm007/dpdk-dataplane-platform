@@ -585,6 +585,37 @@ static void test_status_arguments(void)
     assert(build_request(2, args, &request) == -EINVAL);
 }
 
+/** 联合查询复用状态请求的参数字段，最大整数可作规则 ID，不能作显式版本 */
+static void test_inspect_arguments(void)
+{
+    struct dppd_management_request request;
+    char *args[] = {"rule-inspect", "20", "any", "extra"};
+    char *invalid[] = {"", "0", "-1", "+1", " 1", "1 ", "2x", "18446744073709551616"};
+
+    assert(build_request(2, args, &request) == 0);
+    assert(request.operation == DPPD_MANAGEMENT_RULE_INSPECT && !dppctl_json_supported(request.operation));
+    assert(request.payload.rule_status.rule_id == 20);
+    assert(request.payload.rule_status.expected_generation == DPPD_RULE_GENERATION_ANY);
+    assert(build_request(3, args, &request) == 0);
+    assert(request.payload.rule_status.expected_generation == DPPD_RULE_GENERATION_ANY);
+    args[1] = "18446744073709551615";
+    args[2] = "18446744073709551614";
+    assert(build_request(3, args, &request) == 0);
+    assert(request.payload.rule_status.rule_id == UINT64_MAX);
+    assert(request.payload.rule_status.expected_generation == UINT64_MAX - 1U);
+    assert(build_request(1, args, &request) == -EINVAL);
+    assert(build_request(4, args, &request) == -EINVAL);
+    args[2] = "18446744073709551615";
+    assert(build_request(3, args, &request) == -EINVAL);
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        args[1] = invalid[i];
+        assert(build_request(2, args, &request) == -EINVAL);
+        args[1] = "20";
+        args[2] = invalid[i];
+        assert(build_request(3, args, &request) == -EINVAL);
+    }
+}
+
 /** 失败历史允许零游标和零版本，最大整数只允许作游标，不能作为显式历史版本 */
 static void test_history_arguments(void)
 {
@@ -1016,6 +1047,7 @@ int main(void)
 
     test_decimal_arguments();
     test_status_arguments();
+    test_inspect_arguments();
     test_acl_arguments();
     test_routing_arguments();
     test_conntrack_policy_arguments();

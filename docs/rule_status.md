@@ -1,7 +1,28 @@
 # 规则安装状态与提交耗时
 
-2026-10-03 最初随 v11 实现，当前管理协议 v15。`dppd` 和 `dppctl` 必须一起更新，v14 及更旧客户端
-返回 `EPROTO`。磁盘规则快照仍为 v2，格式没有改变。
+`rule-status` 最初随 v11 实现。当前本机管理协议为 v34，客户端与服务端的协议版本和消息大小必须相同。
+
+## 同时查询执行位置和普通 COUNT
+
+普通管理服务支持 `rule-inspect RULE_ID [EXPECTED_GENERATION]`。省略版本或使用 `any` 时选择当前版本。指定版本须为非零十进制整数，最大值为 18446744073709551614。
+
+```bash
+./build/dppctl rule-inspect 20
+./build/dppctl rule-inspect 20 any
+./build/dppctl rule-inspect 20 1
+```
+
+以下示例来自规则 20 的两次安装。第 1 版有普通 COUNT，尚未命中。第 2 版去掉了 COUNT。
+
+```text
+rule-inspect rule=20 generation=1 port=0 backend=software count=yes hits=0 bytes=0
+rule-inspect rule=20 generation=2 port=0 backend=software count=no
+```
+
+- 服务端在一次请求内查安装记录，使用该记录的精确版本读取普通 COUNT。位置取自实际安装记录。worker 仍可更新计数，包数与字节数分别读取。
+- `count=no` 省略 `hits` 和 `bytes`。共享 COUNT 需用 `shared-count-query` 查询，不能把多条规则的汇总算给单条规则。
+- ID 不存在返回 `ENOENT`，版本过期返回 `ESTALE`。配置了普通 COUNT 但驱动没有提供完整数据时查询失败。失败时命令以非零状态退出，标准输出为空，错误写到标准错误。
+- 此命令提供文本输出。托管 flow 服务以及未实现该操作的普通 v34 服务返回 `ENOTSUP`。原有 `rule-status` 与 `count` 的参数和输出不变。
 
 ## 使用方法
 

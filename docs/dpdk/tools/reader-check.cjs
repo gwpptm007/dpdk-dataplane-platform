@@ -42,6 +42,22 @@ async function inspectLayout(page) {
   assert.deepEqual(result, {pageOverflow: false, duplicates: [], svgOverflow: []});
 }
 
+/** 三个槽位均已完成，核对交付的指针、驱动停下的位置及规则能否处理 B */
+async function inspectBurst(page, count) {
+  const states = await page.locator(".rx-slots li").evaluateAll(items => items.map(item => item.dataset.state));
+  assert.deepEqual(states, [
+    ["blocked", "waiting", "waiting"],
+    ["ready", "blocked", "waiting"],
+    ["ready", "ready", "blocked"],
+    ["ready", "ready", "ready"]
+  ][count]);
+  assert.deepEqual(await page.locator('.rx-slots [data-state="ready"] span').allTextContents(),
+    Array.from({length: count}, (_, index) => `已交付 → packets[${index}]`));
+  assert.equal(await page.locator("#rx-count").textContent(), `count = ${count}`);
+  assert.equal(await page.locator("#rx-packets").textContent(), `有效指针 [${["A", "B", "C"].slice(0, count).join(", ")}]`);
+  assert.match(await page.locator("#rx-rule").textContent(), count < 2 ? /还没检查 B/ : /对 B 执行 COUNT 和 DROP/);
+}
+
 async function main() {
   fs.mkdirSync(output, {recursive: true});
   const browser = await chromium.launch({headless: true, ...(browserPath ? {executablePath: browserPath} : {})});
@@ -91,6 +107,17 @@ async function main() {
     assert.equal(await page.locator("#step-counter").textContent(), "第 7 / 7 步");
     passed("全部展开与返回逐步模式、当前步骤保留、页面 ID 唯一");
 
+    await inspectBurst(page, 1);
+    await page.locator(".rx-stock input:checked").focus();
+    await page.keyboard.press("ArrowLeft");
+    await inspectBurst(page, 0);
+    for (const count of [2, 3, 1]) {
+      await page.locator(`.rx-stock input[value="${count}"]`).check();
+      await inspectBurst(page, count);
+    }
+    await page.locator("#three-packets").screenshot({path: path.join(output, "rx-burst.png")});
+    passed("三包交付的四种替补余量、规则 20 处理范围及键盘切换");
+
     const answer = page.locator("#self-check details").first();
     await answer.locator("summary").focus();
     await page.keyboard.press("Space");
@@ -123,9 +150,12 @@ async function main() {
       if (url.protocol !== "file:") continue;
       const target = fileURLToPath(url);
       assert.ok(fs.existsSync(target), `缺失本地目标：${link.url}`);
-      if (target === reader && url.hash) {
+      if (url.hash && target.endsWith(".html")) {
         const id = decodeURIComponent(url.hash.slice(1));
-        assert.ok(await page.evaluate(value => Boolean(document.getElementById(value)), id), `缺失锚点：${id}`);
+        const exists = target === reader
+          ? await page.evaluate(value => Boolean(document.getElementById(value)), id)
+          : fs.readFileSync(target, "utf8").includes(`id="${id}"`);
+        assert.ok(exists, `缺失锚点：${link.url}`);
       }
     }
     passed("本地链接、资源和章节锚点");
@@ -138,6 +168,10 @@ async function main() {
       await page.locator("#step-tabs button").nth(4).click();
       await inspectLayout(page);
       await page.locator("#walkthrough .lab").screenshot({path: path.join(output, `mobile-step-${width}.png`)});
+      await page.locator('.rx-stock input[value="3"]').check();
+      await inspectBurst(page, 3);
+      await inspectLayout(page);
+      await page.locator("#three-packets").screenshot({path: path.join(output, `mobile-rx-burst-${width}.png`)});
     }
     passed("390px 与 320px 手机布局、图示横向滚动、页面不横向溢出");
 
@@ -154,6 +188,7 @@ async function main() {
     await plainPage.goto(pathToFileURL(reader).href);
     assert.ok(await plainPage.locator("#question").isVisible());
     assert.match(await plainPage.locator("noscript").textContent(), /准备缓冲/);
+    await inspectBurst(plainPage, 1);
     passed("禁用脚本后正文与接收因果链仍可阅读");
     assert.deepEqual(errors, []);
     assert.deepEqual(requests, []);

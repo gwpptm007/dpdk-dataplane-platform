@@ -60,12 +60,10 @@ static const uint8_t snapshot_magic[8] = {
 };
 
 /**
- * 将 rule 编码到调用方提供的 output，match_size 和 action_size 指定当前格式的槽位宽度
- * output 至少容纳 40 + 8 × match_size + 8 × action_size 字节，成功返回 0，规则或格式不支持返回 -EINVAL
- *
- * 一条记录：[基础字段 40 字节][匹配槽 0..7][动作槽 0..7]
- * v2 示例：40 + 8 × 20 + 8 × 8 = 264 字节，未使用的槽和保留字节清零
- * 逐字段编码以固定偏移和字节序，不直接保存 C 结构体的内存布局
+ * 按指定宽度逐字段编码规则，成功返回 0，规则或格式不支持返回 -EINVAL
+ * output 至少容纳 40 + 8 × match_size + 8 × action_size 字节
+ * v2 → 40 + 8 × 20 + 8 × 8  = 264 字节
+ * v5 → 40 + 8 × 68 + 8 × 24 = 776 字节
  */
 static int encode_rule(const struct dppd_rule *rule, uint8_t *output, uint32_t match_size, uint32_t action_size)
 {
@@ -86,17 +84,14 @@ static int encode_rule(const struct dppd_rule *rule, uint8_t *output, uint32_t m
     put_u16_le(output + 32, rule->nb_matches);
     put_u16_le(output + 34, rule->nb_actions);
     put_u16_le(output + 36, rule->install_port_id);
-    /** 以上偏移均从本条记录起点 output 计算，38..39 为保留字节，保持为零 */
+    /** output 从规则 ID 开始，偏移 38～39 的两个保留字节保持为零 */
 
     for (i = 0; i < rule->nb_matches; ++i) {
         const struct dppd_match *match = &rule->matches[i];
         uint8_t *encoded = output + DPPD_SNAPSHOT_RULE_HEADER_SIZE + i * match_size;
 
         put_u32_le(encoded, (uint32_t)match->type);
-        /**
-         * IP 地址和传输层端口已经按网络字节序存放，直接复制，不再转为小端
-         * 例如目的端口 9000 = 0x2328，保留字节 23 28；规则 ID 等普通整数使用 put_u*_le
-         */
+        /** IP 和端口保留网络字节序，例如 UDP 目的端口 9000 的两个字节是 23 28 */
         switch (match->type) {
         case DPPD_MATCH_ETH:
             break;
@@ -140,7 +135,7 @@ static int encode_rule(const struct dppd_rule *rule, uint8_t *output, uint32_t m
         }
     }
 
-    /** 动作区固定排在全部 8 个匹配槽后面，实际只用 3 个匹配槽时也不能提前 */
+    /** v5 即使只用了 3 个匹配项，首个动作仍从偏移 40 + 8 × 68 = 584 开始 */
     for (i = 0; i < rule->nb_actions; ++i) {
         const struct dppd_action *action = &rule->actions[i];
         uint8_t *encoded = output + DPPD_SNAPSHOT_RULE_HEADER_SIZE + DPPD_RULE_MAX_ITEMS * match_size + i * action_size;
@@ -209,12 +204,10 @@ static uint32_t encoded_match_size(enum dppd_match_type type)
     return 0;
 }
 
-/*
- * v1 与 v2 的 match/action 编码完全相同，只是 v1 缺少 install_port_id 和
- * 两字节保留位；v3 另将匹配槽扩展为完整 IPv6 地址与掩码
- * v4 沿用 v3 布局但才允许 AGE，避免把伪造降版的动作当成旧格式已有能力
- * v5 将动作槽扩展为 24 字节，保留位和未使用的字节必须保持为零
- * 将布局参数化可保证迁移读取与正常读取共享同一套 IR 校验
+/**
+ * 按调用方指定的布局还原规则，校验通过返回 0，记录无效返回 -EBADMSG
+ * v1 无安装端口 → v2 增加安装端口 → v3 扩展匹配项以容纳 IPv6
+ * v4 支持 AGE → v5 将每个动作扩展到 24 字节
  */
 static int decode_rule_layout(const uint8_t *input, struct dppd_rule *rule, uint32_t rule_header_size,
     bool contains_install_port, uint32_t match_size, bool supports_age, uint32_t action_size)
@@ -284,6 +277,7 @@ static int decode_rule_layout(const uint8_t *input, struct dppd_rule *rule, uint
             return -EBADMSG;
         }
         if (action_size == DPPD_SNAPSHOT_V5_ACTION_SIZE) {
+            /** 例如 UDP 匹配只用前 12 字节，剩余 56 字节必须为零 */
             uint32_t used = encoded_match_size(match->type);
             if (used == 0 || used > match_size || !bytes_zero(encoded + used, match_size - used))
                 return -EBADMSG;
@@ -337,6 +331,7 @@ static int decode_rule_layout(const uint8_t *input, struct dppd_rule *rule, uint
         if (extended && !bytes_zero(configuration + used, 16U - used))
             return -EBADMSG;
     }
+    /** 例如只用了 3 个匹配项和 3 个动作，两组各剩 5 个空位，内容必须全零 */
     if (action_size == DPPD_SNAPSHOT_V5_ACTION_SIZE &&
         (!bytes_zero(input + rule_header_size + rule->nb_matches * match_size,
              (DPPD_RULE_MAX_ITEMS - rule->nb_matches) * match_size) ||
@@ -751,6 +746,7 @@ static int decode_rule_v5(const uint8_t *input, struct dppd_rule *rule)
         DPPD_SNAPSHOT_V5_ACTION_SIZE);
 }
 
+/** 将单条规则按 v5 格式写入 output，成功返回 0，参数或规则无效返回 -EINVAL */
 int dppd_persistence_rule_encode(const struct dppd_rule *rule, uint8_t *output)
 {
     if (rule == NULL || output == NULL)
@@ -758,6 +754,7 @@ int dppd_persistence_rule_encode(const struct dppd_rule *rule, uint8_t *output)
     return encode_rule(rule, output, DPPD_SNAPSHOT_V3_MATCH_SIZE, DPPD_SNAPSHOT_V5_ACTION_SIZE);
 }
 
+/** 从 v5 记录还原 rule，成功返回 0，空指针返回 -EINVAL，记录无效返回 -EBADMSG */
 int dppd_persistence_rule_decode(const uint8_t *input, struct dppd_rule *rule)
 {
     if (input == NULL || rule == NULL)

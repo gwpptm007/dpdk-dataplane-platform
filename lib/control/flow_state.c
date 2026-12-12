@@ -21,6 +21,7 @@
 
 #define STATE_MAX_BYTES (32U * 1024U * 1024U)
 
+/** 按文件中的表键查找 tables 数组下标，找不到返回 -1 */
 static int table_index(const struct dppd_flow_state *state, uint64_t key)
 {
     for (uint32_t i = 0; i < state->table_count; ++i)
@@ -45,6 +46,10 @@ static bool shared_valid(const struct dppd_flow_state *state, const struct dppd_
     return true;
 }
 
+/**
+ * 校验整份配置，核对规则引用、资源容量、路由、可选策略和请求回执
+ * 校验通过返回 0，失败返回负错误码
+ */
 int dppd_flow_state_validate(const struct dppd_flow_state *state)
 {
     struct dppd_admission *probe = NULL;
@@ -82,6 +87,7 @@ int dppd_flow_state_validate(const struct dppd_flow_state *state)
             if (s->generation == state->counts[j].generation)
                 return -EINVAL;
     }
+    /** 先用模板自己的示例检查模板定义，再逐条核对引用它的规则 */
     for (uint32_t i = 0; i < state->table_count; ++i) {
         const struct dppd_flow_state_table *t = &state->tables[i];
         if (t->key == 0 || t->key == UINT64_MAX || (i != 0 && state->tables[i - 1U].key >= t->key) ||
@@ -95,6 +101,11 @@ int dppd_flow_state_validate(const struct dppd_flow_state *state)
     for (uint32_t i = 0; i < state->rule_count; ++i) {
         const struct dppd_flow_state_rule *entry = &state->rules[i];
         const struct dppd_rule *r = &entry->rule;
+        /**
+         * 例如 tables 的表键依次为 100、200
+         * 表键 200 → t = 1 → 用 tables[1].spec 核对规则
+         * 表键 999 → t = -1 → 返回 -EINVAL，跳过数组访问
+         */
         int t = table_index(state, entry->table_key);
         if (r->id == 0 || r->id == UINT64_MAX || r->generation == 0 || r->generation > state->revision ||
             r->install_port_id != c->port_id || (i != 0 && state->rules[i - 1U].rule.id >= r->id) ||
@@ -103,11 +114,17 @@ int dppd_flow_state_validate(const struct dppd_flow_state *state)
             (c->mode == DPPD_FLOW_STATE_SOFTWARE ? r->fallback != DPPD_FALLBACK_SOFTWARE_ONLY
                                                  : r->fallback == DPPD_FALLBACK_SOFTWARE_ONLY))
             return -EINVAL;
+        /**
+         * 例如两条规则分别使用表 200 和表 100，都提交到队列 0
+         * 按表统计 → 每张表各 1 条
+         * 按队列统计 → 队列 0 共 2 条
+         */
         ++table_flows[t];
         ++queue_flows[entry->queue];
         for (uint16_t a = 0; a < r->nb_actions; ++a) {
             required[DPPD_RESOURCE_COUNTER] += r->actions[a].type == DPPD_ACTION_COUNT;
             required[DPPD_RESOURCE_AGING_OBJECT] += r->actions[a].type == DPPD_ACTION_AGE;
+            /** 每次引用共享计数器，规则服务和队列各留一份，软件转发还要为统计留一份 */
             shared_refs +=
                 (c->mode == DPPD_FLOW_STATE_SOFTWARE ? 3U : 2U) * (r->actions[a].type == DPPD_ACTION_SHARED_COUNT);
         }
@@ -123,8 +140,14 @@ int dppd_flow_state_validate(const struct dppd_flow_state *state)
         state->rule_count;
     required[DPPD_RESOURCE_TEMPLATE_TABLE] = state->table_count;
     required[DPPD_RESOURCE_SHARED_ACTION] = state->shared_count;
+    /** 私有 COUNT 按规则计数，共享计数器按定义数计一次 */
     required[DPPD_RESOURCE_COUNTER] += state->shared_count;
     required[DPPD_RESOURCE_FLOW_QUEUE] = c->queue_count;
+    /**
+     * 本次重放 → 按已有规则数计算 inflight
+     * 预留凭据 → 按规则容量计算 recovery_window
+     * 两者都受队列深度和每批最多 64 条的限制
+     */
     uint64_t inflight = state->rule_count < 64 ? state->rule_count : 64;
     if (inflight > c->depth)
         inflight = c->depth;
@@ -132,10 +155,12 @@ int dppd_flow_state_validate(const struct dppd_flow_state *state)
     uint64_t recovery_window = c->rule_capacity < 64 ? c->rule_capacity : 64;
     if (recovery_window > c->depth)
         recovery_window = c->depth;
+    /** 每条规则在规则服务和提交队列中各占一份模板引用和一张资源凭据 */
     if (c->template_leases < 2U * c->rule_capacity || c->shared_leases < shared_refs ||
         c->admission.ticket_capacity <
             2U * c->rule_capacity + state->table_count + state->shared_count + c->queue_count + recovery_window)
         return -ENOSPC;
+    /** 每种资源都要同时满足全局和安装网口的限额，刚好用满仍可通过 */
     for (uint32_t k = 0; k < DPPD_RESOURCE_KIND_COUNT; ++k)
         if (required[k] > c->admission.limits[k] || required[k] > c->admission.ports[port].limits[k])
             return -ENOSPC;
@@ -143,6 +168,10 @@ int dppd_flow_state_validate(const struct dppd_flow_state *state)
         (required[DPPD_RESOURCE_COUNTER] > c->native_counters ||
             required[DPPD_RESOURCE_AGING_OBJECT] > c->native_aging))
         return -ENOSPC;
+    /**
+     * 文件带路由 → 确认软件模式 → 用保存的网口试建路由表 → 核对规则安装口
+     * 例如路由只从 9 和 11 发包，规则装在 7，绑定列表仍须包含 7
+     */
     if (state->routing != NULL) {
         if (c->mode != DPPD_FLOW_STATE_SOFTWARE)
             return -ENOTSUP;
@@ -155,6 +184,11 @@ int dppd_flow_state_validate(const struct dppd_flow_state *state)
         if (!present)
             return -EINVAL;
     }
+    /**
+     * 连接跟踪 → 核对 NAT 的内外网口
+     * ND 和 ARP → 核对每个本机地址所属的网口
+     * 每项策略可沿用旧版本，但 generation 不能超过整份配置的 revision
+     */
     rc = dppd_flow_conntrack_validate(state->conntrack, state->routing);
     if (rc != 0 || (state->conntrack != NULL && state->conntrack->generation > state->revision))
         return rc != 0 ? rc : -EINVAL;
@@ -164,6 +198,10 @@ int dppd_flow_state_validate(const struct dppd_flow_state *state)
     rc = dppd_flow_arp_validate(state->arp, state->routing);
     if (rc != 0 || (state->arp != NULL && state->arp->generation > state->revision))
         return rc != 0 ? rc : -EINVAL;
+    /**
+     * 先查配置是否齐全 → 例如有 ARP 替换回执，文件里就要有 ARP 配置块
+     * 再查回执本身 → 核对客户端序号、执行状态和重复请求
+     */
     if (state->requests != NULL)
         for (uint32_t i = 0; i < DPPD_REQUEST_RECEIPTS; ++i)
             if (state->requests->receipts[i].result.key.client != 0 &&
@@ -206,12 +244,17 @@ static uint64_t get(struct codec *c)
     return value;
 }
 
-/** 计算时把校验字段本身看作零，文件头和全部配置都一起参与，尾部损坏也不能漏掉 */
+/** 将校验字段按零处理，对整份状态文件计算 CRC32 */
 static uint32_t checksum(const uint8_t *data, size_t size)
 {
     return dppd_crc32_record(data, size, 24, 8);
 }
 
+/**
+ * 在当前偏移读写一条定长规则，空间不足返回 -EBADMSG，否则返回编解码结果
+ * writing 为真 → 把 rule 写入缓冲区
+ * writing 为假 → 从缓冲区还原 rule
+ */
 static int wire_rule(struct codec *c, struct dppd_rule *rule, bool writing)
 {
     if (c->offset > c->size || c->size - c->offset < DPPD_PERSISTENCE_RULE_BYTES)
@@ -420,6 +463,7 @@ static int wire_arp(struct codec *c, struct dppd_flow_arp_state *state, bool wri
     return c->error;
 }
 
+/** 将配置和规则编码为状态文件，成功时通过 output 和 size 返回缓冲区及实际长度 */
 static int encode(const struct dppd_flow_state *s, uint8_t **output, size_t *size)
 {
     size_t capacity = 4096U + DPPD_MAX_PORTS * 80U + s->shared_count * 32U +
@@ -484,6 +528,10 @@ static int encode(const struct dppd_flow_state *s, uint8_t **output, size_t *siz
     }
     put(&w, s->rule_count);
     put(&w, s->revision);
+    /**
+     * 每条记录占 792 字节，表键和提交队列号各占 8 字节
+     * 表键 → 队列号 → wire_rule 写入 776 字节 → 下一条记录
+     */
     for (uint32_t i = 0; i < s->rule_count; ++i) {
         struct dppd_rule rule = s->rules[i].rule;
         put(&w, s->rules[i].table_key);
@@ -496,6 +544,7 @@ static int encode(const struct dppd_flow_state *s, uint8_t **output, size_t *siz
     }
     if (s->routing != NULL) {
         w.error = wire_routing(&w, s->routing, true);
+        /** 可选段前写一个标记，0 跳过该段，1 表示后面紧跟这段数据 */
         if (s->nd6 != NULL || s->arp != NULL)
             put(&w, s->conntrack != NULL);
         if (s->conntrack != NULL && w.error == 0)
@@ -517,13 +566,18 @@ static int encode(const struct dppd_flow_state *s, uint8_t **output, size_t *siz
     *size = w.offset;
     memcpy(w.data, "DPPM4CFG", 8);
     w.offset = 8;
+    /**
+     * 文件格式由要保存的配置决定，规则整体版本另存为 revision
+     * 无路由 → 有请求记录用 v2，否则用 v1
+     * 有路由 → 优先选 ARP（v6），其次是 ND6（v5）、连接跟踪（v4），都没有用 v3
+     */
     put(&w, s->arp != NULL ? 6 : s->nd6 != NULL ? 5 : s->conntrack != NULL ? 4 : s->routing != NULL ? 3 : s->requests == NULL ? 1 : 2);
     put(&w, *size);
     put(&w, checksum(w.data, *size));
     *output = w.data;
     return 0;
 }
-
+/** 检查文件头 → 解码并检查配置 → 重新编码核对原字节 → 成功才交出状态 */
 static int decode(uint8_t *data, size_t size, struct dppd_flow_state **output)
 {
     struct codec r = {data, size, 8, 0};
@@ -601,12 +655,14 @@ static int decode(uint8_t *data, size_t size, struct dppd_flow_state **output)
             goto fail;
         }
     }
+    /** 重放时用 table_key 找到新建的表，按 queue 分批提交规则 */
     for (uint32_t i = 0; i < s->rule_count; ++i) {
         s->rules[i].table_key = get(&r);
         s->rules[i].queue = get(&r);
         if (wire_rule(&r, &s->rules[i].rule, false) != 0)
             goto fail;
     }
+    /** v1 到规则区结束，v2 紧跟请求记录，v3 起先读路由和策略，再读请求记录标记 */
     bool has_requests = version == 2;
     if (version >= 3) {
         s->routing = calloc(1, sizeof(*s->routing));
@@ -616,6 +672,12 @@ static int decode(uint8_t *data, size_t size, struct dppd_flow_state **output)
         }
         if (wire_routing(&r, s->routing, false) != 0)
             goto fail;
+        /**
+         * 路由之后，方括号内的策略按标记选读
+         * v4 → 连接跟踪
+         * v5 → [连接跟踪] → ND6
+         * v6 → [连接跟踪] → [ND6] → ARP
+         */
         bool has_conntrack = version == 4;
         if (version >= 5) {
             uint64_t present = get(&r);
@@ -673,13 +735,14 @@ static int decode(uint8_t *data, size_t size, struct dppd_flow_state **output)
     }
     if (r.error != 0 || r.offset != size)
         goto fail;
+    /** 整份配置校验失败时保留内存不足错误，其余统一报文件内容无效 */
     rc = dppd_flow_state_validate(s);
     if (rc != 0) {
         if (rc != -ENOMEM)
             rc = -EBADMSG;
         goto fail;
     }
-    /** 重新规范编码可同时拒绝窄整数截断、额外尾部及非零保留字段 */
+    /** 例如 mode 解码时丢掉了高位，重新编码就会和原文件不同 */
     uint8_t *canonical = NULL;
     size_t length;
     rc = encode(s, &canonical, &length);
@@ -728,7 +791,7 @@ static int io_all(int fd, uint8_t *data, size_t size, bool writing)
     }
     return 0;
 }
-
+/** 检查文件类型和大小，读入完整内容后交给 decode，失败返回负错误码 */
 int dppd_flow_state_load(const char *path, struct dppd_flow_state **output)
 {
     struct stat st;
@@ -781,7 +844,7 @@ int dppd_flow_state_path(const char *path, char **output)
     *output = strdup(joined);
     return *output == NULL ? -ENOMEM : 0;
 }
-
+/** 在独立的 .lock 文件上取独占锁，成功返回描述符，占用时返回 -EBUSY */
 int dppd_flow_state_lock(const char *path)
 {
     char name[PATH_MAX];
@@ -804,7 +867,7 @@ int dppd_flow_state_lock(const char *path)
     return fd;
 }
 
-/** 保存统一配置：写同目录临时文件 → fsync 文件 → rename → fsync 父目录，失败返回负错误码 */
+/** 核对 guard 对应的锁文件 → 写并同步临时文件 → rename → 同步父目录 */
 int dppd_flow_state_write(const char *path, int guard, const struct dppd_flow_state *state)
 {
     char name[PATH_MAX], temporary[PATH_MAX], parent[PATH_MAX];
@@ -852,7 +915,7 @@ int dppd_flow_state_write(const char *path, int guard, const struct dppd_flow_st
     if (close(fd) != 0 && rc == 0)
         rc = -errno;
     fd = -1;
-    /** rename 成功后新文件已可见，同步父目录后才确认替换已落盘 */
+    /** rename 只替换状态文件，写锁仍由 .lock 的描述符持有 */
     if (rc == 0 && rename(temporary, path) != 0)
         rc = -errno;
     if (rc != 0)

@@ -1,0 +1,502 @@
+[
+  {
+    "id": "iso22-entry-main",
+    "title": "重放时失败",
+    "summary": "接上 21.8 的启动位置",
+    "symbol": "run_startup_case()",
+    "detail": "上一章的新进程成功恢复两条规则。这里把重放故障放在 B，先往上找这份文件由谁保存。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "daemon, log = start(\"isolated.log\", \"replay-rollback\")",
+    "end": "wait_for(daemon, sock.exists, \"startup isolation management socket\")"
+  },
+  {
+    "id": "iso22-entry-file",
+    "title": "共用一个文件",
+    "summary": "三个进程使用同一份 state.bin",
+    "symbol": "run_startup_case()",
+    "detail": "测试只建一个临时目录。管理 socket 由各进程重新创建，文件路径始终相同，配置只要求一个 worker。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "with tempfile.TemporaryDirectory(prefix=\"dppd-replay-telemetry-\") as temporary:",
+    "end": "\"--rule-capacity\", \"4\", \"--control-socket\", str(sock), \"--state-path\", str(state)]"
+  },
+  {
+    "id": "iso22-entry-start",
+    "title": "每次都启动新进程",
+    "summary": "命令不变，切换模拟驱动场景",
+    "symbol": "start()",
+    "detail": "脚本每次调用 Popen 都得到一个新的 dppd。模拟驱动内的创建和删除计数也从零开始。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "def start(name, mode):",
+    "end": "return daemon, log"
+  },
+  {
+    "id": "iso22-entry-save",
+    "title": "A 保存原件",
+    "summary": "先创建 700 和 701",
+    "symbol": "apply-drop-batch",
+    "detail": "等 A 就绪后一次安装两条规则。保存文件原始字节，供 B 和 C 对照，随后正常停止 A。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "daemon, log = start(\"baseline.log\", \"create-rollback\")",
+    "end": "check(daemon.returncode == 0 and \"live-flows=0\" in log.read_text(), log.read_text())"
+  },
+  {
+    "id": "iso22-entry-fault",
+    "title": "B 使用场景 3",
+    "summary": "replay-rollback 对应 3",
+    "symbol": "mode()",
+    "detail": "同一个程序按环境变量选择故障。只有 B 使用重放故障，A 和 C 都只建两条，达不到场景 1 的第 4 次创建。",
+    "file": "tests/integration/flow_faults.c",
+    "start": "if (value != NULL && strcmp(value, \"create-rollback\") == 0)",
+    "end": "return 3;"
+  },
+  {
+    "id": "iso22-entry-last",
+    "title": "C 检查恢复",
+    "summary": "第三次启动由脚本发起",
+    "symbol": "run_startup_case()",
+    "detail": "先认清三次启动的顺序。接下来回到 B 的 main，看恢复究竟在哪一步失败。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "daemon, log = start(\"recovered.log\", \"create-rollback\")",
+    "end": "wait_for(daemon, lambda: fields(ctl(\"health\"))[\"ready\"] == \"yes\", \"recovered readiness\")"
+  },
+  {
+    "id": "iso22-restore-call",
+    "title": "主线程读入路径",
+    "summary": "从 state_path 开始",
+    "symbol": "main()",
+    "detail": "B 此时还没启动 worker。main 将命令行指定的快照路径交给控制层，等待整个恢复操作返回。",
+    "file": "app/dppd/main.c",
+    "start": "int restore_rc = dppd_control_persistence_restore(&control, config.state_path);",
+    "end": "int restore_rc = dppd_control_persistence_restore(&control, config.state_path);"
+  },
+  {
+    "id": "iso22-restore-track",
+    "title": "记一次恢复操作",
+    "summary": "两条规则属于同一次 restore",
+    "symbol": "dppd_control_persistence_restore()",
+    "detail": "begin_observed 和 finish_observed 包住整次恢复，因此失败记录里的 operations 是 1，rule_count 是 2。",
+    "file": "lib/control/control.c",
+    "start": "int dppd_control_persistence_restore(struct dppd_control_service *service, const char *path)",
+    "end": "return finish_observed(service, observed, rc);"
+  },
+  {
+    "id": "iso22-restore-load",
+    "title": "成功读到文件",
+    "summary": "B 不走文件缺失分支",
+    "symbol": "control_restore_impl()",
+    "detail": "A 已经留下完整快照。读取成功只说明文件可用，下一步还需要按原版本创建对象。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_persistence_load(path, &snapshot);",
+    "end": "if (rc == -ENOENT) {"
+  },
+  {
+    "id": "iso22-restore-run",
+    "title": "一次提交两条",
+    "summary": "snapshot.count 为 2",
+    "symbol": "control_restore_impl()",
+    "detail": "沿用快照里的两条规则建立事务，交给 dppd_transaction_run 顺序提交。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_transaction_init(&transaction, service->next_transaction_id++, items, snapshot.count);",
+    "end": "rc = dppd_transaction_run(&transaction, &backends);"
+  },
+  {
+    "id": "iso22-restore-create",
+    "title": "第二次创建失败",
+    "summary": "700 成功，701 返回空指针",
+    "symbol": "rte_flow_create()",
+    "detail": "本场景 selected 为 3。第 2 次进入创建函数时设置 EIO 并返回 NULL，701 没有得到句柄。",
+    "file": "tests/integration/flow_faults.c",
+    "start": "++creates;",
+    "end": "}"
+  },
+  {
+    "id": "iso22-restore-reverse",
+    "title": "倒序撤销",
+    "summary": "从失败的条目开始回退",
+    "symbol": "dppd_transaction_run()",
+    "detail": "i 为 1，已经尝试提交两条。代码中的 100 和 101 是通用示例，在本次测试中依次对应 700 和 701。",
+    "file": "lib/control/transaction.c",
+    "start": "rc = backend->commit(backend->context, item, item->backend_token);",
+    "end": "rollback_items(transaction, backends, i + 1U);"
+  },
+  {
+    "id": "iso22-restore-remove",
+    "title": "谁需要调用删除",
+    "summary": "701 归还空槽，700 先删句柄",
+    "symbol": "transaction_rollback()",
+    "detail": "701 没有留下句柄，直接归还槽位。700 已安装，只有 remove_object 成功后才能释放它的槽位。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "if (object == NULL || !object->occupied)",
+    "end": "return rc;"
+  },
+  {
+    "id": "iso22-restore-fail",
+    "title": "第一次删除失败",
+    "summary": "自动撤销失败，保留 700",
+    "symbol": "rte_flow_destroy()",
+    "detail": "B 的 creates 为 2，destroys 为 1，返回 -EFAULT。它与前面创建 701 的 -EIO 是两个独立的错误。",
+    "file": "tests/integration/flow_faults.c",
+    "start": "++destroys;",
+    "end": "return fail(error, EFAULT, \"injected replay destroy failure\");"
+  },
+  {
+    "id": "iso22-count-cleanup",
+    "title": "失败后跳到清理",
+    "summary": "跳过发布规则和绑定文件",
+    "symbol": "control_restore_impl()",
+    "detail": "rollback_code 记下驱动的 -EFAULT。控制层进入 RECONCILIATION_REQUIRED，向 main 返回 -EUCLEAN。",
+    "file": "lib/control/control.c",
+    "start": "* 例如 701 创建失败 → 撤销 700 也失败 → 留下 700 的句柄供重试",
+    "end": "goto cleanup;"
+  },
+  {
+    "id": "iso22-count-table",
+    "title": "规则表为何是空的",
+    "summary": "这一行 B 没有执行",
+    "symbol": "dppd_rule_repository_restore()",
+    "detail": "只有整批安装成功才把两条规则及集合版本 2 发布到内存。B 在这之前已经跳走。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_rule_repository_restore(&service->rules, snapshot.rules, snapshot.count, snapshot.repository_generation);",
+    "end": "dppd_rule_observation_fault(&service->observation, rc);"
+  },
+  {
+    "id": "iso22-count-path",
+    "title": "文件还在，路径未绑定",
+    "summary": "B 跳过持久化状态的更新",
+    "symbol": "control_restore_impl()",
+    "detail": "成功恢复才会记录路径和文件版本。B 没有执行这一段，仍能在原目录中找到 A 保存的文件。",
+    "file": "lib/control/control.c",
+    "start": "service->persistence_path = path_copy;",
+    "end": "service->persistence_last_error = 0;"
+  },
+  {
+    "id": "iso22-count-enabled",
+    "title": "未启用指什么",
+    "summary": "enabled 检查本进程的路径",
+    "symbol": "dppd_control_persistence_status()",
+    "detail": "路径指针为空，所以 B 报告未启用，两个版本都是 0。磁盘内容要另外比较。",
+    "file": "lib/control/control.c",
+    "start": "status->enabled = service->persistence_path != NULL;",
+    "end": "status->last_error = service->persistence_last_error;"
+  },
+  {
+    "id": "iso22-count-object",
+    "title": "同一条 700 查两遍",
+    "summary": "按 ID 找不到，按版本能查到句柄",
+    "symbol": "check_isolation()",
+    "detail": "实验先查内存规则表，再查驱动对象。第一次重试前能找到 700/1，始终找不到 701/2。",
+    "file": "docs/learning/labs/recovery_replay.c",
+    "start": "assert(dppd_rule_repository_get(&control->rules, 700, &rule) == -ENOENT);",
+    "end": "assert(dppd_rte_flow_backend_find_version(&control->rte_flow, 701, 2) == NULL);"
+  },
+  {
+    "id": "iso22-loop-gate",
+    "title": "为什么保留进程",
+    "summary": "错误码和状态都要符合",
+    "symbol": "main()",
+    "detail": "普通恢复错误直接清理退出。B 同时满足 -EUCLEAN 和需要清理这两个条件，因此进入隔离。",
+    "file": "app/dppd/main.c",
+    "start": "if (restore_rc != -EUCLEAN || control.recovery_state != DPPD_CONTROL_RECOVERY_RECONCILIATION_REQUIRED) {",
+    "end": "config.state_path);"
+  },
+  {
+    "id": "iso22-loop-open",
+    "title": "开放管理入口",
+    "summary": "先启 socket，再注册遥测",
+    "symbol": "main()",
+    "detail": "管理入口用来接收查询和清理命令。此处还没有调用 dppd_runtime_start，socket 文件存在也不能证明能收包。",
+    "file": "app/dppd/main.c",
+    "start": "if (dppd_management_start(&management, &control, &runtime.devices, &runtime, config.control_socket) != 0) {",
+    "end": "if (dppd_telemetry_register(&runtime, &control) != 0) {"
+  },
+  {
+    "id": "iso22-loop-branch",
+    "title": "进入隔离循环",
+    "summary": "主线程接管隔离期间的请求",
+    "symbol": "main()",
+    "detail": "沿 recovery_isolation 为真的分支进入循环。主线程继续监控设备，并定期处理管理请求。",
+    "file": "app/dppd/main.c",
+    "start": "recovery_isolation |= control.recovery_state != DPPD_CONTROL_RECOVERY_READY;",
+    "end": "while (!stop_signal) {"
+  },
+  {
+    "id": "iso22-loop-poll",
+    "title": "谁接收清理命令",
+    "summary": "主线程执行 management_poll",
+    "symbol": "dppd_management_poll()",
+    "detail": "这里的 poll 处理本机管理 socket。worker 的收包循环处理网口流量，两者有不同的入口。",
+    "file": "app/dppd/main.c",
+    "start": "fprintf(stderr, \"[dppd] device monitoring failed during recovery isolation\\n\");",
+    "end": "fprintf(stderr, \"[dppd] rule telemetry snapshot unavailable\\n\");"
+  },
+  {
+    "id": "iso22-loop-skip",
+    "title": "为什么没有启动 worker",
+    "summary": "退出隔离循环后直接清理",
+    "symbol": "main()",
+    "detail": "清零后 break 离开循环，接着 goto cleanup_telemetry。下方的 dppd_runtime_start 只会在没有进入隔离时执行。",
+    "file": "app/dppd/main.c",
+    "start": "fprintf(stderr, \"[dppd] residual flows cleared; exiting for clean snapshot replay\\n\");",
+    "end": "if (dppd_runtime_start(&runtime) != 0)"
+  },
+  {
+    "id": "iso22-loop-compare",
+    "title": "与在线故障对照",
+    "summary": "第 21 章需要停止已启动的线程",
+    "symbol": "main()",
+    "detail": "这里是在线更新失败路径。B 在启动阶段已经进入隔离，不会打印这条 workers stopped 日志。",
+    "file": "app/dppd/main.c",
+    "start": "if (!recovery_isolation) {",
+    "end": "fprintf(stderr, \"[dppd] rule recovery required; workers stopped\\n\");"
+  },
+  {
+    "id": "iso22-check-health",
+    "title": "先确认有响应",
+    "summary": "live=yes，ready=no，workers=0/1",
+    "symbol": "run_startup_case()",
+    "detail": "先等到 health 的回复，再发起遥测查询。检查两个未就绪原因，确认没有停机请求。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "reasons = set(health[\"reasons\"].split(\",\"))",
+    "end": "health[\"persisted-generation\"] == health[\"current-generation\"] == \"0\", str(health))"
+  },
+  {
+    "id": "iso22-check-workers",
+    "title": "0/1 从哪里来",
+    "summary": "运行数量与配置的队列数",
+    "symbol": "build_health()",
+    "detail": "一个队列对应一个预期 worker。逐个检查运行状态，B 没有任何 worker 在运行。",
+    "file": "lib/management/server.c",
+    "start": "output->workers_expected = runtime->config.nb_queues;",
+    "end": "output->blockers |= DPPD_HEALTH_WORKERS_NOT_RUNNING;"
+  },
+  {
+    "id": "iso22-check-summary",
+    "title": "分开数规则和对象",
+    "summary": "0 条规则，1 个驱动对象",
+    "symbol": "build_snapshot()",
+    "detail": "规则数取自已发布的规则表，网卡对象数来自驱动槽位。主线程同时复制持久化状态和最近的清理错误。",
+    "file": "lib/observability/telemetry.c",
+    "start": "dppd_control_persistence_status(control, &summary->persistence);",
+    "end": "summary->software_objects = dppd_software_backend_count(&control->software);"
+  },
+  {
+    "id": "iso22-check-detail",
+    "title": "解释查不到 700",
+    "summary": "查询只在已发布规则里搜索",
+    "symbol": "rule_callback()",
+    "detail": "本次上界 high 为 0，跳过二分查找，返回 -ENOENT。保留下来的句柄不会成为可查询的规则。",
+    "file": "lib/observability/telemetry.c",
+    "start": "high = active.summary.count;",
+    "end": "return -ENOENT;"
+  },
+  {
+    "id": "iso22-check-errors",
+    "title": "读懂三个错误",
+    "summary": "创建、撤销和最终响应",
+    "symbol": "/dppd/rule_failures",
+    "detail": "创建 701/2 的错误是 -EIO，撤销 700 的错误是 -EFAULT，对外返回 -EUCLEAN。失败记录里的 2 表示尝试恢复的批量大小。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "check(report[\"operations\"] == 1 and report[\"failed\"] == 1 and report[\"operation\"] == \"restore\",",
+    "end": "check(not report[\"last_applied\"] and report[\"rule_count\"] == 2, str(report))"
+  },
+  {
+    "id": "iso22-check-filter",
+    "title": "管理请求先分类",
+    "summary": "允许清理，阻止安装",
+    "symbol": "dppd_management_handle()",
+    "detail": "隔离期间只放行列出的操作。新增 702 在分发前就返回 -EUCLEAN，规则安装函数没有机会执行。",
+    "file": "lib/management/server.c",
+    "start": "if (control->recovery_state != DPPD_CONTROL_RECOVERY_READY &&",
+    "end": "return 0;"
+  },
+  {
+    "id": "iso22-check-block",
+    "title": "核对拒绝写入的结果",
+    "summary": "指标、文件、失败历史均未变",
+    "symbol": "run_startup_case()",
+    "detail": "测试发起一次 apply-drop 702，再比较失败指标、快照和历史。它没有覆盖首次恢复失败的原因。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "ctl(\"apply-drop\", 702, 0, 0, error=errno.EUCLEAN)",
+    "end": "check(read_history(ctl, telemetry) == failures, \"startup isolation write changed history\")"
+  },
+  {
+    "id": "iso22-retry-request",
+    "title": "清理命令怎样返回",
+    "summary": "重试完成后立即复制状态",
+    "symbol": "dppd_management_handle()",
+    "detail": "reconcile-status 只读状态。reconcile-retry 调用清理函数，随后把对象数和恢复状态一起放进响应。",
+    "file": "lib/management/server.c",
+    "start": "case DPPD_MANAGEMENT_RECOVERY_RETRY:",
+    "end": "dppd_control_recovery_status(control, &response->payload.recovery);"
+  },
+  {
+    "id": "iso22-retry-scan",
+    "title": "从哪里找到 700",
+    "summary": "遍历驱动的已占用槽位",
+    "symbol": "dppd_rte_flow_backend_reconcile()",
+    "detail": "规则表为空，仍需扫描驱动槽位。700 的删除失败时不释放槽位，下次重试还能找到它。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "* 未提交的规则也可能留下网卡句柄，因此扫描全部已占用槽位",
+    "end": "rc = release_object(backend, object);"
+  },
+  {
+    "id": "iso22-retry-state",
+    "title": "何时允许退出",
+    "summary": "错误码与剩余对象数都要为 0",
+    "symbol": "control_reconcile_impl()",
+    "detail": "删除出错或仍有对象时返回 -EUCLEAN。清理干净才清零 last_error，并设置 RESTART_REQUIRED。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_rte_flow_backend_reconcile(&service->rte_flow, &residual_objects);",
+    "end": "return 0;"
+  },
+  {
+    "id": "iso22-retry-first",
+    "title": "首次重试仍失败",
+    "summary": "这是驱动第 2 次删除",
+    "symbol": "run_startup_case()",
+    "detail": "第一次删除发生在自动撤销。首次手动重试仍留下 1 个句柄，并新增清理失败记录，原始记录保留。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "telemetry.wait(lambda: telemetry.query(\"/dppd/rule_failures\")[\"operations\"] == 2)",
+    "end": "check_history_last(records[1], report)"
+  },
+  {
+    "id": "iso22-retry-second",
+    "title": "再次重试成功",
+    "summary": "第 3 次删除才成功",
+    "symbol": "run_startup_case()",
+    "detail": "直接检查此次响应中的 restart-required 和对象数 0。随后等待 B 退出，检查文件、socket 和隔离日志。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "check_recovery(fields(ctl(\"reconcile-retry\")), \"restart-required\", 0, 0)",
+    "end": "check(\"live-flows=0\" in log.read_text(), \"startup isolation leaked handles\")"
+  },
+  {
+    "id": "iso22-retry-proof",
+    "title": "清理完成仍返回 1",
+    "summary": "实验中的 B 没有恢复业务",
+    "symbol": "实验结果",
+    "detail": "这里是控制层实验记录。最后一次清理返回 0，进程按实验约定退出，文件字节未变。",
+    "file": "docs/learning/labs/startup-isolation-results.txt",
+    "start": "remove #3 id=700 version=1 rc=0",
+    "end": "exit=1 live=0 snapshot=unchanged"
+  },
+  {
+    "id": "iso22-resume-ok",
+    "title": "C 再次读取原文件",
+    "summary": "重新安装两个版本",
+    "symbol": "实验结果",
+    "detail": "新进程从第一次创建开始计数。700/1 和 701/2 都返回成功，集合版本为 2，失败历史为 0。",
+    "file": "docs/learning/labs/startup-isolation-results.txt",
+    "start": "process=recovered mode=create-rollback",
+    "end": "state=READY records=2 live=2 history=0 rte_flow_commits=2"
+  },
+  {
+    "id": "iso22-resume-ready",
+    "title": "服务是否可用",
+    "summary": "等到 ready=yes 再核对 worker",
+    "symbol": "run_startup_case()",
+    "detail": "Linux 集成测试期望 C 的一个 worker 正在运行，持久化已启用，内存和持久化版本都是 2。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "wait_for(daemon, lambda: fields(ctl(\"health\"))[\"ready\"] == \"yes\", \"recovered readiness\")",
+    "end": "check_recovery(fields(ctl(\"reconcile-status\")), \"ready\", 2, 0)"
+  },
+  {
+    "id": "iso22-resume-count",
+    "title": "就绪时为何还有两个对象",
+    "summary": "数量要和状态一起读",
+    "symbol": "dppd_control_recovery_status()",
+    "detail": "这里计算当前持有的规则和共享计数对象。B 隔离时的 1 个待清理，C 就绪时的 2 个用于正常工作。",
+    "file": "lib/control/control.c",
+    "start": "status->state = service->recovery_state;",
+    "end": "status->last_error = service->recovery_last_error;"
+  },
+  {
+    "id": "iso22-resume-version",
+    "title": "核对两条规则的具体内容",
+    "summary": "版本和优先级都必须相同",
+    "symbol": "run_startup_case()",
+    "detail": "针对 700 和 701 逐条读取版本，优先级均为 0。最后还要核对原文件字节。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "for rule_id, version in [(700, 1), (701, 2)]:",
+    "end": "\"successful restart changed original snapshot\")"
+  },
+  {
+    "id": "iso22-resume-history",
+    "title": "新进程从头统计",
+    "summary": "一次恢复，两次成功提交",
+    "symbol": "run_startup_case()",
+    "detail": "检查 C 的恢复操作数、成功安装次数和历史版本。B 的两条失败历史不会出现在 C 中。",
+    "file": "tests/integration/recovery_isolation.py",
+    "start": "check(fields(ctl(\"rule-metrics\"))[\"operations\"] == \"1\", \"restart reused failed epoch\")",
+    "end": "check(read_history(ctl, restarted)[\"revision\"] == 0, \"recovered process reused history\")"
+  },
+  {
+    "id": "iso22-lab-phases",
+    "title": "本机复跑实验",
+    "summary": "三个独立的控制层进程",
+    "symbol": "run_startup_isolation.py",
+    "detail": "Windows 的实验只运行控制层和模拟驱动。三个进程预期退出码依次为 0、1、0。",
+    "file": "docs/learning/labs/run_startup_isolation.py",
+    "start": "phases = [",
+    "end": "]"
+  },
+  {
+    "id": "iso22-lab-snapshot",
+    "title": "保留 A 的原始字节",
+    "summary": "每个进程结束都检查文件",
+    "symbol": "run()",
+    "detail": "脚本共用临时路径并逐字节核对快照，同时要求每次退出时模拟驱动都没有遗留句柄。",
+    "file": "docs/learning/labs/run_startup_isolation.py",
+    "start": "for phase, fault, expected in phases:",
+    "end": "raise RuntimeError(f\"{phase} 的状态文件与首次保存的副本不一致\")"
+  },
+  {
+    "id": "iso22-lab-phaserc",
+    "title": "检查控制层返回值",
+    "summary": "只有 B 预期恢复失败",
+    "symbol": "run_startup()",
+    "detail": "A 负责保存，B 负责验证隔离，C 只恢复。进程退出码由实验程序给定，不能替代 Linux 的退出测试。",
+    "file": "docs/learning/labs/recovery_replay.c",
+    "start": "bool isolated = strcmp(phase, \"isolated\") == 0;",
+    "end": "return isolated ? EXIT_FAILURE : EXIT_SUCCESS;"
+  },
+  {
+    "id": "iso22-lab-block",
+    "title": "直接调用控制接口",
+    "summary": "在隔离状态下尝试创建共享计数器",
+    "symbol": "fail_replay()",
+    "detail": "这项实验检查控制层拒绝写入。Linux 集成测试另用 apply-drop 702 检查管理入口。",
+    "file": "docs/learning/labs/recovery_replay.c",
+    "start": "const struct dppd_shared_count_spec spec = {.id = 1, .domain = DPPD_RULE_DOMAIN_INGRESS};",
+    "end": "printf(\"control shared_count_create rc=%s\\n\", error_name(rc));"
+  },
+  {
+    "id": "iso22-lab-twice",
+    "title": "跟踪删除次数",
+    "summary": "两次重试，三次删除",
+    "symbol": "fail_replay()",
+    "detail": "两次重试结束时 destroys 分别为 2、3。残留从 1 减为 0，历史中的两次失败仍然可查。",
+    "file": "docs/learning/labs/recovery_replay.c",
+    "start": "printf(\"control shared_count_create rc=%s\\n\", error_name(rc));",
+    "end": "check_isolation(control, 0, 2);"
+  },
+  {
+    "id": "iso22-lab-history",
+    "title": "保留第一条失败",
+    "summary": "第二条记录只说明清理失败",
+    "symbol": "check_history()",
+    "detail": "第一条记录包含 701 的创建错误和 700 的撤销错误。首次重试的 -EFAULT 作为新记录追加。",
+    "file": "docs/learning/labs/recovery_replay.c",
+    "start": "static void check_history(struct dppd_control_service *control, unsigned int failures)",
+    "end": "assert(retry->cause_code == -EFAULT && retry->response_code == -EUCLEAN);"
+  },
+  {
+    "id": "iso22-lab-next",
+    "title": "如果旧进程已经消失",
+    "summary": "下一阶段跟踪共享计数器 900",
+    "symbol": "m3_shared_recovery.py",
+    "detail": "本章由 B 自己清理残留。下一个场景中进程意外退出，观察恢复记录怎样影响再次启动。",
+    "file": "tests/integration/m3_shared_recovery.py",
+    "start": "daemon = start(\"crashed.log\")",
+    "end": "blocked_restart(\"crash-restart-blocked.log\")"
+  }
+]

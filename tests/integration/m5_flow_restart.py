@@ -37,6 +37,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="dppd-m5-restart-") as directory:
             state = Path(directory) / "state"
             digest = None
+            # 两轮各启动一个 EAL 进程，共用磁盘上的 state 文件
             for stage in ("before", "after"):
                 command = [str(executable), f"--lcores=0@{cpus[0]},1@{cpus[1]}", "--main-lcore=0", "--no-huge",
                            "--no-pci", "--no-shconf", "-m", "64", "--no-telemetry",

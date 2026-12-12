@@ -8,7 +8,10 @@
 #define DPPD_FLOW_TEMPLATE_LIMIT 64U
 #define DPPD_FLOW_TEMPLATE_LEASE_LIMIT 65536U
 
-/** 示例给出层次、掩码和固定动作，匹配值可变，置位的动作参数也可变 */
+/**
+ * example 定义匹配项、掩码和动作顺序，capacity 限制表内规则数
+ * dynamic_actions 的第 i 位为 1 时，允许修改 actions[i] 的参数，动作类型仍须相同
+ */
 struct dppd_flow_template_spec {
     struct dppd_rule example;
     uint32_t capacity, dynamic_actions;

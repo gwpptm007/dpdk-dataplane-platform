@@ -1,0 +1,100 @@
+#replay-lab {
+  container-type: inline-size;
+  margin: 18px 0;
+  padding: clamp(10px, 2vw, 18px);
+  font-size: 15px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+  border-radius: 10px;
+  border: 1px solid #c6d7e8;
+  background: #f4f8fc;
+}
+#replay-lab .rp-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  justify-content: space-between;
+  align-items: baseline;
+  color: #536579;
+  font-size: 13px;
+}
+#replay-lab .rp-heading strong { color: #16283a; font-size: 17px; }
+#replay-lab .rp-modes, #replay-lab .rp-steps { display: flex; gap: 6px; margin: 12px 0; }
+#replay-lab label {
+  flex: 1;
+  position: relative;
+  text-align: center;
+  color: #254b72;
+  line-height: 1.4;
+  text-wrap: balance;
+}
+#replay-lab input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+#replay-lab label:has(:focus-visible) { outline: 2px solid #185cab; outline-offset: 2px; }
+#replay-lab .rp-modes label {
+  padding: 9px 4px;
+  border-radius: 6px;
+  border: 1px solid #aabfd1;
+  background: white;
+}
+#replay-lab .rp-modes label:hover, #replay-lab .rp-steps label:hover span { border-color: #185cab; }
+#replay-lab .rp-modes label:has(:checked), #replay-lab .rp-steps label:has(:checked) span {
+  color: white;
+  background: #185cab;
+  border-color: #185cab;
+}
+#replay-lab .rp-steps { position: relative; margin-block: 16px; }
+#replay-lab .rp-steps::before {
+  content: "";
+  position: absolute;
+  inset: 13px 10% auto;
+  border-top: 2px solid #b9cee2;
+}
+#replay-lab .rp-steps span {
+  display: block;
+  width: 28px;
+  line-height: 24px;
+  margin: 0 auto 4px;
+  border-radius: 50%;
+  background: white;
+  border: 2px solid #b9cee2;
+  font-weight: 600;
+}
+#replay-lab .rp-steps label:has(:checked) { color: #185cab; font-weight: 700; }
+#replay-lab .rp-memory, #replay-lab .rp-file {
+  background: white;
+  border: 1px solid #c6d7e8;
+  padding: 12px;
+  border-radius: 6px;
+}
+#replay-lab .rp-objects, #replay-lab .rp-file {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin: 10px 0;
+}
+#replay-lab .rp-objects span, #replay-lab .rp-file span {
+  color: #23496f;
+  background: #e7f1fb;
+  padding: 3px 9px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+#replay-lab .rp-objects .rp-new { color: #913b0b; background: #ffefdf; }
+#replay-lab .rp-objects .rp-empty { color: #536579; background: #eff2f5; }
+#replay-lab .rp-file { background: #e3f7f0; border-color: #b7e2d4; color: #065748; }
+#replay-lab .rp-file span { background: white; color: inherit; }
+#replay-lab .rp-check { font-size: 14px; color: #465a70; }
+#replay-lab .rp-check strong { color: #1b3d60; margin-right: 4px; }
+@container (max-width: 520px) {
+  #replay-lab label, #replay-lab [role="status"] { font-size: 14px; }
+  #replay-lab .rp-file strong { flex-basis: 100%; }
+  #replay-lab .rp-objects, #replay-lab .rp-file { gap: 5px; }
+  #replay-lab .rp-memory, #replay-lab .rp-file { padding: 9px; }
+}
+@container (max-width: 385px) {
+  #replay-lab .rp-modes { flex-direction: column; }
+  #replay-lab .rp-steps { gap: 0; }
+  #replay-lab .rp-steps label { font-size: 13px; }
+  #replay-lab .rp-objects span, #replay-lab .rp-file span { font-size: 13px; padding-inline: 6px; }
+}

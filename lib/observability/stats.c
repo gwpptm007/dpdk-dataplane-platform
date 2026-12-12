@@ -1,6 +1,6 @@
 #include "dppd/stats.h"
 
-/** 按字段清单展开初始化、原子读写和临时汇总 */
+/** 每个计数独立读写，relaxed 保证单项操作的原子性，不负责同步其他字段 */
 #define STORE_ZERO(field) atomic_init(&stats->field, 0);
 #define ADD_FIELD(field) atomic_fetch_add_explicit(&stats->field, delta->field, memory_order_relaxed);
 #define READ_FIELD(field) values->field = atomic_load_explicit(&stats->field, memory_order_relaxed);
@@ -11,15 +11,15 @@ void dppd_stats_init(struct dppd_worker_stats *stats)
     DPPD_STATS_FIELDS(STORE_ZERO)
 }
 
-/** 将本批 delta 的各项增量原子累加到指定网口或 worker 的累计计数器，不清空 delta */
+/** 将本批增量加到网口或 worker 的累计值，每个字段做一次原子加，包括增量为 0 的字段 */
 void dppd_stats_add(struct dppd_worker_stats *stats, const struct dppd_stats_values *delta)
 {
     DPPD_STATS_FIELDS(ADD_FIELD)
 }
 
 /**
- * 将原子计数逐项复制到 values
- * 查询读 RX → worker 写入一批增量 → 查询读 TX，结果可能跨批
+ * 逐项读出计数写入 values，运行中可能读到不同批次的值
+ * 例如先更新 RX 再更新 TX，两个更新之间采样就会看到新 RX 和旧 TX
  */
 void dppd_stats_read(const struct dppd_worker_stats *stats, struct dppd_stats_values *values)
 {

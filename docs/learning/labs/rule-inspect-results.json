@@ -1,0 +1,56 @@
+{
+  "driver": "net_ring",
+  "cases": [
+    {
+      "name": "missing",
+      "command": "dppctl rule-inspect 20",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "dppctl: request failed: No such file or directory (-2)\n"
+    },
+    {
+      "name": "zero",
+      "command": "dppctl rule-inspect 20 1",
+      "exit": 0,
+      "stdout": "rule-inspect rule=20 generation=1 port=0 backend=software count=yes hits=0 bytes=0\n",
+      "stderr": ""
+    },
+    {
+      "name": "any",
+      "command": "dppctl rule-inspect 20 any",
+      "exit": 0,
+      "stdout": "rule-inspect rule=20 generation=1 port=0 backend=software count=yes hits=0 bytes=0\n",
+      "stderr": ""
+    },
+    {
+      "name": "stale",
+      "command": "dppctl rule-inspect 20 1",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "dppctl: request failed: Stale file handle (-116)\n"
+    },
+    {
+      "name": "disabled",
+      "command": "dppctl rule-inspect 20",
+      "exit": 0,
+      "stdout": "rule-inspect rule=20 generation=2 port=0 backend=software count=no\n",
+      "stderr": ""
+    },
+    {
+      "name": "exact",
+      "command": "dppctl rule-inspect 20 2",
+      "exit": 0,
+      "stdout": "rule-inspect rule=20 generation=2 port=0 backend=software count=no\n",
+      "stderr": ""
+    },
+    {
+      "name": "old-count",
+      "command": "dppctl count 20 2",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "dppctl: request failed: No data available (-61)\n"
+    }
+  ],
+  "concurrent_pairs": 12,
+  "final_generation": 14
+}

@@ -165,6 +165,7 @@ static bool empty_snat(const struct dppd_snat_config *nat)
         nat->last_port == 0 && nat->address_be == 0 && memcmp(nat->address6, zero, sizeof(zero)) == 0;
 }
 
+/** 校验会话容量、超时和 NAT 配置，容量为 0 时须清空超时和 NAT 规则，成功返回 0 */
 int dppd_conntrack_policy_validate(const struct dppd_conntrack_policy *policy)
 {
     if (policy == NULL || policy->capacity > 65536 || policy->dnat_count > DPPD_MAX_DNAT_RULES)

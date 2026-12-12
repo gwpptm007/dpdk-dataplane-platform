@@ -149,7 +149,7 @@ static int recovery_write_preflight(const struct dppd_control_service *service)
         : -EUCLEAN;
 }
 
-/** 创建只分配逻辑身份和真实共享对象，计数从零开始，不隐式创建任何引用规则 */
+/** 分配新版本并创建共享计数器，保存配置成功后通过 result 返回对象信息 */
 int dppd_control_shared_count_create(struct dppd_control_service *service, const struct dppd_shared_count_spec *spec,
     struct dppd_shared_count_info *result)
 {
@@ -172,6 +172,7 @@ int dppd_control_shared_count_create(struct dppd_control_service *service, const
         (!endpoint->has_switch_domain || endpoint->switch_domain_id == UINT16_MAX))
         return -ENOTSUP;
     struct dppd_shared_count_spec candidate = *spec;
+    /** 例如首次创建 900 得到版本 1 → 删除后集合版本为 2 → 再建 900 得到版本 3 */
     candidate.generation = service->shared_count_revision + 1U;
     struct dppd_flow_error error;
     rc = dppd_rte_flow_backend_shared_count_create(&service->rte_flow, &candidate, &error);
@@ -313,10 +314,8 @@ static int remove_actual_rule(struct dppd_control_service *service, uint64_t rul
 }
 
 /**
- * 重建批量操作中已经删掉的对象，保留原 ID、规则版本、安装口和执行位置
- * 规则记录留在集合中，创建事务可重新取得网卡句柄
- * count 为 0 时直接返回成功，其他情况由事务重建
- * 恢复失败时返回错误，由调用方决定是否进入隔离
+ * 按原版本和安装位置补回已删除的前 count 条规则
+ * 成功返回 0，失败记录未能恢复的规则 ID 并返回错误
  */
 static int restore_actual_rules(struct dppd_control_service *service, struct dppd_transaction_item *items,
     uint32_t count)
@@ -507,7 +506,11 @@ int dppd_control_persistence_attach(struct dppd_control_service *service, const 
     service->persistence_last_error = 0;
     return 0;
 }
-/** 从快照依次重建共享对象与规则，整批成功后发布原版本 */
+/**
+ * 从文件恢复规则和共享对象，保留每条规则的版本及集合版本
+ * 文件不存在 → 写入空快照，已有快照 → 重新规划并安装 → 恢复规则表
+ * 成功返回 0，撤销失败时保留待清理的对象并返回 -EUCLEAN
+ */
 static int control_restore_impl(struct dppd_control_service *service, const char *path)
 {
     struct dppd_persisted_snapshot snapshot;
@@ -568,7 +571,10 @@ static int control_restore_impl(struct dppd_control_service *service, const char
         }
     }
 
-    /** 按快照中的 ID 和版本先重建共享对象，后续规则才能绑定新的驱动句柄 */
+    /**
+     * 先重建共享计数器，再安装引用它的规则
+     * 例如快照中的 900/3 → 保留 ID 900 和版本 3 → 重新申请驱动句柄
+     */
     for (i = 0; i < snapshot.shared_count; ++i) {
         struct dppd_flow_error error;
         const struct dppd_endpoint *endpoint =
@@ -638,8 +644,8 @@ static int control_restore_impl(struct dppd_control_service *service, const char
             observe_transaction(service, &transaction);
             if (transaction.rollback_code != 0) {
                 /**
-                 * 规则撤销失败 → 保留残留句柄 → 进入恢复隔离
-                 * 普通写入暂停，待清理重试处理这些对象
+                 * 例如 701 创建失败 → 撤销 700 也失败 → 留下 700 的句柄供重试
+                 * 整批规则都未发布，原快照仍保留两条规则
                  */
                 service->recovery_state = DPPD_CONTROL_RECOVERY_RECONCILIATION_REQUIRED;
                 service->recovery_last_error = transaction.rollback_code;
@@ -650,6 +656,7 @@ static int control_restore_impl(struct dppd_control_service *service, const char
     }
 
     observe_batch(service, DPPD_RULE_STAGE_PUBLISH);
+    /** 新进程重新创建句柄，规则 700/1、701/2 和集合版本 2 都取自快照 */
     rc = dppd_rule_repository_restore(&service->rules, snapshot.rules, snapshot.count, snapshot.repository_generation);
     if (rc != 0) {
         dppd_rule_observation_fault(&service->observation, rc);
@@ -675,7 +682,7 @@ static int control_restore_impl(struct dppd_control_service *service, const char
             goto cleanup;
     }
 
-    /** 内存已采用快照中的规则集合版本，记录当前同步状态 */
+    /** 整批恢复成功才绑定文件路径，重放失败时本进程的持久化状态仍为未启用 */
     service->persistence_path = path_copy;
     path_copy = NULL;
     service->persisted_generation = snapshot.repository_generation;
@@ -751,8 +758,8 @@ void dppd_control_recovery_status(const struct dppd_control_service *service,
 }
 
 /**
- * 重试清理遗留的网卡规则及共享对象，清理失败时保留记录供下次重试
- * 全部清除后标记 RESTART_REQUIRED 并返回 0，不重装规则；失败返回负错误码
+ * 重试清理网卡规则和共享计数对象，清理失败返回 -EUCLEAN
+ * 全部清除 → 返回 0，等待重启加载配置 → 重复清理返回 -EALREADY
  */
 static int control_reconcile_impl(struct dppd_control_service *service)
 {
@@ -843,8 +850,8 @@ static int control_apply_impl(struct dppd_control_service *service, uint16_t ins
     rc = dppd_rule_repository_get(&service->rules, rule->id, &existing);
     if (rc == 0) {
         /**
-         * 相等比较包含安装端口、匹配条件和动作，不比较 generation
-         * 同内容重复提交直接成功，先于旧版本检查，不重复安装 不增加版本
+         * 先比内容，再检查预期版本，比较时忽略 generation
+         * 原样重发 UDP 9000 → 沿用原版本和计数，改成 UDP 9001 → 继续检查旧版本
          */
         if (dppd_rule_equal(&existing, &candidate)) {
             result->status = DPPD_RULE_UNCHANGED;
@@ -905,9 +912,9 @@ static int control_apply_impl(struct dppd_control_service *service, uint16_t ins
     result->transaction_id = service->next_transaction_id++;
     service->observation.context.transaction_id = result->transaction_id;
     /**
-     * transaction.items → 本地 item，nb_items = 1 表示本次只安装一条规则
-     * init 记录地址并重置进度，run 才调用所选规则安装函数执行校验、准备和提交
-     * 返回控制层，先更新规则记录
+     * 单条规则交给事务校验、准备和提交，网卡校验不通过时按安装策略分流
+     *   REQUIRE_HARDWARE → 保留驱动错误
+     *   PREFER_HARDWARE  → 未占用资源且 CPU 支持同一规则时，用软件方案重试
      */
     rc = dppd_transaction_init(&transaction, result->transaction_id, &item, 1);
     if (rc != 0)
@@ -917,8 +924,8 @@ static int control_apply_impl(struct dppd_control_service *service, uint16_t ins
         transaction.state == DPPD_TRANSACTION_FAILED && item.state == DPPD_TRANSACTION_ITEM_FAILED &&
         item.backend_token == 0 && dppd_software_backend_rule_supported(&candidate)) {
         /**
-         * 驱动校验失败，尚无资源凭据且软件支持 → 重新规划 → 用软件再跑一次事务
-         * 创建阶段出错 → 按原事务的回滚结果处理
+         * 沿用规则版本和事务编号，只更换执行方案
+         * 网卡创建失败已进入回滚，不能从这里改走软件
          */
         planner_context.hardware_available = false;
         planner_context.software_equivalent = true;
@@ -1022,7 +1029,7 @@ static int control_create_batch_impl(struct dppd_control_service *service,
         return rc;
     if (request_count > service->rules.capacity - dppd_rule_repository_count(&service->rules))
         return -ENOSPC;
-    /** 在探测或创建驱动对象前预留连续版本，不能分配 ANY 保留值或发生回绕 */
+    /** 整批规则需要连续版本，最大值留给 ANY */
     base_generation = dppd_rule_repository_generation(&service->rules);
     if (base_generation >= UINT64_MAX - request_count)
         return -EOVERFLOW;
@@ -1032,8 +1039,8 @@ static int control_create_batch_impl(struct dppd_control_service *service,
     if (items == NULL)
         return -ENOMEM;
     /**
-     * 先检查整批规则，再开始安装；硬件优先的规则在此询问驱动是否支持
-     * 任一条检查失败时，本批规则都还没有写入软件表或下发到网卡
+     * 先为整批规则生成计划，再进入事务
+     * 允许回退的规则可在此探测驱动，transfer 强制网卡执行，留到事务中统一校验
      */
     for (i = 0; i < request_count; ++i) {
         struct dppd_planner_context planner_context;
@@ -1043,7 +1050,7 @@ static int control_create_batch_impl(struct dppd_control_service *service,
         observe_rule(service, DPPD_RULE_STAGE_PREFLIGHT, &requests[i].rule, requests[i].install_port_id, NULL);
         service->observation.context.generation = requests[i].expected_generation;
         /**
-         * 此接口只允许新建，expected 必须为 0；更新旧规则需要另外保存和恢复旧版本
+         * expected_generation 针对单条规则，新建时为 0，与整个集合已有多少次变更无关
          */
         if (requests[i].rule.id == 0 || requests[i].expected_generation != 0) {
             rc = -ESTALE;
@@ -1063,8 +1070,8 @@ static int control_create_batch_impl(struct dppd_control_service *service,
 
         memset(&results[i], 0, sizeof(results[i]));
         items[i].rule = requests[i].rule;
-        /** 外层安装端口是本次请求的明确目标，覆盖规则内部字段以保持接口含义一致 */
         items[i].rule.install_port_id = requests[i].install_port_id;
+        /** 按请求顺序分配版本，例如集合版本 7 → 本批两条规则分别为 8 和 9 */
         items[i].rule.generation = base_generation + i + 1U;
         memset(&planner_context, 0, sizeof(planner_context));
         planner_context.topology = service->topology;
@@ -1080,8 +1087,8 @@ static int control_create_batch_impl(struct dppd_control_service *service,
             goto cleanup;
 
         /**
-         * 驱动不支持且软件支持时，将这一条改为软件执行，其他条目保持各自方案
-         * 此处尚未分配安装资源，创建或回滚阶段的错误不能走这个回退分支
+         * 优先网卡且 CPU 能等价处理 → 探测失败时只为这一条重新规划
+         * 创建或回滚失败时不能再切换执行方式
          */
         if (items[i].plan.backend == DPPD_PLAN_BACKEND_RTE_FLOW &&
             items[i].rule.fallback == DPPD_FALLBACK_PREFER_HARDWARE && planner_context.software_equivalent) {
@@ -1111,7 +1118,11 @@ static int control_create_batch_impl(struct dppd_control_service *service,
     rc = dppd_transaction_run(&transaction, &backends);
     if (rc != 0) {
         observe_transaction(service, &transaction);
-        /** 撤销也失败时可能仍有残留对象，记录恢复错误并封锁后续普通写入 */
+        /**
+         * 批量创建失败后，先看撤销结果
+         * 撤销成功或无需撤销 → 返回原错误
+         * 撤销失败 → 保存清理错误，暂停安装，向调用方返回 -EUCLEAN
+         */
         if (transaction.rollback_code != 0) {
             service->recovery_state = DPPD_CONTROL_RECOVERY_RECONCILIATION_REQUIRED;
             service->recovery_last_error = transaction.rollback_code;
@@ -1121,8 +1132,8 @@ static int control_create_batch_impl(struct dppd_control_service *service,
     }
 
     /**
-     * 登记结果应为 CREATED，版本应与规划时一致；异常时撤回本批记录并撤销实际规则安装
-     * 调用方先检查函数返回值，再读取 results，避免把已填好的前几项当成整批成功
+     * 登记成功 → 核对实际版本与预分配的版本一致
+     * 登记异常 → 逆序撤回本批记录，再撤销已安装的规则
      */
     for (i = 0; i < request_count; ++i) {
         struct dppd_rule_apply_result repository_result;
@@ -1395,6 +1406,7 @@ static int control_update_batch_impl(struct dppd_control_service *service,
             all_old_software = false;
         candidates[i] = requests[i].rule;
         candidates[i].install_port_id = requests[i].install_port_id;
+        /** 集合版本为 2 时，本批候选版本为 3、4，旧规则仍保留版本 1、2 */
         candidates[i].generation = base_generation + i + 1U;
         items[i].rule = candidates[i];
         /**
@@ -1501,6 +1513,10 @@ static int control_update_batch_impl(struct dppd_control_service *service,
             goto isolate;
         goto committed;
     }
+    /**
+     * 先装新版本，全部成功后才删旧版本
+     * 例：701/4 创建失败 → 撤销 700/3 也失败 → 旧两条和 700/3 都要清理
+     */
     rc = dppd_transaction_run(&transaction, &backends);
     if (rc != 0) {
         observe_transaction(service, &transaction);
@@ -1511,8 +1527,8 @@ static int control_update_batch_impl(struct dppd_control_service *service,
     }
 
     /**
-     * 全部新版本安装成功后再逐条删除旧版本，此时内存记录仍保留旧规则
-     * 删除下标 i 失败，意味着只有前 i 条旧对象已经删除，补偿只恢复这部分
+     * 删除第 i 项失败时，只有下标小于 i 的旧规则需要补回
+     * 例：700/1 删除成功 → 701/2 删除失败 → 撤销两个新版本 → 只补回 700/1
      */
     for (i = 0; i < request_count; ++i) {
         observe_rule(service, DPPD_RULE_STAGE_REMOVE, &old[i].rule, old[i].rule.install_port_id, &old[i].plan);
@@ -1523,10 +1539,7 @@ static int control_update_batch_impl(struct dppd_control_service *service,
             int restore_rc;
 
             dppd_rule_observation_fault(&service->observation, rc);
-            /**
-             * 撤销新版本 → 按原版本、原执行位置恢复已删除的旧规则，前一步失败也继续恢复
-             * 两步均成功时返回原始删除错误，否则进入恢复隔离
-             */
+            /** 即使撤销新版本失败，也要继续尝试补回旧规则 */
             rollback_rc = dppd_transaction_rollback_committed(&transaction, &backends);
             observe_transaction(service, &transaction);
             restore_rc = restore_actual_rules(service, old, i);
@@ -1570,8 +1583,8 @@ committed:
 
 isolate:
     /**
-     * 实际规则与内存记录无法保持一致时，拒绝普通写入，由主循环停止软件转发并处理恢复
-     * recovery_last_error 保存本次失败原因
+     * 更新中途无法恢复原状 → 暂停安装，交给主循环停止 worker
+     * 补偿失败时，故障记录保留最初的错误，recovery_last_error 保存补偿错误
      */
     dppd_rule_observation_fault(&service->observation, rc);
     service->recovery_state = DPPD_CONTROL_RECOVERY_RECONCILIATION_REQUIRED;
@@ -1629,8 +1642,8 @@ static int control_remove_impl(struct dppd_control_service *service, uint64_t ru
 }
 
 /**
- * 先以规则账本确定当前版本，再读取软件表与网卡规则的安装记录，不能仅凭 prefer 策略猜测实际位置
- * 缺失或重复安装都属于账本与实际对象失配，保留原状态并报告错误，由已有恢复流程处理
+ * 按当前规则版本核对安装位置，成功时 fallback 表示请求的策略，backend 表示实际执行位置
+ * 软件表与网卡都没有该版本，或两处都有 → 返回 -EUCLEAN
  */
 int dppd_control_rule_status(const struct dppd_control_service *service, uint64_t rule_id, uint64_t expected_generation,
     struct dppd_control_rule_status *result)
@@ -1676,7 +1689,7 @@ int dppd_control_rule_status(const struct dppd_control_service *service, uint64_
     dppd_control_persistence_status(service, &result->persistence);
     return 0;
 }
-/** 按规则 ID 和版本读取已登记规则的命中数与字节数，成功时填充 result */
+/** 按安装位置读取普通 COUNT，成功写回版本、累计包数与字节数，单看命中数无法区分 CPU 和网卡 */
 int dppd_control_query_count(struct dppd_control_service *service, uint64_t rule_id, uint64_t expected_generation,
     struct dppd_control_count_result *result)
 {
@@ -1691,15 +1704,18 @@ int dppd_control_query_count(struct dppd_control_service *service, uint64_t rule
     if (recovery_write_preflight(service) != 0)
         return -EUCLEAN;
 
-    /**
-     * 先读当前规则记录，再用 ID 和该条规则版本定位已安装对象
-     * 命令传 any 时也按读到的确切版本查找
-     */
     rc = dppd_rule_repository_get(&service->rules, rule_id, &rule);
     if (rc != 0)
         return rc;
+    /** any 接受当前版本，指定旧版本则返回 -ESTALE */
     if (expected_generation != DPPD_RULE_GENERATION_ANY && expected_generation != rule.generation)
         return -ESTALE;
+    /**
+     * 按实际安装位置查计数，优先尝试网卡的规则也可能已转到软件
+     *   软件表找到当前版本 → 读已提交的计数，尚在 worker 批次中的命中暂不可见
+     *   否则查同版本网卡句柄 → 核对 COUNT 动作 → 调用驱动查询
+     *   两处都找不到 → 安装状态与规则记录不一致，返回 -EUCLEAN
+     */
     if (dppd_software_backend_contains_version(&service->software, rule.id, rule.generation)) {
         rc = dppd_software_backend_query_count(&service->software, rule.id, rule.generation, &result->hits,
             &result->bytes);

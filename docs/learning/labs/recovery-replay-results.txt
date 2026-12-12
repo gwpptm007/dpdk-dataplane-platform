@@ -1,0 +1,51 @@
+create-rollback process=fault
+create #1 id=700 version=1 priority=0 rc=0
+create #2 id=701 version=2 priority=0 rc=0
+create #3 id=700 version=3 priority=20 rc=0
+create #4 id=701 version=4 priority=20 rc=-EIO
+remove #1 id=700 version=3 rc=-EFAULT
+update rc=-EUCLEAN stage=commit id=701 version=4 cause=-EIO compensation_id=700 compensation=-EFAULT
+state=RECONCILIATION_REQUIRED residual=3 last_error=-EFAULT history=1 snapshot=unchanged
+remove #2 id=700 version=1 rc=-EFAULT
+remove #3 id=701 version=2 rc=0
+remove #4 id=700 version=3 rc=0
+retry #1 rc=-EUCLEAN
+state=RECONCILIATION_REQUIRED residual=1 last_error=-EFAULT history=2 snapshot=unchanged
+remove #5 id=700 version=1 rc=0
+retry #2 rc=0
+state=RESTART_REQUIRED residual=0 last_error=0 history=2 snapshot=unchanged
+exit=1 live=0 snapshot=unchanged
+create-rollback process=replay
+create #1 id=700 version=1 priority=0 rc=0
+create #2 id=701 version=2 priority=0 rc=0
+state=READY records=2 generation=2 live=2 history=0
+remove #1 id=700 version=1 rc=0
+remove #2 id=701 version=2 rc=0
+exit=0 live=0 snapshot=unchanged
+delete-restore process=fault
+create #1 id=700 version=1 priority=0 rc=0
+create #2 id=701 version=2 priority=0 rc=0
+create #3 id=700 version=3 priority=20 rc=0
+create #4 id=701 version=4 priority=20 rc=0
+remove #1 id=700 version=1 rc=0
+remove #2 id=701 version=2 rc=-EFAULT
+remove #3 id=701 version=4 rc=0
+remove #4 id=700 version=3 rc=0
+create #5 id=700 version=1 priority=0 rc=-EIO
+update rc=-EUCLEAN stage=remove id=701 version=2 cause=-EFAULT compensation_id=700 compensation=-EIO
+state=RECONCILIATION_REQUIRED residual=1 last_error=-EIO history=1 snapshot=unchanged
+remove #5 id=701 version=2 rc=-EFAULT
+retry #1 rc=-EUCLEAN
+state=RECONCILIATION_REQUIRED residual=1 last_error=-EFAULT history=2 snapshot=unchanged
+remove #6 id=701 version=2 rc=0
+retry #2 rc=0
+state=RESTART_REQUIRED residual=0 last_error=0 history=2 snapshot=unchanged
+exit=1 live=0 snapshot=unchanged
+delete-restore process=replay
+create #1 id=700 version=1 priority=0 rc=0
+create #2 id=701 version=2 priority=0 rc=0
+state=READY records=2 generation=2 live=2 history=0
+remove #1 id=700 version=1 rc=0
+remove #2 id=701 version=2 rc=0
+exit=0 live=0 snapshot=unchanged
+truncated restore=-EBADMSG records=0 create_calls=0 live=0

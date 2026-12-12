@@ -110,14 +110,14 @@ plan->rss_hf = cfg->nb_queues > 1U ? requested_rss & info->flow_type_rss_offload
 
 `requested_rss` 是希望启用的类型，`info->flow_type_rss_offloads` 是设备支持的类型。按位与取两者共有的部分；例如请求 IP、UDP、TCP，设备只支持 IP、TCP，结果就只保留 IP、TCP 类型。单队列时这里直接设为 0；多队列却没有可用 RSS 类型时，函数返回 `-ENOTSUP`
 
-随后在 [RSS 模式配置](../../../lib/device/device.c#L488) 中写入 `plan->conf`：
+随后在 [RSS 模式配置](../../../lib/device/device.c#L474) 中写入 `plan->conf`：
 
 ```c
 plan->conf.rxmode.mq_mode = cfg->nb_queues > 1U ? RTE_ETH_MQ_RX_RSS : RTE_ETH_MQ_RX_NONE;
 plan->conf.rx_adv_conf.rss_conf.rss_hf = plan->rss_hf;
 ```
 
-示例配置 `--queues 2`，因此选择 RSS 模式。这里仍只是在填配置；后续 [configure_port_queues](../../../lib/device/device.c#L525) 调用 `rte_eth_dev_configure`，才把 `plan->conf` 交给 PMD
+示例配置 `--queues 2`，因此选择 RSS 模式。这里仍只是在填配置；后续 [configure_port_queues](../../../lib/device/device.c#L511) 调用 `rte_eth_dev_configure`，才把 `plan->conf` 交给 PMD
 
 本项目没有主动指定 RSS key，也没有编程设置 RETA，具体默认值和分布由 PMD 决定。RSS 选择 RX 队列，runtime 决定哪个 lcore 的 worker 来轮询它；队列编号与 CPU 编号通过 worker 配置连接
 
@@ -125,7 +125,7 @@ plan->conf.rx_adv_conf.rss_conf.rss_hf = plan->rss_hf;
 
 ## 队列配置
 
-上一步 `prepare_port_configuration()` 填好了 `plan`。[configure_port](../../../lib/device/device.c#L639) 检查它成功后，将同一个 `&plan` 和网口使用的 `pool` 传给 [configure_port_queues](../../../lib/device/device.c#L512)
+上一步 `prepare_port_configuration()` 填好了 `plan`。[configure_port](../../../lib/device/device.c#L625) 检查它成功后，将同一个 `&plan` 和网口使用的 `pool` 传给 [configure_port_queues](../../../lib/device/device.c#L498)
 
 ```text
 prepare_port_configuration：准备 RSS 等配置，写入 plan
@@ -133,7 +133,7 @@ prepare_port_configuration：准备 RSS 等配置，写入 plan
   → start_configured_port：下一步才启动网口
 ```
 
-先看 [rte_eth_dev_configure 调用](../../../lib/device/device.c#L525)：
+先看 [rte_eth_dev_configure 调用](../../../lib/device/device.c#L511)：
 
 ```c
 rc = rte_eth_dev_configure(port->port_id, cfg->nb_queues, cfg->nb_queues, &plan->conf);
@@ -141,7 +141,7 @@ rc = rte_eth_dev_configure(port->port_id, cfg->nb_queues, cfg->nb_queues, &plan-
 
 四个参数依次是当前网口编号、RX 队列数量、TX 队列数量和端口配置。示例中 `--queues 2` 表示这个网口要有两个 RX 队列和两个 TX 队列，同时提交上一段准备的 RSS 设置；具体队列随后由 setup 建立
 
-接着 [adjust_nb_rx_tx_desc](../../../lib/device/device.c#L536) 按设备约束调整描述符数量。项目默认分别请求每队列 1024 个 RX/TX 描述符；函数通过 `&rx_desc`、`&tx_desc` 写回调整结果，再存到 `plan->identity`。描述符可理解为记录缓冲位置和收发状态的槽位，其具体形式由 PMD 决定
+接着 [adjust_nb_rx_tx_desc](../../../lib/device/device.c#L522) 按设备约束调整描述符数量。项目默认分别请求每队列 1024 个 RX/TX 描述符；函数通过 `&rx_desc`、`&tx_desc` 写回调整结果，再存到 `plan->identity`。描述符可理解为记录缓冲位置和收发状态的槽位，其具体形式由 PMD 决定
 
 这里分清三个数量：队列数决定建立多少条 RX/TX 通道，描述符数决定各队列的资源规模，`burst_size` 是 worker 每次收包的上限
 
@@ -176,7 +176,7 @@ RX setup 最后一个参数是 `pool`，每个队列没有另建一个池。TX s
 
 ## 网口启动
 
-前面的 `configure_port_queues()` 返回成功后，[configure_port](../../../lib/device/device.c#L639) 才调用 [start_configured_port](../../../lib/device/device.c#L581)。继续沿普通启动路径看，调用传入 `devices = NULL`，因此这一轮不进入复位时的设备事件核对分支
+前面的 `configure_port_queues()` 返回成功后，[configure_port](../../../lib/device/device.c#L625) 才调用 [start_configured_port](../../../lib/device/device.c#L567)。继续沿普通启动路径看，调用传入 `devices = NULL`，因此这一轮不进入复位时的设备事件核对分支
 
 先调用驱动启动网口：
 
@@ -227,11 +227,11 @@ rc = rte_eth_macaddr_get(port->port_id, &plan->mac);
 
 ## 双网口与内存池
 
-刚才沿 `configure_port()` 完成的是单个网口。现在回到它的调用方 [dppd_devices_init](../../../lib/device/device.c#L819)，把这个过程放回网口列表的循环
+刚才沿 `configure_port()` 完成的是单个网口。现在回到它的调用方 [dppd_devices_init](../../../lib/device/device.c#L805)，把这个过程放回网口列表的循环
 
 本例配置 `cfg->ports = [0, 1]`、`cfg->nb_ports = 2`。函数先为两个网口填写 `devices->ports[]`，保存各自的 port ID、使用的 NUMA 节点和初始状态，再准备 mbuf 池。先填好所有网口信息，是因为后面注册的设备移除回调可能立即触发，需要读取完整的端口状态
 
-接着调用 [create_socket_pools](../../../lib/device/device.c#L855)。它按使用到的 NUMA 节点建池：已有 `devices->pools[socket_id]` 就直接复用，不会为每个端口重新创建
+接着调用 [create_socket_pools](../../../lib/device/device.c#L841)。它按使用到的 NUMA 节点建池：已有 `devices->pools[socket_id]` 就直接复用，不会为每个端口重新创建
 
 然后进入逐网口配置的循环。下面省略回调注册与错误分支，只看本轮选择哪个网口、使用哪个池：
 
@@ -267,7 +267,7 @@ devices->pools[0]
 
 ## 链路状态
 
-两个网口启动后，`dppd_devices_init()` 调用 [dppd_devices_poll_links](../../../lib/device/device.c#L902)。它逐个检查已启动网口，先确认设备仍有效，再查询链路并把结果存到 `port->link_state`
+两个网口启动后，`dppd_devices_init()` 调用 [dppd_devices_poll_links](../../../lib/device/device.c#L888)。它逐个检查已启动网口，先确认设备仍有效，再查询链路并把结果存到 `port->link_state`
 
 普通初始化时尚未开启事件跟踪，因此先沿不进入复位事件核对的路径阅读；设备移除检查仍然执行。已经移除或无效的设备会触发移除处理并返回 `-ENODEV`，不会继续按正常网口查询
 
@@ -1278,13 +1278,13 @@ rte_pdump_init 返回非 0
 
 未启用抓包时跳过该分支；启用并初始化成功则记录标志。两种正常情况最后都返回 0
 
-返回 [main 的 runtime 初始化调用](../../../app/dppd/main.c#L491) 后，继续执行 [dppd_control_init 调用](../../../app/dppd/main.c#L499)。此时 runtime 已准备设备、拓扑和可选 ND 等资源，worker 尚未开始业务收包
+返回 [main 的 runtime 初始化调用](../../../app/dppd/main.c#L492) 后，继续执行 [dppd_control_init 调用](../../../app/dppd/main.c#L500)。此时 runtime 已准备设备、拓扑和可选 ND 等资源，worker 尚未开始业务收包
 
 下一段只串联启动时的对象引用与顺序：control 怎样准备规则管理对象，main 怎样把软件规则和路由对象连接到 runtime，以及设备事件保护怎样在启动前绑定；此前已读过的规则安装细节不在这里重新逐层展开
 
 ## main 中的对象连接
 
-`runtime_init()` 返回成功后，继续 [main 的 control 初始化调用](../../../app/dppd/main.c#L499)。此时网口已准备，worker 还未提交；本段只串联对象与依赖，不重新展开此前已学过的规则安装事务
+`runtime_init()` 返回成功后，继续 [main 的 control 初始化调用](../../../app/dppd/main.c#L500)。此时网口已准备，worker 还未提交；本段只串联对象与依赖，不重新展开此前已学过的规则安装事务
 
 ```text
 main
@@ -1338,7 +1338,7 @@ control->rte_flow.driver_context = runtime;
 
 ### worker 怎样找到 control 的软件规则表
 
-[main 的软件规则指针绑定](../../../app/dppd/main.c#L518) 调用：
+[main 的软件规则指针绑定](../../../app/dppd/main.c#L519) 调用：
 
 ```c
 dppd_runtime_set_software_backend(&runtime, &control.software);
@@ -1555,7 +1555,7 @@ return 0;
 
 ## 规则恢复与管理请求入口
 
-路由准备返回 main 后，继续 [保存规则的启动恢复调用](../../../app/dppd/main.c#L545)。这里要区分两个配置文件：
+路由准备返回 main 后，继续 [保存规则的启动恢复调用](../../../app/dppd/main.c#L546)。这里要区分两个配置文件：
 
 | 配置路径 | 恢复的内容 |
 | --- | --- |
@@ -1599,7 +1599,7 @@ restore_rc == -EUCLEAN
 
 ### management_start 创建入口，不创建管理线程
 
-[dppd_management_start](../../../lib/management/server.c#L835) 将 control、devices、runtime 交给公共的 start_server，后者完成：
+[dppd_management_start](../../../lib/management/server.c#L864) 将 control、devices、runtime 交给公共的 start_server，后者完成：
 
 ```text
 socket(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK | SOCK_CLOEXEC)
@@ -1663,7 +1663,7 @@ stop_signal 供主线程检查，worker 读取的是 runtime.stop_requested。�
 
 ### telemetry 在这里提供什么
 
-[dppd_telemetry_register](../../../lib/observability/telemetry.c#L596) 注册项目的只读诊断命令，例如：
+[dppd_telemetry_register](../../../lib/observability/telemetry.c#L597) 注册项目的只读诊断命令，例如：
 
 | 命令 | 查询内容 |
 | --- | --- |
@@ -1698,7 +1698,7 @@ poll 返回 0
 
 ### 何时才提交 worker
 
-隔离路径停留在受限管理循环。正常路径先核对外部恢复监控状态，通过后才执行 [runtime_start 调用](../../../app/dppd/main.c#L638)
+隔离路径停留在受限管理循环。正常路径先核对外部恢复监控状态，通过后才执行 [runtime_start 调用](../../../app/dppd/main.c#L640)
 
 runtime_start 把各 worker 的工作函数提交到选定 lcore。它返回 0 表示提交成功；各 worker 完成自身准备后才发布 RUNNING，主线程随后进入正常管理循环
 
@@ -1706,7 +1706,7 @@ runtime_start 把各 worker 的工作函数提交到选定 lcore。它返回 0 �
 
 ## 主线程与 worker 并行：计时与运行检查
 
-从 [runtime_start 返回的位置](../../../app/dppd/main.c#L638) 接着往下读。任务提交后，主线程继续 main；EAL 工作线程执行 worker_main，两边各有自己的循环
+从 [runtime_start 返回的位置](../../../app/dppd/main.c#L640) 接着往下读。任务提交后，主线程继续 main；EAL 工作线程执行 worker_main，两边各有自己的循环
 
 ```text
 主线程 main                         各 worker 的 worker_main
@@ -1722,7 +1722,7 @@ runtime_start 把各 worker 的工作函数提交到选定 lcore。它返回 0 �
 
 ### 三个计时变量怎样读
 
-[计时准备](../../../app/dppd/main.c#L645) 使用同一个计时器的频率与当前计数：
+[计时准备](../../../app/dppd/main.c#L647) 使用同一个计时器的频率与当前计数：
 
 | 变量 | 含义 |
 | --- | --- |
@@ -1742,7 +1742,7 @@ now=6000 → 输出统计，再安排下一次期限
 
 这里的 1000 是假设的计时频率，不能据此把真实 cycles 当成毫秒。运行时长判断同理：`now - started_at >= timer_hz * duration_s` 表示经过的计数已达到配置秒数；duration_s=0 时不限时。恢复隔离期间不按这个业务时长退出，保留查询和清理入口
 
-[输出统计](../../../app/dppd/main.c#L695) 后，代码用本轮 now 重新安排 next_stats。若本轮采样已经晚于几个统计期限，只输出一次；不会循环补打此前错过的每份统计。它也不是统计定时回调，主线程每轮走到这里才检查一次
+[输出统计](../../../app/dppd/main.c#L697) 后，代码用本轮 now 重新安排 next_stats。若本轮采样已经晚于几个统计期限，只输出一次；不会循环补打此前错过的每份统计。它也不是统计定时回调，主线程每轮走到这里才检查一次
 
 ### 主线程怎样知道 worker 还在运行
 
@@ -1781,7 +1781,7 @@ STARTING 允许任务刚提交、尚未完成注册的短暂阶段，仍要接�
 
 ### 命令怎样进入主循环
 
-[main 的 management_poll 调用](../../../app/dppd/main.c#L708) 使用启动时建立的管理 socket。[dppd_management_poll](../../../lib/management/server.c#L861) 在当前主线程中接收并处理连接，不另建普通命令处理线程
+[main 的 management_poll 调用](../../../app/dppd/main.c#L710) 使用启动时建立的管理 socket。[dppd_management_poll](../../../lib/management/server.c#L890) 在当前主线程中接收并处理连接，不另建普通命令处理线程
 
 ```text
 dppctl：connect → send(request) ───────────┐
@@ -1815,13 +1815,13 @@ poll 返回非 0 → main 跳出循环 → 停止并清理
 
 ### 为什么还要检查一次设备
 
-[请求之后的设备复查](../../../app/dppd/main.c#L714) 用来处理请求执行期间出现的移除或复位事件。循环开头已经检查过，不代表后面的操作期间设备状态不会改变
+[请求之后的设备复查](../../../app/dppd/main.c#L716) 用来处理请求执行期间出现的移除或复位事件。循环开头已经检查过，不代表后面的操作期间设备状态不会改变
 
 随后 [AGE 轮询](../../../lib/control/age.c#L68) 限量查看带 AGE 动作的规则，确认已过期才调用正式删除流程，连同持久化和资源释放一起处理。查询失败会记录错误，并安排后续重试；main 不因这个返回值直接跳出，后续仍检查恢复状态
 
 ### 这份查询副本与 worker 匹配表有什么关系
 
-[dppd_telemetry_publish_rules](../../../lib/observability/telemetry.c#L659) 生成的是规则、操作指标和恢复状态等诊断资料，供 telemetry 查询线程读取。它不会把规则安装到网卡，也不会替换 worker 用于逐包匹配的表
+[dppd_telemetry_publish_rules](../../../lib/observability/telemetry.c#L660) 生成的是规则、操作指标和恢复状态等诊断资料，供 telemetry 查询线程读取。它不会把规则安装到网卡，也不会替换 worker 用于逐包匹配的表
 
 ```text
 主线程执行规则操作
@@ -1868,7 +1868,7 @@ poll 返回非 0 → main 跳出循环 → 停止并清理
 
 ### 为什么请求停止之后还要 wait
 
-[main 的恢复判断](../../../app/dppd/main.c#L729) 先检查是否已经隔离。尚未隔离时，main 调用 `dppd_runtime_stop_workers()`，由这个函数依次发出停止请求并等待返回。 [停止与等待的实现](../../../include/dppd/runtime.h#L109)
+[main 的恢复判断](../../../app/dppd/main.c#L731) 先检查是否已经隔离。尚未隔离时，main 调用 `dppd_runtime_stop_workers()`，由这个函数依次发出停止请求并等待返回。 [停止与等待的实现](../../../include/dppd/runtime.h#L111)
 
 ```text
 runtime_request_stop
@@ -1890,9 +1890,9 @@ runtime_wait
 
 ### 清理成功为什么还要退出
 
-从管理请求进入 [control_reconcile_impl](../../../lib/control/control.c#L757)，这里只重试删除残留网卡规则及共享对象。没有重新安装完整配置，因此成功时设置的是 RESTART_REQUIRED，而不是 READY
+从管理请求进入 [control_reconcile_impl](../../../lib/control/control.c#L764)，这里只重试删除残留网卡规则及共享对象。没有重新安装完整配置，因此成功时设置的是 RESTART_REQUIRED，而不是 READY
 
-回到 [main 的 RESTART_REQUIRED 判断](../../../app/dppd/main.c#L739)：
+回到 [main 的 RESTART_REQUIRED 判断](../../../app/dppd/main.c#L741)：
 
 ```c
 loop_error = -EUCLEAN;
@@ -1914,7 +1914,7 @@ break;
 
 ## 退出时按资源依赖清理
 
-上一段走到 main 跳出管理循环。本段沿普通启动路径往下读，从 [main 的退出段](../../../app/dppd/main.c#L758) 接到资源清理。对应三个子系统，管理面先收回入口，数据面的 worker 结束后，控制面清理规则，最后由 runtime 清理协议资源和网口
+上一段走到 main 跳出管理循环。本段沿普通启动路径往下读，从 [main 的退出段](../../../app/dppd/main.c#L760) 接到资源清理。对应三个子系统，管理面先收回入口，数据面的 worker 结束后，控制面清理规则，最后由 runtime 清理协议资源和网口
 
 ```text
 关闭管理 socket → 请求并等待 worker 停止 → 输出最后一次统计
@@ -1927,19 +1927,19 @@ break;
 
 ### 启动失败也能使用同一组标签
 
-[cleanup_telemetry 到 cleanup_eal](../../../app/dppd/main.c#L771) 是顺排的 C 标签。跳到其中一个之后，代码继续向下执行。例如 runtime 已初始化成功、但 control 初始化失败时，main 跳到 cleanup_runtime，随后清理 EAL。这一跳跨过了尚未建立的 control、管理 socket 和 telemetry
+[cleanup_telemetry 到 cleanup_eal](../../../app/dppd/main.c#L773) 是顺排的 C 标签。跳到其中一个之后，代码继续向下执行。例如 runtime 已初始化成功、但 control 初始化失败时，main 跳到 cleanup_runtime，随后清理 EAL。这一跳跨过了尚未建立的 control、管理 socket 和 telemetry
 
 正常退出时管理 socket 已经关闭，往下走到 cleanup_management 会再次调用 stop。函数看到 `server->started` 已清除就返回，所以两条路径能共用这段代码
 
 ### 为什么先清规则，再关网口
 
-[dppd_control_fini](../../../lib/control/control.c#L451) 关闭路由服务，在恢复状态允许且配置待保存时尝试补存，再清理已安装的网卡规则和共享对象。网卡规则的销毁仍需访问驱动，所以安排在网口关闭之前。完成后释放软件匹配表和规则记录。路由或网卡规则清理失败会提前返回，main 会把退出结果记为失败
+[dppd_control_fini](../../../lib/control/control.c#L450) 关闭路由服务，在恢复状态允许且配置待保存时尝试补存，再清理已安装的网卡规则和共享对象。网卡规则的销毁仍需访问驱动，所以安排在网口关闭之前。完成后释放软件匹配表和规则记录。路由或网卡规则清理失败会提前返回，main 会把退出结果记为失败
 
 软件匹配表的最终销毁要求 worker 已停止。普通模式关闭了 worker 等待超时，因此即使某个工作函数返回错误，主线程也会等其余已提交任务全部返回，再记录失败并进入清理。托管模式若等到配置的期限仍有任务在运行，就以失败状态直接退出。 [普通模式的超时设置](../../../lib/runtime/runtime.c#L46) · [托管模式的超时退出](../../../lib/runtime/managed.c#L26)
 
 ### 为什么关闭一个网口后，池还要等
 
-[dppd_runtime_destroy](../../../lib/runtime/runtime.c#L485) 先销毁自己持有的邻居表和会话表。以 ND 为例，等待下一跳 MAC 的报文仍由 ND 表持有，销毁表时会把这些 mbuf 归还。随后 runtime 调用 [dppd_devices_stop](../../../lib/device/device.c#L1026)
+[dppd_runtime_destroy](../../../lib/runtime/runtime.c#L485) 先销毁自己持有的邻居表和会话表。以 ND 为例，等待下一跳 MAC 的报文仍由 ND 表持有，销毁表时会把这些 mbuf 归还。随后 runtime 调用 [dppd_devices_stop](../../../lib/device/device.c#L1012)
 
 ```text
 例：port 0 和 port 1 共用一个 NUMA 节点的 mbuf 池
@@ -1948,7 +1948,7 @@ break;
   → port 1 关闭失败或身份核对失败，函数保留池并返回错误
 ```
 
-设备清理先注销仍可能使用设备结构的事件回调，再核对设备身份、停止并关闭网口。最后的 [all_closed 判断](../../../lib/device/device.c#L1118) 决定能否释放池。至此，普通路径已从启动准备、并行运行读到退出。配置 `flow_state_path` 时，main 会走另一条入口 `dppd_managed_run()`，可从分流处对照学习
+设备清理先注销仍可能使用设备结构的事件回调，再核对设备身份、停止并关闭网口。最后的 [all_closed 判断](../../../lib/device/device.c#L1104) 决定能否释放池。至此，普通路径已从启动准备、并行运行读到退出。配置 `flow_state_path` 时，main 会走另一条入口 `dppd_managed_run()`，可从分流处对照学习
 
 ## 从 main 进入统一配置模式
 
@@ -2007,7 +2007,7 @@ wait_internal → 按任务编号取结果；任务未完成时推进服务后�
 
 ## 重放出来的匹配表怎样交给 worker
 
-规则快照发布后，`dppd_managed_run()` 从 `store` 取出维护快照的 `software` 对象地址，检查有效后写入 `runtime.software_backend`，随后启动 worker。赋值只复制指针，多个 worker 通过各自的 `worker->runtime` 读到同一个地址。 [取地址](../../../lib/control/flow_store.c#L1065) · [写入 runtime](../../../lib/runtime/runtime.c#L158) · [worker 持有 runtime 指针](../../../lib/runtime/runtime.c#L77)
+规则快照发布后，`dppd_managed_run()` 从 `store` 取出维护快照的 `software` 对象地址，检查有效后写入 `runtime.software_backend`，随后启动 worker。赋值只复制指针，多个 worker 通过各自的 `worker->runtime` 读到同一个地址。 [取地址](../../../lib/control/flow_store.c#L1069) · [写入 runtime](../../../lib/runtime/runtime.c#L158) · [worker 持有 runtime 指针](../../../lib/runtime/runtime.c#L77)
 
 ```text
 启动时   &store->software → runtime.software_backend
@@ -2015,7 +2015,7 @@ wait_internal → 按任务编号取结果；任务未完成时推进服务后�
 退出时   请求并等待 worker 停止 → 清除 runtime 借用的匹配表地址 → 关闭 store
 ```
 
-`software` 和 `active` 是两层。`software` 对象由 `store` 持有，里面的 `active` 指向当前规则快照。之后发布新规则时，可以更新 `active`，worker 仍通过原来的 `software` 地址读当前快照。正常退出时主线程先等 worker 退出，清除 `runtime` 对匹配表和路由器的引用，再关闭 `store`。 [发布后的快照读取](../../../lib/dataplane/software_backend.c#L1303) · [等待 worker](../../../lib/runtime/managed.c#L249) · [清除借用的引用](../../../lib/runtime/managed.c#L264)
+`software` 和 `active` 是两层。`software` 对象由 `store` 持有，里面的 `active` 指向当前规则快照。之后发布新规则时，可以更新 `active`，worker 仍通过原来的 `software` 地址读当前快照。正常退出时主线程先等 worker 退出，清除 `runtime` 对匹配表和路由器的引用，再关闭 `store`。 [发布后的快照读取](../../../lib/dataplane/software_backend.c#L1297) · [等待 worker](../../../lib/runtime/managed.c#L249) · [清除借用的引用](../../../lib/runtime/managed.c#L264)
 
 用同一条 UDP 9000 规则对照。假设一个正常 IPv4/UDP 包从该规则适用的入口收到，未启用连接跟踪。`process_batch()` 解析后，把当前包的 `packet` 交给 `routed_decide()`。它再把 `runtime->software_backend`、入口号和 `packet` 传给 `dppd_pipeline_decide_counted()`。进入软件规则分支后，分类函数读取 `active`，开始用这次启动恢复的快照匹配当前包。 [进入决策](../../../lib/dataplane/worker.c#L401) · [传入同一个地址](../../../lib/dataplane/worker.c#L126) · [开始查规则](../../../lib/dataplane/pipeline.c#L40)
 
@@ -2029,14 +2029,14 @@ wait_internal → 按任务编号取结果；任务未完成时推进服务后�
 | 初始化环境和参数 | [app/dppd/main.c:406](../../../app/dppd/main.c#L406) · `main` | 先调用 `rte_eal_init`，再由 `dppd_config_parse` 读取项目参数 |
 | 准备资源 | [lib/runtime/runtime.c:28](../../../lib/runtime/runtime.c#L28) · `dppd_runtime_init` | 准备 worker 配置，创建 mbuf 池，配置队列并启动网口 |
 | 准备 RSS 配置 | [lib/device/device.c:394](../../../lib/device/device.c#L394) · `prepare_port_configuration` | 选择项目请求且设备支持的 RSS 类型，写入 `plan->conf`，留给下一步提交 |
-| 连接规则与管理入口 | [app/dppd/main.c:499](../../../app/dppd/main.c#L499) · `main` | 初始化 control，将软件规则对象交给 runtime，建立管理 socket |
+| 连接规则与管理入口 | [app/dppd/main.c:499](../../../app/dppd/main.c#L500) · `main` | 初始化 control，将软件规则对象交给 runtime，建立管理 socket |
 | 提交 worker 任务 | [lib/runtime/runtime.c:286](../../../lib/runtime/runtime.c#L286) · `dppd_runtime_start` | `rte_eal_remote_launch` 让指定 lcore 的 EAL 工作线程执行 `dppd_worker_main` |
-| 主线程的循环 | [app/dppd/main.c:655](../../../app/dppd/main.c#L655) · `main` | 周期检查运行状态，处理管理请求、统计和维护工作 |
+| 主线程的循环 | [app/dppd/main.c:655](../../../app/dppd/main.c#L657) · `main` | 周期检查运行状态，处理管理请求、统计和维护工作 |
 | worker 的循环 | [lib/dataplane/worker.c:651](../../../lib/dataplane/worker.c#L651) · `dppd_worker_main` | 按自己的队列编号扫描各网口，处理包后报告安全点与心跳 |
 | 逐包处理入口 | [lib/dataplane/worker.c:584](../../../lib/dataplane/worker.c#L584) · `process_ingress` | `rte_eth_rx_burst` 取得 mbuf 指针，再进入 `process_batch` |
-| 通知停止 | [app/dppd/main.c:758](../../../app/dppd/main.c#L758) · `main` | 关闭管理入口，再由 `dppd_runtime_stop_workers` 通知并等待 worker 结束 |
+| 通知停止 | [app/dppd/main.c:758](../../../app/dppd/main.c#L760) · `main` | 关闭管理入口，再由 `dppd_runtime_stop_workers` 通知并等待 worker 结束 |
 | 等待 worker 返回 | [lib/runtime/runtime.c:388](../../../lib/runtime/runtime.c#L388) · `dppd_runtime_wait` | 使用 `rte_eal_wait_lcore` 确认工作函数返回并取得结果 |
-| 清理资源 | [app/dppd/main.c:779](../../../app/dppd/main.c#L779) · `main` | `control_fini` → `runtime_destroy` → `rte_eal_cleanup`；设备清理先关闭网口，再释放池 |
+| 清理资源 | [app/dppd/main.c:779](../../../app/dppd/main.c#L781) · `main` | `control_fini` → `runtime_destroy` → `rte_eal_cleanup`；设备清理先关闭网口，再释放池 |
 
 ## 读图时抓住三个联系
 

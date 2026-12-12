@@ -10,9 +10,10 @@
 #include "dppd/persistence.h"
 #include "dppd/transfer.h"
 
-/** 这里只替换驱动接口，图构造、正式控制事务、账本和恢复隔离均使用产品代码 */
+/** 模拟网卡驱动，记录每种操作的调用次数和最近一次查询的句柄 */
 static struct {
     unsigned int validations, creates, removes, queries;
+    struct rte_flow *last_query_flow;
     int fail_validate_at, fail_create_at, fail_remove_at;
     struct dppd_rule created[16];
     uint64_t removed[16];
@@ -64,6 +65,7 @@ static int fake_query(const struct dppd_flow_handle *handle, uint64_t *hits, uin
     (void)error;
     assert(handle->has_count && handle->flow != NULL && handle->port_id == 10);
     fake.queries++;
+    fake.last_query_flow = handle->flow;
     *hits = UINT64_C(0x100000003);
     *bytes = UINT64_C(0x200000007);
     return 0;
@@ -80,7 +82,7 @@ static void reset_fake(void)
     fake.fail_validate_at = fake.fail_create_at = fake.fail_remove_at = -1;
 }
 
-/** 名称通过正式解析器生成角色来源，拓扑仍是夹具，不代表机器上存在这些设备 */
+/** 构造测试拓扑，按端口名识别角色，端口 17 单独放在交换域 88 */
 static struct dppd_topology make_topology(void)
 {
     static const char *const names[] = {"p0", "c0pf0", "c0pf0vf1", "c0pf0vf2", "c0pf0sf1", "c0pf0sf2", "", "p1",
@@ -115,7 +117,7 @@ static struct dppd_transfer_spec make_spec(void)
         .with_count = 1};
 }
 
-/** 通用 PCI 身份已经单独核对，角色仍未知，不能凭接口名或代表标志补出 PF/VF/SF */
+/** 保留端口编号和交换域，去掉角色信息，验证普通 pair 能否独立工作 */
 static struct dppd_topology make_generic_topology(void)
 {
     struct dppd_topology topology = make_topology();
@@ -166,7 +168,7 @@ static void assert_snapshot_unchanged(const char *path, const struct snapshot_st
 
 static void check_graph(const struct dppd_transfer_graph *graph, const struct dppd_transfer_spec *spec);
 
-/** 未知角色只允许通用 pair，失败规划和驱动拒绝均不能改旧规则、计数身份或快照 */
+/** 在端点角色未知时安装单向和双向 pair，核对每条规则的计数及新请求失败后的原有状态 */
 static void generic_unknown_pair(void)
 {
     for (uint8_t bidirectional = 0; bidirectional < 2; ++bidirectional) {
@@ -183,28 +185,51 @@ static void generic_unknown_pair(void)
         assert(dppd_control_persistence_attach(&control, path) == 0);
         assert(dppd_control_persistence_flush(&control) == 0);
         struct snapshot_stamp empty = snapshot_stamp(path);
+        /**
+         * 安装口始终是 10，两轮测试各从空表开始
+         * 单向 → 规则 100 转发 16 → 12
+         * 双向 → 再加规则 101 转发 12 → 16
+         */
         spec.source_port_id = 16;
         spec.bidirectional = bidirectional;
         assert(dppd_control_transfer(&control, &spec, false, &graph, results, message, sizeof(message)) == 0);
         assert(fake.validations == 0 && fake.creates == 0 && control.rules.generation == 0);
         assert_snapshot_unchanged(path, &empty);
+        /** 用规划时读到的集合版本申请安装，中途有其他规则变更就要重新规划 */
         spec.expected_repository_generation = graph.repository_generation;
         assert(dppd_control_transfer(&control, &spec, true, &graph, results, message, sizeof(message)) == 0);
         check_graph(&graph, &spec);
         const uint32_t count = bidirectional ? 2 : 1;
         assert(control.rules.count == count && control.rules.generation == count);
         assert(fake.validations == count && fake.creates == count && fake.removes == 0);
+        assert(graph.repository_generation == count);
+        if (bidirectional) {
+            /** 集合已到第 2 版，规则 100 仍是第 1 版，传错版本应在调用驱动前被拒绝 */
+            struct dppd_control_count_result stale;
+            assert(dppd_control_query_count(&control, spec.first_rule_id, graph.repository_generation, &stale) ==
+                -ESTALE);
+            assert(fake.queries == 0);
+        }
         struct dppd_flow_handle handles[2];
         struct dppd_rule installed[2];
         for (uint32_t i = 0; i < count; ++i) {
             assert(dppd_rule_repository_get(&control.rules, 100U + i, &installed[i]) == 0);
-            handles[i] = *dppd_rte_flow_backend_find_version(&control.rte_flow, 100U + i, installed[i].generation);
+            assert(installed[i].generation == i + 1U && results[i].generation == installed[i].generation);
+            const struct dppd_flow_handle *installed_handle =
+                dppd_rte_flow_backend_find_version(&control.rte_flow, installed[i].id, installed[i].generation);
+            assert(installed_handle != NULL);
+            assert(installed_handle->rule_id == installed[i].id &&
+                installed_handle->rule_generation == installed[i].generation);
+            handles[i] = *installed_handle;
             struct dppd_control_count_result observed;
             assert(dppd_control_query_count(&control, 100U + i, installed[i].generation, &observed) == 0);
+            /** 两个方向的模拟读数相同，额外核对查询实际使用的 flow */
+            assert(fake.last_query_flow == handles[i].flow);
             assert(observed.rule_id == 100U + i && observed.generation == installed[i].generation);
             assert(observed.hits == UINT64_C(0x100000003) && observed.bytes == UINT64_C(0x200000007));
         }
         struct snapshot_stamp persisted = snapshot_stamp(path);
+        /** 换一组 ID 和优先级，避免在检查模板和拓扑之前就与原规则冲突 */
         struct dppd_transfer_spec rejected = spec;
         rejected.first_rule_id = 200;
         rejected.priority++;
@@ -232,6 +257,7 @@ static void generic_unknown_pair(void)
         }
         topology = saved;
         assert(fake.validations == count && fake.creates == count && fake.removes == 0 && fake.queries == count);
+        /** 恢复正确拓扑，让下一次校验在驱动里失败，验证原规则和文件仍然不变 */
         fake.fail_validate_at = (int)fake.validations;
         assert(dppd_control_transfer(&control, &rejected, true, &graph, results, message, sizeof(message)) == -ENOTSUP);
         assert(fake.validations == count + 1U && fake.creates == count && fake.removes == 0);
@@ -288,7 +314,7 @@ static void check_graph(const struct dppd_transfer_graph *graph, const struct dp
     }
 }
 
-/** 每个场景分别验证单向和双向，规划没有驱动副作用，安装回执与实际账本版本一致 */
+/** 逐个模板核对单向和双向规则，安装回执中的版本要与已登记的规则一致 */
 static void templates(void)
 {
     static const uint16_t source[] = {16, 10, 10, 11, 11, 12, 14};
@@ -476,7 +502,21 @@ static void versions(void)
     assert(dppd_control_fini(&control) == 0);
 }
 
-/** 全批校验先于创建，创建中途失败才撤销首条，撤销失败则留下 handle 并封锁后续写入 */
+/** 隔离期间仍可规划两个方向，模拟驱动的调用次数应保持不变 */
+static void check_isolated_plan(struct dppd_control_service *control, const struct dppd_transfer_spec *spec)
+{
+    struct dppd_transfer_graph graph;
+    struct dppd_control_apply_result results[2];
+    char message[160];
+    unsigned int validations = fake.validations, creates = fake.creates, removes = fake.removes;
+
+    assert(dppd_control_transfer(control, spec, false, &graph, results, message, sizeof(message)) == 0);
+    check_graph(&graph, spec);
+    assert(graph.repository_generation == 0);
+    assert(fake.validations == validations && fake.creates == creates && fake.removes == removes);
+}
+
+/** 让反向规则 101 失败，核对正向规则 100 是否需要撤销、能否清理 */
 static void failures(void)
 {
     struct dppd_topology topology = make_topology();
@@ -488,6 +528,12 @@ static void failures(void)
         struct dppd_control_recovery_status recovery;
         char message[160];
         reset_fake();
+        /**
+         * 调用序号从 0 开始，1 表示第二次调用
+         * mode 0 → 校验 101 失败，两条都没创建
+         * mode 1 → 创建 101 失败，撤销 100 成功
+         * mode 2 → 创建 101 失败，撤销 100 也失败
+         */
         if (mode == 0)
             fake.fail_validate_at = 1;
         else
@@ -504,22 +550,38 @@ static void failures(void)
         assert(fake.removes == (mode == 0 ? 0U : 1U));
         if (mode != 0)
             assert(fake.removed[0] == spec.first_rule_id);
+        const struct dppd_rule_failure_event *failure = &control.observation.metrics.last;
+        assert(failure->rule_id == 101 && failure->response_code == expected_error);
+        assert(failure->stage == (mode == 0 ? DPPD_RULE_STAGE_VALIDATE : DPPD_RULE_STAGE_COMMIT));
+        assert(failure->cause_code == (mode == 0 ? -ENOTSUP : -ENOSPC));
+        assert(dppd_rte_flow_backend_find_version(&control.rte_flow, 101, 2) == NULL);
         dppd_control_recovery_status(&control, &recovery);
         if (mode == 2) {
+            /** 101 的创建错误和 100 的撤销错误分别记录，调用方收到 -EUCLEAN */
+            assert(failure->compensation_rule_id == 100 && failure->compensation_code == -EBUSY);
             assert(recovery.state == DPPD_CONTROL_RECOVERY_RECONCILIATION_REQUIRED);
             assert(recovery.residual_objects == 1 && recovery.last_error == -EBUSY);
             assert(dppd_rte_flow_backend_find_version(&control.rte_flow, spec.first_rule_id, 1) != NULL);
             unsigned int creates = fake.creates, validates = fake.validations;
             spec.first_rule_id = 200;
+            check_isolated_plan(&control, &spec);
             assert(dppd_control_transfer(&control, &spec, true, &graph, results, message, sizeof(message)) == -EUCLEAN);
             assert(fake.creates == creates && fake.validations == validates);
+            /** 第一次删除失败时保留了 100 的句柄，重试仍删除同一条规则 */
             assert(dppd_control_reconciliation_retry(&control) == 0);
             assert(fake.removes == 2 && fake.removed[1] == 100);
             dppd_control_recovery_status(&control, &recovery);
             assert(recovery.state == DPPD_CONTROL_RECOVERY_RESTART_REQUIRED && recovery.residual_objects == 0);
+            assert(recovery.last_error == 0 && dppd_rte_flow_backend_find_version(&control.rte_flow, 100, 1) == NULL);
+            /** 清理完成仍需重启，规划继续可用，安装仍被拒绝 */
+            check_isolated_plan(&control, &spec);
             assert(dppd_control_transfer(&control, &spec, true, &graph, results, message, sizeof(message)) == -EUCLEAN);
-        } else
+            assert(dppd_control_reconciliation_retry(&control) == -EALREADY);
+            assert(fake.creates == creates && fake.validations == validates && fake.removes == 2);
+        } else {
             assert(recovery.state == DPPD_CONTROL_RECOVERY_READY && recovery.residual_objects == 0);
+            assert(recovery.last_error == 0 && failure->compensation_code == 0);
+        }
         assert(dppd_control_fini(&control) == 0);
     }
 }

@@ -1,0 +1,412 @@
+[
+  {
+    "id": "off18-ask-cmd",
+    "title": "从一条命令开始",
+    "summary": "dppctl count 1003 any",
+    "symbol": "build_request()",
+    "detail": "第 17 章直接查 CPU 表。实际管理请求把 1003 填进 rule_id，把 any 解析成接受当前版本的标记。",
+    "file": "app/dppctl/main.c",
+    "start": "if (argc == 3 && (strcmp(argv[0], \"count\") == 0 || strcmp(argv[0], \"rule-age\") == 0)) {",
+    "end": "return 0;"
+  },
+  {
+    "id": "off18-ask-service",
+    "title": "服务端把参数交给谁",
+    "summary": "count_query 传入规则 ID 和期望版本",
+    "symbol": "dppd_management_handle()",
+    "detail": "请求里的两个数交给 dppd_control_query_count，查询成功后通过 response 的 count 字段返回。",
+    "file": "lib/management/server.c",
+    "start": "case DPPD_MANAGEMENT_RULE_COUNT_QUERY:",
+    "end": "break;"
+  },
+  {
+    "id": "off18-ask-version",
+    "title": "先核对规则的版本",
+    "summary": "从当前记录取出 rule.generation",
+    "symbol": "dppd_control_query_count()",
+    "detail": "假设 1003 当前是第 7 版。any 继续查 7，明确要求第 6 版会得到 -ESTALE，驱动尚未被调用。",
+    "file": "lib/control/control.c",
+    "start": "int dppd_control_query_count(struct dppd_control_service *service, uint64_t rule_id, uint64_t expected_generation,",
+    "end": "return -ESTALE;"
+  },
+  {
+    "id": "off18-ask-branch",
+    "title": "这条规则安装在哪里",
+    "summary": "先查 CPU 表，否则取网卡句柄",
+    "symbol": "dppd_control_query_count()",
+    "detail": "上面的分支接回第 17 章。下面的分支按同一版本找句柄。记录存在却找不到安装对象，返回 -EUCLEAN。",
+    "file": "lib/control/control.c",
+    "start": "if (dppd_software_backend_contains_version(&service->software, rule.id, rule.generation)) {",
+    "end": "&result->bytes, &flow_error);"
+  },
+  {
+    "id": "off18-ask-fake",
+    "title": "用规则 1003 看两次请求",
+    "summary": "一次版本不符，一次进入模拟查询",
+    "symbol": "test_control.c",
+    "detail": "query_calls 只增加一次。123 包和 4567 字节来自这组测试预设的函数，下节回到实际安装记录。",
+    "file": "tests/unit/test_control.c",
+    "start": "rule = make_rule(1003);",
+    "end": "assert(fake.query_calls == 1);"
+  },
+  {
+    "id": "off18-handle-find",
+    "title": "为什么还需要一份句柄",
+    "summary": "按 ID 和版本取已安装对象",
+    "symbol": "dppd_rte_flow_backend_find_version()",
+    "detail": "只有 installed 为真才能取出 handle。预留槽位的阶段还没有可用的查询对象。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "const struct dppd_flow_handle *dppd_rte_flow_backend_find_version(const struct dppd_rte_flow_backend *backend,",
+    "end": "return &object->handle;"
+  },
+  {
+    "id": "off18-handle-fields",
+    "title": "句柄把两种信息放在一起",
+    "summary": "项目认 ID 和版本，驱动认安装端口与 flow",
+    "symbol": "dppd_flow_handle",
+    "detail": "port_id 指向创建规则的口。flow 交由驱动解释。has_count 记录创建时有没有普通 COUNT 动作。",
+    "file": "include/dppd/offload.h",
+    "start": "struct dppd_flow_handle {",
+    "end": "bool has_age;"
+  },
+  {
+    "id": "off18-handle-action",
+    "title": "回看安装时的 COUNT",
+    "summary": "动作配置中的 id 只取规则 ID 低 32 位",
+    "symbol": "compile_action()",
+    "detail": "编译用例的 ID 是 0x100000057，动作配置里的 id 是 0x57。查询按完整规则身份找安装记录。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "case DPPD_ACTION_COUNT:",
+    "end": "return 0;"
+  },
+  {
+    "id": "off18-handle-create",
+    "title": "flow 是在哪里拿到的",
+    "summary": "驱动创建成功后保存安装口和返回的指针",
+    "symbol": "flow_create()",
+    "detail": "调用 rte_flow_create 返回非空句柄，代码再记录完整 ID、版本和动作。后面查询不会重新创建规则。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "flow = rte_flow_create(port_id, &compiled.attr, compiled.pattern, compiled.actions, &flow_error);",
+    "end": "return 0;"
+  },
+  {
+    "id": "off18-handle-ready",
+    "title": "回到网卡计数查询",
+    "summary": "设备未就绪时提前返回",
+    "symbol": "dppd_rte_flow_backend_query_count()",
+    "detail": "这个函数也能被直接调用，因此自己检查设备、版本和动作。没有 COUNT 返回 -ENODATA，没有查询接口返回 -ENOTSUP。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "int dppd_rte_flow_backend_query_count(const struct dppd_rte_flow_backend *backend, uint64_t rule_id,",
+    "end": "return backend->api.query_count(handle, hits, bytes, error);"
+  },
+  {
+    "id": "off18-pmd-callback",
+    "title": "同一行怎样选中一个函数",
+    "summary": "默认 query_count 指向 dppd_flow_query_count",
+    "symbol": "dppd_rte_flow_backend_init()",
+    "detail": "这个成员存的是函数地址。先确认初始化时给它赋了什么值，再读调用点。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "static const struct dppd_flow_api default_api = {",
+    "end": ".query_age = dppd_flow_query_age,"
+  },
+  {
+    "id": "off18-pmd-custom",
+    "title": "调用方也可以指定查询实现",
+    "summary": "传入 api 时会复制那张函数表",
+    "symbol": "dppd_rte_flow_backend_init()",
+    "detail": "控制层单测就在这里换入自己的接口。我们沿 api 为空的默认分支继续向下。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "backend->api = api == NULL ? default_api : *api;",
+    "end": "backend->api = api == NULL ? default_api : *api;"
+  },
+  {
+    "id": "off18-pmd-enter",
+    "title": "拿着句柄调用查询函数",
+    "summary": "handle、两个输出地址和错误对象一起传下去",
+    "symbol": "dppd_rte_flow_backend_query_count()",
+    "detail": "从这一次间接调用进入 lib/offload/rte_flow.c。下一步看传给 DPDK 的五个参数。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "return backend->api.query_count(handle, hits, bytes, error);",
+    "end": "return backend->api.query_count(handle, hits, bytes, error);"
+  },
+  {
+    "id": "off18-pmd-driver",
+    "title": "DPDK 再按安装口选择驱动",
+    "summary": "rte_flow_query 交给该端口的 ops->query",
+    "symbol": "dppd_flow_query_count()",
+    "detail": "action 指定 COUNT，query 接收统计，flow_error 接收错误。DPDK v24.11 的 mlx5 示例还会按规则类型分派。18.3 保留了上游源码链接。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "int dppd_flow_query_count(const struct dppd_flow_handle *handle, uint64_t *hits, uint64_t *bytes,",
+    "end": "return report_error(error, rc, \"query count\", &flow_error);"
+  },
+  {
+    "id": "off18-valid-return",
+    "title": "驱动说成功以后还要检查什么",
+    "summary": "两项都有效才能写回",
+    "symbol": "dppd_flow_query_count()",
+    "detail": "缺包数或字节数时返回 -ENODATA。两个有效位都是 1 时，即使数字都是零也可以写回。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "if (!query.hits_set || !query.bytes_set) {",
+    "end": "return 0;"
+  },
+  {
+    "id": "off18-valid-output",
+    "title": "查询成功时 CLI 打印哪四项",
+    "summary": "规则、实际版本、包数和字节数",
+    "symbol": "print_response()",
+    "detail": "比较前后两次计数时先看是不是同一规则、同一版本。查询失败不能把空结果当作零命中。",
+    "file": "app/dppctl/main.c",
+    "start": "case DPPD_MANAGEMENT_RULE_COUNT_QUERY:",
+    "end": "break;"
+  },
+  {
+    "id": "off18-valid-input",
+    "title": "用两个开关构造四种返回",
+    "summary": "fields 的最低位控制包数，下一位控制字节数",
+    "symbol": "counters()",
+    "detail": "先把两个输出预填为 17 和 29。缺少任何一项时，两个输出都要保持原值。",
+    "file": "tests/unit/test_flow_contract.c",
+    "start": "for (unsigned int fields = 0; fields < 4; ++fields) {",
+    "end": "assert(error.code == -ENODATA && strstr(error.message, \"both packet and byte counters\") != NULL);"
+  },
+  {
+    "id": "off18-valid-error",
+    "title": "报错和双零分别怎么处理",
+    "summary": "两项都有数据时，驱动仍可能报告错误",
+    "symbol": "counters()",
+    "detail": "-EIO 时保留 17 和 29。随后恢复成功状态并把两个值都设为零，调用方拿到的才是有效双零。",
+    "file": "tests/unit/test_flow_contract.c",
+    "start": "query_result = -EIO;",
+    "end": "assert(dppd_flow_query_count(&handle, &hits, &bytes, &error) == 0 && hits == 0 && bytes == 0);"
+  },
+  {
+    "id": "off18-valid-demo",
+    "title": "把六种组合放在一起看",
+    "summary": "学习页的有效位对照和测试逐项对应",
+    "symbol": "render()",
+    "detail": "这个演示按输入推演返回值。接下来打开同一组输入的 C 单测和 GDB 记录，核对真实输出。",
+    "file": "docs/learning/flow-query-lab.js",
+    "start": "const sample = cases[lab.querySelector(\":checked\").value];",
+    "end": "const rc = sample.error || (hitsSet && bytesSet ? 0 : \"-ENODATA\");"
+  },
+  {
+    "id": "off18-lab-link",
+    "title": "为什么没有设备也能跑",
+    "summary": "链接阶段把 rte_flow_query 交给测试函数",
+    "symbol": "meson.build",
+    "detail": "这里的五个 --wrap 参数决定哪些操作被接管。GDB 看见的是项目函数和测试函数之间的调用。",
+    "file": "tests/unit/meson.build",
+    "start": "flow_contract_test = executable('test_flow_contract', 'test_flow_contract.c', dependencies: dppd_core_dep,",
+    "end": "test('transfer compilation and hardware counter validity', flow_contract_test)"
+  },
+  {
+    "id": "off18-lab-mock",
+    "title": "先检查查询结构，再模拟返回",
+    "summary": "reset、有效位和两个数字在调用前都为零",
+    "symbol": "__wrap_rte_flow_query()",
+    "detail": "包装函数先写数据，最后才返回状态。这能检验项目是否会把驱动报错前填入的数据交给调用方。",
+    "file": "tests/unit/test_flow_contract.c",
+    "start": "struct rte_flow_query_count *query = data;",
+    "end": "return query_result;"
+  },
+  {
+    "id": "off18-lab-compile",
+    "title": "本机实际编译了哪些代码",
+    "summary": "用临时字段声明运行完整流规则单测",
+    "symbol": "run()",
+    "detail": "使用项目的 test_flow_contract.c、rte_flow.c 和 rule.c。21.11 与 22.11 是两组宏，不代表安装了两套 DPDK。",
+    "file": "docs/learning/labs/run_flow_query.py",
+    "start": "def run(temp, major):",
+    "end": "trial.check_returncode()"
+  },
+  {
+    "id": "off18-lab-break",
+    "title": "沿一次调用停三次",
+    "summary": "看驱动调用前、返回后和调用方收到的结果",
+    "symbol": "trace()",
+    "detail": "按语句找断点位置。查看 begin、return、out 三行，就能区分模拟驱动成功和项目校验成功。",
+    "file": "docs/learning/labs/run_flow_query.py",
+    "start": "before = line(flow, \"int dppd_flow_query_count(\", \"rc = rte_flow_query(\")",
+    "end": "last = line(test, \"static void counters(\", \"assert(query_calls == queried);\")"
+  },
+  {
+    "id": "off18-lab-missing",
+    "title": "缺一个有效位时发生了什么",
+    "summary": "flags=10，驱动成功，调用方仍保留 17 和 29",
+    "symbol": "flow-query-results.txt",
+    "detail": "本机的 -120 对应 -ENODATA。即使局部结构里有两个大数，少一个有效位也不能采纳。",
+    "file": "docs/learning/labs/flow-query-results.txt",
+    "start": "return flags=10 rc=0 data=4294967299/8589934597",
+    "end": "out err=-120 hits=17 bytes=29"
+  },
+  {
+    "id": "off18-lab-full",
+    "title": "完整计数、驱动错误、有效双零",
+    "summary": "三个例子的 flags 都是 11",
+    "symbol": "flow-query-results.txt",
+    "detail": "第一次读到超过 32 位的完整计数，第二次驱动报错，第三次成功读到双零。无效参数没有增加查询次数。",
+    "file": "docs/learning/labs/flow-query-results.txt",
+    "start": "return flags=11 rc=0 data=4294967299/8589934597",
+    "end": "total=6 before_invalid=6"
+  },
+  {
+    "id": "off18-card-port",
+    "title": "谁负责安装，包从哪里来",
+    "summary": "在 7 号口创建，匹配端点 31 的报文",
+    "symbol": "make_rule()",
+    "detail": "换到同一文件的编译用例。安装口用于控制操作，源端点写进匹配条件。",
+    "file": "tests/unit/test_flow_contract.c",
+    "start": "return (struct dppd_rule){.id = UINT64_C(0x100000057),",
+    "end": ".matches = {{.type = DPPD_MATCH_REPRESENTED_PORT, .spec.ethdev_port_id = 31}, {.type = DPPD_MATCH_ETH},"
+  },
+  {
+    "id": "off18-card-action",
+    "title": "匹配之后报文去哪里",
+    "summary": "命中时先计数，再转给端点 42",
+    "symbol": "make_rule()",
+    "detail": "控制程序可以运行在主机或卡上 CPU。要证明报文在交换硬件中转发，还需要报文与运行时证据。",
+    "file": "tests/unit/test_flow_contract.c",
+    "start": "{.type = DPPD_MATCH_UDP,",
+    "end": ".actions = {{.type = DPPD_ACTION_COUNT}, {.type = DPPD_ACTION_REPRESENTED_PORT, .conf.ethdev_port_id = 42}}};"
+  },
+  {
+    "id": "off18-card-flags",
+    "title": "版本宏影响交换方向标志",
+    "summary": "两组宏覆盖 transfer 的两种编译分支",
+    "symbol": "dppd_compile_flow()",
+    "detail": "这里编译的是项目约定的方向属性，真正的设备能否接受这条组合还要由目标驱动校验。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "#if RTE_VERSION < RTE_VERSION_NUM(22, 11, 0, 0)",
+    "end": "compiled->attr.transfer = 1;"
+  },
+  {
+    "id": "off18-card-plan",
+    "title": "项目怎样生成两个方向",
+    "summary": "同一个安装口，反向规则交换匹配源和目标",
+    "symbol": "dppd_transfer_graph_build()",
+    "detail": "这里回到第 11 章的双向示例。正向 10 到 12，反向 12 到 10，各自的独立 COUNT 分开累计。",
+    "file": "lib/control/transfer.c",
+    "start": "rule->install_port_id = spec->install_port_id;",
+    "end": "}"
+  },
+  {
+    "id": "off18-card-limit",
+    "title": "规划成功能证明什么",
+    "summary": "本项目要求 transfer 使用硬件路径",
+    "symbol": "dppd_transfer_graph_build()",
+    "detail": "规划阶段检查执行方式和端点约束。即使顺利生成规则图，真实创建、命中和送达还需要分开验证。",
+    "file": "lib/control/transfer.c",
+    "start": "rule->actions[rule->nb_actions - 1].type = DPPD_ACTION_REPRESENTED_PORT;",
+    "end": "return fail(0, \"topology plan only; PMD validation and hardware acceptance remain required\", message, message_size);"
+  },
+  {
+    "id": "off18-proof-sample",
+    "title": "先拿六个包做对照",
+    "summary": "96 和 128 字节各 3 帧",
+    "symbol": "PacketEvidenceTests.setUp()",
+    "detail": "计数从 7 包、100 字节增加到 13 包、772 字节，增量应该等于帧总数和总长度。",
+    "file": "tests/unit/test_m3_hardware.py",
+    "start": "self.frames = [b\"\\x01\" * 96, b\"\\x02\" * 128]",
+    "end": "self.workers = {\"rx_packets\": 10, \"rx_bytes\": 400, \"tx_packets\": 9, \"tx_bytes\": 300}"
+  },
+  {
+    "id": "off18-proof-pcap",
+    "title": "收发两端看完整帧",
+    "summary": "比较每种帧出现几次，允许换序",
+    "symbol": "verify_packet_evidence()",
+    "detail": "只看总包数无法发现一帧被另一帧替换。这里把完整帧字节作为键，发送记录和接收记录都要符合预期。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "expected = Counter({frame: packets for frame in frames})",
+    "end": "raise ValueError(\"真实提交/外部接收 PCAP 的报文字节或包数不一致\")"
+  },
+  {
+    "id": "off18-proof-delta",
+    "title": "把 COUNT 和 worker 对上",
+    "summary": "要求增量 6 包、672 字节，worker 的四项统计不变",
+    "symbol": "verify_packet_evidence()",
+    "detail": "比较的是同一窗口的差值。worker 可能原来就有累计值，这里只要求本轮没有变化。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "expected_packets = len(frames) * packets",
+    "end": "return {\"packets\": expected_packets, \"bytes\": expected_bytes, \"byte_exact\": True}"
+  },
+  {
+    "id": "off18-proof-input",
+    "title": "每次只改一项",
+    "summary": "换序、少一帧、多一个字节或 worker 多收一包",
+    "symbol": "replay()",
+    "detail": "样本在内存生成，复用项目的 PCAP 和核对函数。这四个变化分别在每种帧 3 次和 8 次时重复。",
+    "file": "docs/learning/labs/run_packet_evidence.py",
+    "start": "cases = (",
+    "end": "result = checks.HARDWARE.verify_packet_evidence(tx, rx, frames, copies, before, count, workers, observed)"
+  },
+  {
+    "id": "off18-proof-log",
+    "title": "核对八组离线运行结果",
+    "summary": "换序通过，其余变化由对应检查拒绝",
+    "symbol": "packet-evidence-results.txt",
+    "detail": "每种重复 8 次时得到 16 包、1792 字节。下面用同一个预期值读真机流程。",
+    "file": "docs/learning/labs/packet-evidence-results.txt",
+    "start": "synthetic copies=3 reorder accepted packets=6 bytes=672",
+    "end": "synthetic copies=8 worker-rx rejected by worker"
+  },
+  {
+    "id": "off18-live-before",
+    "title": "真机窗口开始前先建立基线",
+    "summary": "按安装版本查规则状态、COUNT 和 worker 统计",
+    "symbol": "live_run()",
+    "detail": "以下为源码走读。本次没有运行实机入口。脚本先确认安装路径是 rte_flow，再保存基线。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "installed_generation = fields(apply[\"stdout\"])[\"generation\"]",
+    "end": "workers_before = {key: int(number) for key, number in fields(ctl(\"stats\")[\"stdout\"]).items()}"
+  },
+  {
+    "id": "off18-live-frames",
+    "title": "给每组帧加本轮标识",
+    "summary": "两种帧各发 8 次，排除其他轮次的流量",
+    "symbol": "live_run()",
+    "detail": "和离线对照使用相同的两种帧长。真机还要确认进程身份、外部对端和本轮标识。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "payload = (\"DPPD-M3-HW:\" + report[\"run_id\"] + \":\" + str(index)).encode()",
+    "end": "\"frames_hex\": [frame.hex() for frame in frames], \"packets_per_frame\": 8}, indent=2))"
+  },
+  {
+    "id": "off18-live-pause",
+    "title": "确认收发窗口内 daemon 已暂停",
+    "summary": "在外部流量开始前和结束后检查全部线程",
+    "symbol": "live_run()",
+    "detail": "TX 记录证明发送端成功提交，目标端的 RX 记录才用于核对送达。另需核对采集来源和对端身份。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "(destination / \"frame-spec.json\").write_text(json.dumps({\"run_id\": report[\"run_id\"],",
+    "end": "(destination / \"external-rx.pcap\").write_bytes(rx)"
+  },
+  {
+    "id": "off18-live-after",
+    "title": "恢复后重新查询",
+    "summary": "核对进程身份，区分一次读取和限时等待",
+    "symbol": "live_run()",
+    "detail": "PCI-only 分支允许等一段时间，普通分支直接按版本读取。最后将两次计数和两份 PCAP 传给刚才的验证函数。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "(destination / \"external-rx.pcap\").write_bytes(rx)",
+    "end": "workers_before, workers_after)"
+  },
+  {
+    "id": "off18-live-wait",
+    "title": "等待计数也有边界",
+    "summary": "超过预期、意外归零或超时都失败",
+    "symbol": "wait_private_count()",
+    "detail": "每次都核对返回的 ID 和版本。只有两项刚好到达目标才能通过，不能只看数字有没有变大。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "def wait_private_count(ctl, rid, generation, before, frames, packets, timeout=3):",
+    "end": "raise RuntimeError(\"恢复全部 daemon 线程后私有 COUNT 在限时内没有更新到精确报文数量\")"
+  },
+  {
+    "id": "off18-live-scope",
+    "title": "这次的结论能用到哪里",
+    "summary": "基础项通过时整体状态仍为 partial",
+    "symbol": "live_run()",
+    "detail": "实机基线只覆盖本次设备和模板。本机完成的是离线检查，下一步从测试中独立复盘规划、安装和计数。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "for stage in (\"transfer_\" + template, \"count\", \"cpu_bypass\"):",
+    "end": "report[\"limitations\"].append(\"能力仅覆盖本轮已记录的阶段和模板，未执行的模板与真实移除仍缺实机证据\")"
+  }
+]

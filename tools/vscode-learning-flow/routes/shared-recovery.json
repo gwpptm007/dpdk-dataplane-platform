@@ -1,0 +1,512 @@
+[
+  {
+    "id": "sc23-entry-main",
+    "title": "从这里接上第 22 章",
+    "summary": "旧进程已经无法接收清理命令",
+    "symbol": "run_case()",
+    "detail": "第二次启动成功创建 900，脚本保存快照字节，随后强制结束这个进程。先看哪些东西留在磁盘上。",
+    "file": "tests/integration/m3_shared_recovery.py",
+    "start": "daemon = start(\"crashed.log\")",
+    "end": "sock.unlink(missing_ok=True)"
+  },
+  {
+    "id": "sc23-entry-files",
+    "title": "一个目录里有三个路径",
+    "summary": "管理入口与两个持久文件",
+    "symbol": "run_case()",
+    "detail": "ctl.sock 供进程接收请求，state.bin 保存要重建的配置，recovery.bin 保存旧进程在网口上的操作记录。",
+    "file": "tests/integration/m3_shared_recovery.py",
+    "start": "sock, state, guard = directory / \"ctl.sock\", directory / \"storage/state.bin\", directory / \"recovery.bin\"",
+    "end": "preload = [str(build / \"tests/integration/libdppd_shared_recovery_faults.so\")]"
+  },
+  {
+    "id": "sc23-entry-driver",
+    "title": "选择模拟驱动",
+    "summary": "只替换本测试的共享计数器接口",
+    "symbol": "run_case()",
+    "detail": "通过测试进程的环境加载模拟驱动。命令显式传入恢复日志路径，标准启动参数另有快照路径。",
+    "file": "tests/integration/m3_shared_recovery.py",
+    "start": "daemon_env = dict(environment, LD_PRELOAD=\":\".join(preload),",
+    "end": "command = daemon_command(build, directory, 1) + [\"--recovery-path\", str(guard)]"
+  },
+  {
+    "id": "sc23-entry-object",
+    "title": "为什么实验能确认对象已释放",
+    "summary": "900 只占用测试进程的堆内存",
+    "symbol": "rte_flow_action_handle_create()",
+    "detail": "测试对象由 calloc 分配，进程结束后随内存释放。对真实网卡还需要独立核实设备上的清理结果。",
+    "file": "tests/integration/shared_recovery_faults.c",
+    "start": "struct test_shared_count *object = calloc(1, sizeof(*object));",
+    "end": "return (struct rte_flow_action_handle *)object;"
+  },
+  {
+    "id": "sc23-entry-next",
+    "title": "重启会发生什么",
+    "summary": "先查记录，再验证重启被拒",
+    "symbol": "run_case()",
+    "detail": "旧进程退出后，脚本先查看日志再尝试启动。900 的版本为什么是 3，要从前一轮正常创建和删除找答案。",
+    "file": "tests/integration/m3_shared_recovery.py",
+    "start": "status, text = inspect(\"crash-record.txt\")",
+    "end": "blocked_restart(\"crash-restart-blocked.log\")"
+  },
+  {
+    "id": "sc23-version-first",
+    "title": "回到第一次启动",
+    "summary": "先建 900/1，再删除",
+    "symbol": "run_case()",
+    "detail": "在空目录中创建端口 0 的入口计数器。新建后没有流量，查询得到 0。删除它会把集合版本从 1 推到 2。",
+    "file": "tests/integration/m3_shared_recovery.py",
+    "start": "daemon = start(\"normal.log\")",
+    "end": "stop(daemon)"
+  },
+  {
+    "id": "sc23-version-args",
+    "title": "命令里只有三个参数",
+    "summary": "900、0 和 ingress",
+    "symbol": "build_shared_request()",
+    "detail": "依次解析 ID、安装端口和方向。新建命令没有指定对象版本，由控制层统一分配。",
+    "file": "app/dppctl/main.c",
+    "start": "if (argc == 4 && strcmp(argv[0], \"shared-count-create\") == 0) {",
+    "end": "spec->domain = DPPD_RULE_DOMAIN_INGRESS;"
+  },
+  {
+    "id": "sc23-version-server",
+    "title": "管理请求转交控制层",
+    "summary": "接收配置并返回对象信息",
+    "symbol": "dppd_management_handle()",
+    "detail": "服务端取出 shared_count_create，传给控制层。下面跟随同一个 spec 看 generation 从哪里来。",
+    "file": "lib/management/server.c",
+    "start": "case DPPD_MANAGEMENT_SHARED_COUNT_CREATE:",
+    "end": "&response->payload.shared_count);"
+  },
+  {
+    "id": "sc23-version-allocate",
+    "title": "分配候选版本",
+    "summary": "当前共享集合版本加一",
+    "symbol": "dppd_control_shared_count_create()",
+    "detail": "在空集合版本为 2 时再创建 900，候选版本是 3。驱动创建成功后才更新集合版本和配置文件。",
+    "file": "lib/control/control.c",
+    "start": "candidate.generation = service->shared_count_revision + 1U;",
+    "end": "rc = persist_current_repository(service);"
+  },
+  {
+    "id": "sc23-version-delete",
+    "title": "删除也会增加版本",
+    "summary": "删掉最后一个计数器，集合仍有版本",
+    "symbol": "dppd_control_shared_count_delete()",
+    "detail": "驱动成功删除 900/1 后，递增 shared_count_revision 并写快照。此时集合版本是 2，数量为 0。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_rte_flow_backend_shared_count_destroy(&service->rte_flow, id, expected, &error);",
+    "end": "*revision = service->shared_count_revision;"
+  },
+  {
+    "id": "sc23-version-disk",
+    "title": "空集合也要记住 2",
+    "summary": "版本和数量分别写入文件头",
+    "symbol": "dppd_persistence_save_with_shared()",
+    "detail": "共享配置的集合版本与对象数量分别保存。新进程加载文件后可以从上一次使用的版本继续。",
+    "file": "lib/control/persistence.c",
+    "start": "put_u64_le(header + 48, shared_revision);",
+    "end": "put_u32_le(header + 60, DPPD_SNAPSHOT_V5_SHARED_SIZE);"
+  },
+  {
+    "id": "sc23-version-return",
+    "title": "第二次创建得到 900/3",
+    "summary": "用实际输出核对分配结果",
+    "symbol": "实验结果",
+    "detail": "900 是对象 ID，3 是对象版本，2 是第二次创建尝试的编号。日志版本 7 和 8 随记录变化，下面看写入顺序。",
+    "file": "docs/learning/labs/shared-recovery-results.txt",
+    "start": "process=crash",
+    "end": "state.bin shared_revision=3 count=1"
+  },
+  {
+    "id": "sc23-files-bind",
+    "title": "找到三个回调的绑定",
+    "summary": "创建前、创建后和删除后",
+    "symbol": "main()",
+    "detail": "配置恢复日志时，先给网卡规则管理对象绑定记录函数，随后才重放快照。命令创建和重放都会经过这些回调。",
+    "file": "app/dppd/main.c",
+    "start": "control.rte_flow.before_shared_create = prepare_shared_recovery;",
+    "end": "int restore_rc = dppd_control_persistence_restore(&control, config.state_path);"
+  },
+  {
+    "id": "sc23-files-before",
+    "title": "驱动调用之前",
+    "summary": "先保存创建意图",
+    "symbol": "dppd_rte_flow_backend_shared_count_create()",
+    "detail": "before_shared_create 返回尝试编号。登记失败或没有有效编号时会提前返回，驱动不会收到创建请求。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "if (backend->before_shared_create != NULL) {",
+    "end": "return shared_error(error, -EUCLEAN, \"indirect create intent has no attempt identity\");"
+  },
+  {
+    "id": "sc23-files-port",
+    "title": "登记端口后登记尝试",
+    "summary": "同一端口可以创建多个对象",
+    "symbol": "prepare_shared_recovery()",
+    "detail": "先保存端口 0 的设备身份，再记录共享计数器的创建意图。两层记录分别回答在哪个端口、做了哪次创建。",
+    "file": "app/dppd/main.c",
+    "start": "rc = dppd_recovery_guard_prepare_shared(recovery->guard, spec, port->identity.device_name, endpoint->driver_name,",
+    "end": "rc = dppd_recovery_guard_begin_shared(recovery->guard, spec, attempt);"
+  },
+  {
+    "id": "sc23-files-id",
+    "title": "计数器怎样写入日志",
+    "summary": "kind 区分计数器与规则",
+    "symbol": "dppd_recovery_guard_begin_shared()",
+    "detail": "计数器本身的 ID 和版本传给 begin_attempt。日志共用字段 rule_id 表示被创建对象的 ID。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "const struct dppd_recovery_attempt typed = {.kind = DPPD_RECOVERY_OBJECT_SHARED_COUNT, .domain = spec->domain};",
+    "end": "return begin_attempt(guard, spec->install_port_id, spec->id, spec->generation, attempt, NULL, NULL, &typed);"
+  },
+  {
+    "id": "sc23-files-intent",
+    "title": "分配 attempt",
+    "summary": "写入第二次创建的意图",
+    "symbol": "begin_attempt()",
+    "detail": "对象 ID 和 generation 来自配置，id 取递增后的 last_attempt。这一步先记 INTENT，防止在驱动调用中途退出却没有记录。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "next.attempts[slot] = (struct dppd_recovery_attempt){.id = ++next.last_attempt,",
+    "end": "next.attempts[slot].shared_generation = typed->shared_generation;"
+  },
+  {
+    "id": "sc23-files-sync",
+    "title": "先同步再使用编号",
+    "summary": "写入成功后才更新内存记录",
+    "symbol": "save()",
+    "detail": "先把编码后的记录写入文件，再执行 fsync。同步完成后才用新内容替换内存记录。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "ssize_t written = pwrite(guard->fd, bytes + done, size - done, (off_t)done);",
+    "end": "return 0;"
+  },
+  {
+    "id": "sc23-files-call",
+    "title": "调用驱动，登记结果",
+    "summary": "同一个 attempt 串起两次写入",
+    "symbol": "dppd_rte_flow_backend_shared_count_create()",
+    "detail": "驱动返回后立即调用 after_shared_create，传入尝试编号和驱动返回码。即使没有取得句柄，也要先记录创建结果。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "int rc = backend->api.shared_count_create(spec, &next, error);",
+    "end": "return recorded == 0 ? rc : shared_error(error, -EUCLEAN, \"indirect create outcome was not durably recorded\");"
+  },
+  {
+    "id": "sc23-files-finish",
+    "title": "创建结果写到哪里",
+    "summary": "按编号查找原来的 INTENT",
+    "symbol": "dppd_recovery_guard_created()",
+    "detail": "成功记录 CREATED，失败记录 CREATE_FAILED。这里修改的是恢复日志，记录调用经过。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "if (guard->record.attempts[slot].phase != DPPD_RECOVERY_INTENT)",
+    "end": "entry->evidence = evidence;"
+  },
+  {
+    "id": "sc23-files-spec",
+    "title": "快照保存什么",
+    "summary": "只需四个配置字段",
+    "symbol": "encode_shared_spec()",
+    "detail": "保存 ID、版本、端口和方向。新进程重建计数器时重新分配句柄，累计命中值不会从这里恢复。",
+    "file": "lib/control/persistence.c",
+    "start": "static void encode_shared_spec(const struct dppd_shared_count_spec *spec, uint8_t *output)",
+    "end": "put_u32_le(output + 20, (uint32_t)spec->domain);"
+  },
+  {
+    "id": "sc23-gate-lock",
+    "title": "锁已经释放，记录还在",
+    "summary": "新进程能打开文件",
+    "symbol": "dppd_recovery_guard_open()",
+    "detail": "排他锁解决同时访问的问题。旧进程退出后可以重新加锁，随后还要读取原有记录并核对快照路径。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "if (flock(guard->fd, LOCK_EX | LOCK_NB) != 0) {",
+    "end": "rc = -EXDEV;"
+  },
+  {
+    "id": "sc23-gate-write",
+    "title": "能读取不代表可写入新尝试",
+    "summary": "count 必须为 0",
+    "symbol": "dppd_recovery_guard_open()",
+    "detail": "这里的 writable 表示能否登记本轮安装。旧记录尚未核对时，即使是正常启动入口也得不到这个权限。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "guard->writable = state_path != NULL && guard->record.count == 0;",
+    "end": "return 0;"
+  },
+  {
+    "id": "sc23-gate-count",
+    "title": "count 到底数的是什么",
+    "summary": "登记的端口数与尝试槽位数",
+    "symbol": "dppd_recovery_record",
+    "detail": "count 对应端口数组，attempt_count 对应尝试槽位。一个端口上可以有多次创建，不能用端口数推断残留对象数。",
+    "file": "include/dppd/recovery_guard.h",
+    "start": "struct dppd_recovery_record {",
+    "end": "struct dppd_recovery_attempt attempts[DPPD_RECOVERY_ATTEMPT_LIMIT];"
+  },
+  {
+    "id": "sc23-gate-branch",
+    "title": "实际拒绝启动的位置",
+    "summary": "发现旧端口记录便退出",
+    "symbol": "main()",
+    "detail": "EAL 已经探测设备。这里判断登记端口数，输出日志版本和待核对端口数，直接跳到 cleanup_eal。",
+    "file": "app/dppd/main.c",
+    "start": "if (recovery_guard.record.count != 0) {",
+    "end": "goto cleanup_eal;"
+  },
+  {
+    "id": "sc23-gate-skip",
+    "title": "被跳过的初始化",
+    "summary": "网口和队列还没配置",
+    "symbol": "dppd_runtime_init()",
+    "detail": "旧记录阻止了这次调用。程序不会进入第 22 章的隔离管理循环，也不会开始快照重放。",
+    "file": "app/dppd/main.c",
+    "start": "if (dppd_runtime_init(&runtime, &config) != 0)",
+    "end": "goto cleanup_eal;"
+  },
+  {
+    "id": "sc23-gate-test",
+    "title": "从外部核对启动结果",
+    "summary": "拒绝启动时保留两份原文件",
+    "symbol": "blocked_restart()",
+    "detail": "Linux 用例检查退出码、两个输出流、管理 socket 和文件字节，确认失败进程没有推进业务启动。",
+    "file": "tests/integration/m3_shared_recovery.py",
+    "start": "def blocked_restart(name):",
+    "end": "check(before == (guard.read_bytes(), state.read_bytes()), \"blocked startup changed durable state\")"
+  },
+  {
+    "id": "sc23-plan-fields",
+    "title": "读懂 show 的两行输出",
+    "summary": "rule=900 与 shared-id=0 可以同时出现",
+    "symbol": "dppd-recovery show",
+    "detail": "第一行描述本次创建的计数器。第二行的 shared-id 和 shared-generation 描述规则引用，计数器自己没有这样的引用。",
+    "file": "app/dppd_recovery/main.c",
+    "start": "\"attempt=%\" PRIu64 \" rule=%\" PRIu64 \" generation=%\" PRIu64",
+    "end": "attempt->shared_generation);"
+  },
+  {
+    "id": "sc23-plan-query",
+    "title": "为什么命令返回错误",
+    "summary": "net_ring 不支持这个检查",
+    "symbol": "dppd_recovery_inspect()",
+    "detail": "本测试的虚拟端口是 net_ring。这里的过滤器检查只支持 net_tap，会返回 -ENOTSUP。",
+    "file": "lib/control/recovery_inspect.c",
+    "start": "if (strcmp(port->driver, \"net_tap\") != 0) {",
+    "end": "return -ENOTSUP;"
+  },
+  {
+    "id": "sc23-plan-call",
+    "title": "命令仍会打印清理计划",
+    "summary": "设备检查与对象分类分开处理",
+    "symbol": "plan_record()",
+    "detail": "保留设备检查的返回码，同时把记录和检查结果传入计划函数。命令可以既输出分类原因，又向调用者返回检查错误。",
+    "file": "app/dppd_recovery/main.c",
+    "start": "errors[port] = dppd_recovery_inspect(&record->ports[port], &inspections[port]);",
+    "end": "int rc = dppd_recovery_plan_build(record, inspections, errors, watch_error, &plan);"
+  },
+  {
+    "id": "sc23-plan-class",
+    "title": "共享对象为什么被排除",
+    "summary": "看对象种类和共享引用",
+    "symbol": "classify()",
+    "detail": "计数器本身对应 INDIRECT_OBJECT，引用计数器的规则对应 SHARED_REFERENCE。两者都不能独立作为 TAP 删除候选。",
+    "file": "lib/control/recovery_plan.c",
+    "start": "if (attempt->kind != DPPD_RECOVERY_OBJECT_FLOW)",
+    "end": "return DPPD_PLAN_SHARED_REFERENCE;"
+  },
+  {
+    "id": "sc23-plan-result",
+    "title": "零候选的真正含义",
+    "summary": "只把 MATCH 计为候选",
+    "symbol": "dppd_recovery_plan_build()",
+    "detail": "这次共享计数器被算入 rejected。没有可自动删除的候选，仍需外部核实设备上的对象。",
+    "file": "lib/control/recovery_plan.c",
+    "start": "entry->reason = classify(record, inspections, attempt, plan->inventory_complete, entry);",
+    "end": "++plan->rejected;"
+  },
+  {
+    "id": "sc23-plan-proof",
+    "title": "用完整的空列表做对照",
+    "summary": "即便检查完整，候选数也为 0",
+    "symbol": "check_blocked()",
+    "detail": "实验直接调用项目的规划函数，传入空的模拟过滤器列表。函数成功返回，拒绝原因仍是共享对象需要外部核对。",
+    "file": "docs/learning/labs/shared_recovery.c",
+    "start": "const struct dppd_recovery_inspection empty = {.state = DPPD_INSPECT_PRESENT};",
+    "end": "assert(plan.entries[0].reason == DPPD_PLAN_INDIRECT_OBJECT);"
+  },
+  {
+    "id": "sc23-ack-pre",
+    "title": "先验旧版本",
+    "summary": "过期的确认不能改变文件",
+    "symbol": "run_case()",
+    "detail": "模拟对象随测试进程结束释放。Linux 用例用上一轮正常退出的日志版本请求确认，要收到 -ESTALE，两份文件均不变。",
+    "file": "tests/integration/m3_shared_recovery.py",
+    "start": "tool(\"acknowledge-clean\", guard, old_revision, \"--external-cleanup-complete\", error=errno.ESTALE)",
+    "end": "tool(\"acknowledge-clean\", guard, status[\"revision\"], \"--external-cleanup-complete\")"
+  },
+  {
+    "id": "sc23-ack-current",
+    "title": "确认的目标是日志版本",
+    "summary": "版本必须等于当前记录",
+    "symbol": "dppd_recovery_guard_acknowledge()",
+    "detail": "Windows 实验先传入 7，而当前版本是 8。版本不符直接返回 -ESTALE，外部确认针对的记录必须仍是当前这一份。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "int dppd_recovery_guard_acknowledge(struct dppd_recovery_guard *guard, uint64_t revision)",
+    "end": "return clear_record(guard);"
+  },
+  {
+    "id": "sc23-ack-clear",
+    "title": "只清空恢复记录",
+    "summary": "版本递增，保留 last_attempt",
+    "symbol": "clear_record()",
+    "detail": "确认后清空端口和尝试槽位，不重置已发放的尝试编号。这里没有调用驱动，也没有修改 state.bin。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "next.count = 0;",
+    "end": "int rc = save(guard, &next);"
+  },
+  {
+    "id": "sc23-ack-proof",
+    "title": "对照两次确认",
+    "summary": "日志 8 变 9，配置文件保持不变",
+    "symbol": "实验结果",
+    "detail": "过期确认失败后，按当前日志版本确认成功。这里只用测试进程内存对象，真实网卡的清理结果仍需独立核实。",
+    "file": "docs/learning/labs/shared-recovery-results.txt",
+    "start": "ack requested=7 current=8 rc=-ESTALE",
+    "end": "ack state.bin=unchanged recovery.bin=updated"
+  },
+  {
+    "id": "sc23-ack-replay",
+    "title": "重放使用原来的配置",
+    "summary": "绕过分配新版本的入口",
+    "symbol": "control_restore_impl()",
+    "detail": "新进程从快照逐个取出共享对象的配置，直接按 900/3 创建驱动对象。后面才能安装引用该计数器的规则。",
+    "file": "lib/control/control.c",
+    "start": "for (i = 0; i < snapshot.shared_count; ++i) {",
+    "end": "rc = dppd_rte_flow_backend_shared_count_create(&service->rte_flow, &snapshot.shared_counts[i], &error);"
+  },
+  {
+    "id": "sc23-ack-new",
+    "title": "同一配置的新尝试",
+    "summary": "版本仍然是 3，attempt 变为 3",
+    "symbol": "实验结果",
+    "detail": "重放复用了对象版本，重新分配尝试编号和句柄。重新读取计数器得到的 hits 与 bytes 都为 0。",
+    "file": "docs/learning/labs/shared-recovery-results.txt",
+    "start": "process=restore",
+    "end": "state.bin shared_revision=3 count=1"
+  },
+  {
+    "id": "sc23-ack-list",
+    "title": "核对内容后正常删除",
+    "summary": "回到管理命令看原版本",
+    "symbol": "run_case()",
+    "detail": "Linux 用例核对端口、方向、版本、引用数和文件。删除重建的 900 后集合版本升为 4。",
+    "file": "tests/integration/m3_shared_recovery.py",
+    "start": "daemon = start(\"restored.log\")",
+    "end": "check(removed[\"revision\"] == \"4\", str(removed))"
+  },
+  {
+    "id": "sc23-failure-begin",
+    "title": "再创建 901",
+    "summary": "从集合版本 4 出发",
+    "symbol": "run_case()",
+    "detail": "901 的候选版本是 5，模拟驱动返回 -ENOSPC。测试先确认列表为空，配置文件未变。",
+    "file": "tests/integration/m3_shared_recovery.py",
+    "start": "daemon_env[\"DPPD_TEST_SHARED_RECOVERY_MODE\"] = \"create-failed\"",
+    "end": "check(state.read_bytes() == saved, \"failed create changed desired snapshot\")"
+  },
+  {
+    "id": "sc23-failure-driver",
+    "title": "没有返回句柄",
+    "summary": "在分配对象前就失败",
+    "symbol": "rte_flow_action_handle_create()",
+    "detail": "模拟驱动在调用 calloc 前返回空指针。真实驱动的失败是否伴随设备残留，需要单独核对。",
+    "file": "tests/integration/shared_recovery_faults.c",
+    "start": "if (strcmp(mode, \"create-failed\") == 0) {",
+    "end": "struct test_shared_count *object = calloc(1, sizeof(*object));"
+  },
+  {
+    "id": "sc23-failure-guard",
+    "title": "为什么不能自动清空日志",
+    "summary": "每次尝试都得确认已删除",
+    "symbol": "dppd_recovery_guard_clean()",
+    "detail": "正常退出只接受 REMOVED。CREATE_FAILED 说明调用报错，缺少删除确认，因此保留记录并返回 -EUCLEAN。",
+    "file": "lib/control/recovery_guard.c",
+    "start": "int dppd_recovery_guard_clean(struct dppd_recovery_guard *guard)",
+    "end": "return guard->writable ? clear_record(guard) : -EUCLEAN;"
+  },
+  {
+    "id": "sc23-failure-exit",
+    "title": "清理不完整，进程退出失败",
+    "summary": "控制层内存可以释放，日志还要保留",
+    "symbol": "main()",
+    "detail": "即使已经释放对象数组，清理恢复日志仍可能失败。Linux 主程序在这里将退出状态置为失败。",
+    "file": "app/dppd/main.c",
+    "start": "if (recovery_guard.fd >= 0 && control.rte_flow.objects == NULL && dppd_recovery_guard_clean(&recovery_guard) != 0) {",
+    "end": "rc = EXIT_FAILURE;"
+  },
+  {
+    "id": "sc23-failure-test",
+    "title": "两种错误分开核对",
+    "summary": "-ENOSPC 与 -EUCLEAN",
+    "symbol": "failed_create()",
+    "detail": "创建接口报资源不足，配置仍为空。控制层结束后，恢复日志的退出检查单独报 -EUCLEAN。",
+    "file": "docs/learning/labs/shared_recovery.c",
+    "start": "assert(dppd_control_shared_count_create(&control, &spec, &info) == -ENOSPC && live == 0);",
+    "end": "puts(\"create=-ENOSPC live=0 clean=-EUCLEAN\");"
+  },
+  {
+    "id": "sc23-failure-restart",
+    "title": "下一次启动仍然受阻",
+    "summary": "记录里找得到 901/5",
+    "symbol": "run_case()",
+    "detail": "脚本检查 CREATE_FAILED 和原始错误，再让新进程尝试启动。与 900 异常退出一样，旧记录还需要核对。",
+    "file": "tests/integration/m3_shared_recovery.py",
+    "start": "check(daemon.returncode != 0, \"unknown failed create incorrectly acknowledged clean\")",
+    "end": "blocked_restart(\"failed-create-restart-blocked.log\")"
+  },
+  {
+    "id": "sc23-lab-script",
+    "title": "复跑整组实验",
+    "summary": "11 个独立进程共用临时目录",
+    "symbol": "run_shared_recovery.py",
+    "detail": "正常创建删除、异常退出、核对与重放之后，再试创建失败。两次 inspect_and_ack 各启动三个进程。",
+    "file": "docs/learning/labs/run_shared_recovery.py",
+    "start": "yield from invoke(\"normal\")",
+    "end": "yield from invoke(\"reopen\")"
+  },
+  {
+    "id": "sc23-lab-exit",
+    "title": "模拟突然退出",
+    "summary": "约定退出码 23",
+    "symbol": "run_counter()",
+    "detail": "只在实验进程调用 _Exit，跳过删除计数器和退出清理。Linux 脚本使用 SIGKILL，不能把两种退出码混用。",
+    "file": "docs/learning/labs/shared_recovery.c",
+    "start": "if (crash) {",
+    "end": "_Exit(23);"
+  },
+  {
+    "id": "sc23-lab-bytes",
+    "title": "逐字节比较两份文件",
+    "summary": "检查和旧确认均不写入",
+    "symbol": "inspect_and_ack()",
+    "detail": "先记录两个文件的原始字节。正确确认后只允许 recovery.bin 改变，state.bin 必须保持一致。",
+    "file": "docs/learning/labs/run_shared_recovery.py",
+    "start": "original = state.read_bytes(), guard.read_bytes()",
+    "end": "yield \"ack state.bin=unchanged recovery.bin=updated\""
+  },
+  {
+    "id": "sc23-lab-record",
+    "title": "核对最后一组输出",
+    "summary": "没有 901，仍有失败记录",
+    "symbol": "实验结果",
+    "detail": "日志版本 17 保存了 901 的失败结果。正确确认后升到 18，重新打开时才允许登记新的尝试。",
+    "file": "docs/learning/labs/shared-recovery-results.txt",
+    "start": "process=fail",
+    "end": "open writable=yes attempts=0"
+  },
+  {
+    "id": "sc23-lab-next",
+    "title": "如果立刻用相同版本重试",
+    "summary": "下一阶段换到单元测试 900/4",
+    "symbol": "failed_retry()",
+    "detail": "下一组测试使用端口 7。第一次返回 -ENOSPC 后再用相同配置创建，观察两个尝试编号如何分别保留。",
+    "file": "tests/unit/test_shared_recovery_backend.c",
+    "start": "assert(dppd_rte_flow_backend_shared_count_create(&backend, &spec, NULL) == -ENOSPC);",
+    "end": "assert(dppd_rte_flow_backend_shared_count_create(&backend, &spec, NULL) == 0);"
+  }
+]

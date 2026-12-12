@@ -56,7 +56,12 @@ struct dppd_flow_state_config {
     struct dppd_admission_config admission;
     enum dppd_flow_state_mode mode;
     uint16_t port_id;
+    /**
+     * rule_capacity 限制规则总数，queue_count 指定提交队列数
+     * depth 限制每个队列同时处理的操作数，queue_capacity[q] 限制该队列容纳的规则数
+     */
     uint32_t rule_capacity, queue_count, depth, queue_capacity[8];
+    /** 前两项限制模板和共享计数器的引用数，后两项限制网卡计数器和老化对象数 */
     uint32_t template_leases, shared_leases, native_counters, native_aging;
     uint64_t timeout_ns;
 };

@@ -115,7 +115,7 @@ int dppd_plan_rule(const struct dppd_planner_context *context, const struct dppd
     }
 
     if (context->hardware_available) {
-        /** 此处选择可尝试的驱动路径，具体规则由事务的 validate 校验 */
+        /** 先计划交给网卡，事务仍要向驱动确认这组匹配条件和动作能否一起使用 */
         if (rule->domain == DPPD_RULE_DOMAIN_TRANSFER) {
             rc = validate_transfer_domain(context, rule, plan);
             if (rc != 0)
@@ -130,7 +130,7 @@ int dppd_plan_rule(const struct dppd_planner_context *context, const struct dppd
     if (rule->fallback == DPPD_FALLBACK_REQUIRE_HARDWARE)
         return reject(plan, DPPD_PLAN_REASON_HARDWARE_UNAVAILABLE, -ENOTSUP);
     if (!software_equivalent)
-        /* 没有等价软件语义时，PREFER_HARDWARE 也不能静默降级 */
+        /** CPU 无法执行相同的匹配条件和动作时，优先使用网卡的规则也必须报错 */
         return reject(plan, DPPD_PLAN_REASON_NO_EQUIVALENT_FALLBACK, -ENOTSUP);
     if (rule->domain == DPPD_RULE_DOMAIN_TRANSFER)
         return reject(plan, DPPD_PLAN_REASON_NO_EQUIVALENT_FALLBACK, -ENOTSUP);

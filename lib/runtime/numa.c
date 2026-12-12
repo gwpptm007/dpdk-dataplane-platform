@@ -5,9 +5,8 @@
 #include <stddef.h>
 
 /**
- * 从 cpus 候选中选出 workers 个不同 lcore，将结果写入 selected，不创建或启动线程
- * 优先与更多网口同 NUMA 节点，再比较该节点已选数量，最后按 lcore 编号决定
- * 成功返回 0，候选不足返回 -ENOSPC，参数或重复 lcore 编号无效返回 -EINVAL
+ * 按队列编号依次选择不同的 lcore，结果写入 selected
+ * 成功返回 0，候选不足返回 -ENOSPC，参数无效或编号重复返回 -EINVAL
  */
 int dppd_numa_select(const struct dppd_numa_cpu *cpus, uint32_t cpu_count, const int *port_sockets, uint16_t port_count,
     uint16_t workers, struct dppd_numa_cpu *selected)
@@ -16,7 +15,7 @@ int dppd_numa_select(const struct dppd_numa_cpu *cpus, uint32_t cpu_count, const
         return -EINVAL;
     if (cpu_count < workers)
         return -ENOSPC;
-    /** 重复编号不是两个可用线程，先拒绝整份输入，避免静默重复绑定 */
+    /** 同一个 lcore 不能同时运行两个收包循环 */
     for (uint32_t i = 0; i < cpu_count; ++i)
         for (uint32_t j = 0; j < i; ++j)
             if (cpus[i].lcore_id == cpus[j].lcore_id)
@@ -34,7 +33,12 @@ int dppd_numa_select(const struct dppd_numa_cpu *cpus, uint32_t cpu_count, const
                 continue;
             for (uint16_t port = 0; port < port_count; ++port)
                 local += cpus[i].socket_id >= 0 && port_sockets[port] == cpus[i].socket_id;
-            /** 相同拓扑总是产生相同布局，未知 socket 不假装与任何网卡同节点 */
+            /**
+             * 先选同节点网口多的核 → 持平时选已分配核少的节点 → 再持平选较小的 lcore_id
+             * 两个节点各接一个网口，节点 0 有核 2、3，节点 1 有核 5、7
+             *   队列 0 → 选 2，四个候选的 local 和 used 都相同
+             *   队列 1 → 选 5，节点 0 已用了一个核，节点 1 还没用过
+             */
             if (best == UINT32_MAX || local > best_local ||
                 (local == best_local &&
                     (used < best_used || (used == best_used && cpus[i].lcore_id < cpus[best].lcore_id)))) {

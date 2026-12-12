@@ -151,7 +151,7 @@ int __wrap_rte_flow_destroy(uint16_t port, struct rte_flow *flow, struct rte_flo
     return destroy_result;
 }
 
-/** 驱动即使返回非零，也可能已经改写局部查询结构，适配层不能泄漏这些半成品 */
+/** 替代 rte_flow_query，先填查询结构再返回指定状态，模拟驱动写入数据后仍报错 */
 int __wrap_rte_flow_query(uint16_t port, struct rte_flow *flow, const struct rte_flow_action *action, void *data,
     struct rte_flow_error *error)
 {
@@ -294,7 +294,7 @@ static void failures(void)
     assert(dppd_flow_flush(install_port, &error) == 0 && error.code == 0 && flush_calls == 2);
 }
 
-/** 四种有效位组合都要覆盖，真实的零值有效，缺失值和驱动失败不能污染已有结果 */
+/** 覆盖四种有效位组合、驱动报错和有效的双零，检查失败时两个输出都保持原值 */
 static void counters(void)
 {
     struct dppd_flow_handle handle = {.rule_id = 1, .port_id = 7, .flow = installed_flow, .has_count = true};
@@ -302,9 +302,11 @@ static void counters(void)
     uint64_t hits, bytes;
     query_hits = UINT64_C(0x100000003);
     query_bytes = UINT64_C(0x200000005);
+    /** fields 低两位分别控制包数和字节数，只有 3 表示两项都有效 */
     for (unsigned int fields = 0; fields < 4; ++fields) {
         query_hits_set = (fields & 1U) != 0;
         query_bytes_set = (fields & 2U) != 0;
+        /** 预填 17 和 29，能发现失败时误清零或只改了一项 */
         hits = 17;
         bytes = 29;
         int rc = dppd_flow_query_count(&handle, &hits, &bytes, &error);

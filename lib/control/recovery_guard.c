@@ -428,8 +428,9 @@ int dppd_recovery_guard_read_locked(int fd, const char *path, struct dppd_recove
 }
 
 /**
- * 在持锁的原文件上写入新记录，fsync 成功后才更新内存
- * 保存遇到错误时标记 faulted 并返回错误
+ * 保存恢复日志，成功返回 0，失败标记 faulted 并返回错误码
+ * pwrite 写入 → fsync 成功 → 更新内存记录
+ * 同步失败 → 保留旧的内存记录，重新打开文件时可能读到新内容
  */
 static int save(struct dppd_recovery_guard *guard, const struct dppd_recovery_record *record)
 {
@@ -737,6 +738,7 @@ static int begin_attempt(struct dppd_recovery_guard *guard, uint16_t port_id, ui
         return -ENOTSUP;
     if (cookie != NULL && (expected == NULL || expected->version != 1 || !dppd_tap_content_valid(expected)))
         return -EINVAL;
+    /** 只复用已确认删除的槽位，例如规则 102 可以覆盖已删除的 100，尝试编号另行分配 */
     for (slot = 0; slot < guard->record.attempt_count; ++slot)
         if (guard->record.attempts[slot].phase == DPPD_RECOVERY_REMOVED)
             break;
@@ -784,6 +786,7 @@ int dppd_recovery_guard_begin(struct dppd_recovery_guard *guard, uint16_t port_i
     return begin_attempt(guard, port_id, rule_id, generation, attempt, NULL, NULL, NULL);
 }
 
+/** 规则引用计数器时先核对同端口、同方向的指定版本，写入规则创建意图后返回尝试编号 */
 int dppd_recovery_guard_begin_flow(struct dppd_recovery_guard *guard, uint16_t port_id, uint64_t rule_id,
     uint64_t generation, enum dppd_rule_domain domain, uint64_t shared_id, uint64_t shared_generation,
     uint64_t *attempt)
@@ -808,7 +811,11 @@ int dppd_recovery_guard_begin_flow(struct dppd_recovery_guard *guard, uint16_t p
                 latest = entry;
             created += entry->phase == DPPD_RECOVERY_CREATED;
         }
-        /** 槽位会复用，必须按尝试编号定位最近一轮，不能借用更早创建成功的记录 */
+        /**
+         * 槽位可以复用，按编号最大的尝试判断最新状态
+         * 多条 CREATED → 无法确定引用哪次创建
+         * 最新一次为唯一的 CREATED → 允许引用，保留之前的失败记录
+         */
         if (created > 1)
             return -EUCLEAN;
         if (latest == NULL || latest->phase != DPPD_RECOVERY_CREATED)
@@ -817,6 +824,7 @@ int dppd_recovery_guard_begin_flow(struct dppd_recovery_guard *guard, uint16_t p
     return begin_attempt(guard, port_id, rule_id, generation, attempt, NULL, NULL, &typed);
 }
 
+/** 以计数器自身的 ID 和版本登记创建意图，写入成功后返回尝试编号 */
 int dppd_recovery_guard_begin_shared(struct dppd_recovery_guard *guard, const struct dppd_shared_count_spec *spec,
     uint64_t *attempt)
 {
@@ -851,7 +859,7 @@ static int attempt_slot(const struct dppd_recovery_guard *guard, uint64_t attemp
     return -ENOENT;
 }
 
-/** 驱动结果独立于观察结果保存，查询失败不能伪造没有新增规则，也不能改写驱动错误 */
+/** 按尝试编号保存驱动创建结果，单独记录查询设备时的错误 */
 int dppd_recovery_guard_created(struct dppd_recovery_guard *guard, uint64_t attempt, int create_error,
     enum dppd_recovery_evidence evidence, int observation_error, const struct dppd_recovery_filter *candidate)
 {
@@ -883,7 +891,7 @@ int dppd_recovery_guard_created(struct dppd_recovery_guard *guard, uint64_t atte
     return save(guard, &next);
 }
 
-/** 驱动删除成功后才标记 removed，失败保留原阶段和最新删除错误，绝不提前复用 */
+/** 按尝试编号记录删除结果，成功标为 REMOVED，失败保留原阶段并记下错误码 */
 int dppd_recovery_guard_removed(struct dppd_recovery_guard *guard, uint64_t attempt, int remove_error)
 {
     struct dppd_recovery_record next;
@@ -896,7 +904,7 @@ int dppd_recovery_guard_removed(struct dppd_recovery_guard *guard, uint64_t atte
     struct dppd_recovery_attempt *entry = &next.attempts[slot];
     if (entry->phase == DPPD_RECOVERY_REMOVED)
         return -EALREADY;
-    /** 创建结果同步失败时磁盘上可能仍为 intent，faulted 已阻止此处覆盖不确定状态 */
+    /** 只有创建意图时无法确认结果，创建报错却留下句柄时仍可登记删除 */
     if (entry->phase == DPPD_RECOVERY_INTENT)
         return -EINVAL;
     entry->remove_error = remove_error;
@@ -906,7 +914,7 @@ int dppd_recovery_guard_removed(struct dppd_recovery_guard *guard, uint64_t atte
     return save(guard, &next);
 }
 
-/** 递增版本并清空端口、尝试和旧会话，保存成功后解除监护绑定 */
+/** 清空端口、尝试和监控会话，保留最后分配的尝试编号 */
 static int clear_record(struct dppd_recovery_guard *guard)
 {
     struct dppd_recovery_record next = guard->record;
@@ -928,19 +936,23 @@ static int clear_record(struct dppd_recovery_guard *guard)
     return rc;
 }
 
-/** 上一进程留下的标记不能由本次空 backend 的退出清理冒充已删除 */
+/** 正常退出时核对本进程的创建记录，全部确认删除后清空记录并返回 0 */
 int dppd_recovery_guard_clean(struct dppd_recovery_guard *guard)
 {
     if (guard == NULL || guard->fd < 0)
         return -EINVAL;
-    /** 没有取得可删除 handle 的失败创建也可能留有对象，只有显式外部确认能解除 */
+    /** 同版本重试成功只解决当前引用，退出时仍要逐条核对旧尝试 */
     for (uint32_t index = 0; index < guard->record.attempt_count; ++index)
         if (guard->record.attempts[index].phase != DPPD_RECOVERY_REMOVED)
             return -EUCLEAN;
     return guard->writable ? clear_record(guard) : -EUCLEAN;
 }
 
-/** 核对本次清理对应的保护记录版本，匹配后清空记录并保存 */
+/**
+ * 外部已完成清理后，按日志版本确认结果，函数本身不操作网卡
+ * 版本不符 → 返回 -ESTALE，保留当前记录
+ * 版本相符且有待核对端口 → 清空端口和尝试记录，保留 last_attempt
+ */
 int dppd_recovery_guard_acknowledge(struct dppd_recovery_guard *guard, uint64_t revision)
 {
     if (guard == NULL || guard->fd < 0)

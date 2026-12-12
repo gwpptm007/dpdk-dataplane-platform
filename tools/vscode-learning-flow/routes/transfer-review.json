@@ -1,0 +1,412 @@
+[
+  {
+    "id": "tr19-entry-main",
+    "title": "找到测试入口",
+    "summary": "从 main 进入复盘",
+    "symbol": "main()",
+    "detail": "先跟 generic_unknown_pair 这一项，后面的 failures 会换一组端口和失败条件。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "generic_unknown_pair();",
+    "end": "generic_unknown_pair();"
+  },
+  {
+    "id": "tr19-entry-reset",
+    "title": "两轮都从空表开始",
+    "summary": "分别建立单向和双向场景",
+    "symbol": "generic_unknown_pair()",
+    "detail": "每轮新建控制对象、临时文件并清空模拟驱动的调用记录。双向这轮会重新创建规则 100。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "static void generic_unknown_pair(void)",
+    "end": "assert(dppd_control_persistence_flush(&control) == 0);"
+  },
+  {
+    "id": "tr19-entry-plan",
+    "title": "先算出需要几条规则",
+    "summary": "把默认源口 10 改为 16",
+    "symbol": "dppd_control_transfer()",
+    "detail": "第三个参数 false 表示只规划。校验和创建次数都为 0，磁盘快照也没变。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "struct snapshot_stamp empty = snapshot_stamp(path);",
+    "end": "assert_snapshot_unchanged(path, &empty);"
+  },
+  {
+    "id": "tr19-entry-install",
+    "title": "带回集合版本申请安装",
+    "summary": "第三个参数换成 true",
+    "symbol": "spec.expected_repository_generation",
+    "detail": "安装时带上刚才读到的版本。成功后比较规则数、集合版本和驱动调用次数。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "/** 用规划时读到的集合版本申请安装，中途有其他规则变更就要重新规划 */",
+    "end": "assert(graph.repository_generation == count);"
+  },
+  {
+    "id": "tr19-ports-default",
+    "title": "分清三个端口",
+    "summary": "安装口 10 保持不变",
+    "symbol": "make_spec()",
+    "detail": "默认从规则 100 开始，开启 COUNT。测试只把源口改为 16，目的口沿用 12。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "static struct dppd_transfer_spec make_spec(void)",
+    "end": ".with_count = 1};"
+  },
+  {
+    "id": "tr19-ports-unknown",
+    "title": "保留端口和交换域",
+    "summary": "去掉 PF、VF 等角色依据",
+    "symbol": "make_generic_topology()",
+    "detail": "unknown 指角色未知。交换域和交换端口编号仍然可用。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "static struct dppd_topology make_generic_topology(void)",
+    "end": "return topology;"
+  },
+  {
+    "id": "tr19-ports-role",
+    "title": "通用 pair 允许角色未知",
+    "summary": "仍要检查端点是否重合",
+    "symbol": "roles_match()",
+    "detail": "普通配对不要求提供 PF 或 VF 身份。同一交换域里两个端点指向同一交换口，仍会被拒绝。",
+    "file": "lib/control/transfer.c",
+    "start": "if (!roles_match(spec->scenario, source->role, destination->role))",
+    "end": "return fail(-EINVAL, \"source and destination alias the same switch port\", message, message_size);"
+  },
+  {
+    "id": "tr19-ports-source",
+    "title": "按方向选择匹配端口",
+    "summary": "规则 100 匹配 16，101 匹配 12",
+    "symbol": "dppd_transfer_graph_build()",
+    "detail": "i 为 0 时取源口，为 1 时取目的口。两条规则的安装口都取 spec.install_port_id。",
+    "file": "lib/control/transfer.c",
+    "start": "struct dppd_transfer_graph next = {.count = spec->bidirectional ? 2 : 1};",
+    "end": "rule->matches[0].spec.ethdev_port_id = i == 0 ? spec->source_port_id : spec->destination_port_id;"
+  },
+  {
+    "id": "tr19-ports-action",
+    "title": "先计数再转发",
+    "summary": "正向送到 12，反向送到 16",
+    "symbol": "DPPD_ACTION_REPRESENTED_PORT",
+    "detail": "本例只启用普通 COUNT。最后一个动作指定转发目标，它和匹配端口互换后就得到反向规则。",
+    "file": "lib/control/transfer.c",
+    "start": "if (spec->with_count) {",
+    "end": "int rc = dppd_plan_rule(&planner, rule, &next.plans[i]);"
+  },
+  {
+    "id": "tr19-ports-domain",
+    "title": "以安装口为准核对交换域",
+    "summary": "从端口 10 读到交换域 77",
+    "symbol": "install_endpoint",
+    "detail": "规划器先查安装口的交换域，再用它核对匹配端口和转发目标。",
+    "file": "lib/control/planner.c",
+    "start": "install_endpoint = dppd_topology_find(context->topology, context->install_port_id);",
+    "end": "domain_id = install_endpoint->switch_domain_id;"
+  },
+  {
+    "id": "tr19-apply-version",
+    "title": "安装前核对集合版本",
+    "summary": "空表的版本 0 也有效",
+    "symbol": "dppd_control_transfer()",
+    "detail": "首次规划允许 ANY。真正安装时要传明确的版本，中途集合发生变化就返回 -ESTALE。",
+    "file": "lib/control/transfer.c",
+    "start": "int dppd_control_transfer(struct dppd_control_service *control, const struct dppd_transfer_spec *spec, bool apply,",
+    "end": "return fail(-ESTALE, \"repository changed; build a fresh transfer plan\", message, message_size);"
+  },
+  {
+    "id": "tr19-apply-check",
+    "title": "两次调用都会重新建图",
+    "summary": "先检查规则 ID 是否已占用",
+    "symbol": "dppd_transfer_graph_build()",
+    "detail": "两条路径都要算方向、检查端口和规则冲突。当前请求没有共享计数，直接记录集合版本并查重。",
+    "file": "lib/control/transfer.c",
+    "start": "int rc = dppd_transfer_graph_build(&context, spec, &next, message, message_size);",
+    "end": "return fail(rc == 0 ? -EEXIST : rc, \"rule ID is already present or unavailable\", message, message_size);"
+  },
+  {
+    "id": "tr19-apply-split",
+    "title": "找到两条路径的分界",
+    "summary": "返回计划，或提交整批请求",
+    "symbol": "if (!apply)",
+    "detail": "只规划到这里就返回。安装时每个方向填一项请求，再调用 dppd_control_create_batch。",
+    "file": "lib/control/transfer.c",
+    "start": "if (!apply) {",
+    "end": "rc = dppd_control_create_batch(control, requests, next.count, created);"
+  },
+  {
+    "id": "tr19-apply-batch",
+    "title": "把两个方向放进同一次事务",
+    "summary": "整批安装成功后才登记规则",
+    "symbol": "dppd_transaction_run()",
+    "detail": "申请安装两条规则时 request_count 是 2。事务按计划调用网卡规则的校验和创建函数。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_transaction_init(&transaction, transaction_id, items, request_count);",
+    "end": "rc = dppd_transaction_run(&transaction, &backends);"
+  },
+  {
+    "id": "tr19-apply-create",
+    "title": "跟进创建回调",
+    "summary": "安装口与当前规则一起传给驱动",
+    "symbol": "backend->api.create()",
+    "detail": "本例用模拟驱动接收这次调用。创建成功后，句柄保存在当前对象里。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "rc = backend->api.create(item->plan.install_port_id, &item->rule, &object->handle, &error);",
+    "end": "object->installed = true;"
+  },
+  {
+    "id": "tr19-apply-fake",
+    "title": "识别两个模拟句柄",
+    "summary": "两次创建分别得到 1 和 2",
+    "symbol": "fake_create()",
+    "detail": "句柄记下规则 ID、版本和安装口。测试用调用序号加一标识 flow，用于区分查询对象。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "static int fake_create(uint16_t port, const struct dppd_rule *rule, struct dppd_flow_handle *handle,",
+    "end": "return 0;"
+  },
+  {
+    "id": "tr19-version-assign",
+    "title": "先给每条规则分配版本",
+    "summary": "从 0 加上序号和 1",
+    "symbol": "base_generation + i + 1U",
+    "detail": "本轮从空表开始，i 为 0 和 1 时分别得到版本 1 和 2。",
+    "file": "lib/control/control.c",
+    "start": "items[i].rule.generation = base_generation + i + 1U;",
+    "end": "items[i].rule.generation = base_generation + i + 1U;"
+  },
+  {
+    "id": "tr19-version-record",
+    "title": "登记时逐条增加集合版本",
+    "summary": "把当时的版本写回当前规则",
+    "symbol": "record->rule.generation",
+    "detail": "登记 101 时集合版本升到 2，先前记录的规则 100 仍保留版本 1。",
+    "file": "lib/control/rule_repository.c",
+    "start": "int rc = dppd_slot_index_insert(&repository->index, rule->id, 0, &slot);",
+    "end": "return 0;"
+  },
+  {
+    "id": "tr19-version-return",
+    "title": "分开看两处返回值",
+    "summary": "逐条回执和最终集合版本",
+    "symbol": "next.repository_generation",
+    "detail": "规则数组逐项取回安装版本，整个图再记录当前集合版本。两处值用途不同。",
+    "file": "lib/control/transfer.c",
+    "start": "next.rules[i].generation = created[i].generation;",
+    "end": "memcpy(results, created, next.count * sizeof(*created));"
+  },
+  {
+    "id": "tr19-version-wrong",
+    "title": "故意用版本 2 查规则 100",
+    "summary": "确认错误发生在驱动查询前",
+    "symbol": "dppd_control_query_count()",
+    "detail": "只有双向这轮才会出现差异。这里传入集合版本 2，断言返回 -ESTALE 且查询次数仍为 0。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "assert(dppd_control_query_count(&control, spec.first_rule_id, graph.repository_generation, &stale) ==",
+    "end": "assert(fake.queries == 0);"
+  },
+  {
+    "id": "tr19-version-check",
+    "title": "找到拒绝查询的判断",
+    "summary": "拿指定版本与规则自己的版本比",
+    "symbol": "expected_generation",
+    "detail": "按 ID 读出的规则 100 是第 1 版。指定的 2 与它不相等，函数直接返回。",
+    "file": "lib/control/control.c",
+    "start": "int dppd_control_query_count(struct dppd_control_service *service, uint64_t rule_id, uint64_t expected_generation,",
+    "end": "return -ESTALE;"
+  },
+  {
+    "id": "tr19-version-log",
+    "title": "在断点记录里核对",
+    "summary": "requested=2，actual=1，queries=0",
+    "symbol": "bidir=1 stale",
+    "detail": "这个 0 是已调用驱动的次数。查询在版本检查处停止，还没有读取命中数。",
+    "file": "docs/learning/labs/transfer-results.txt",
+    "start": "bidir=1 stale id=100 requested=2 actual=1 queries=0",
+    "end": "bidir=1 stale id=100 requested=2 actual=1 queries=0"
+  },
+  {
+    "id": "tr19-handle-expected",
+    "title": "先确定应该查哪个对象",
+    "summary": "按规则 ID 和版本找句柄",
+    "symbol": "dppd_rte_flow_backend_find_version()",
+    "detail": "先核对句柄里保存的规则 ID 和版本，再保存句柄，作为随后查询的比较依据。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "assert(dppd_rule_repository_get(&control.rules, 100U + i, &installed[i]) == 0);",
+    "end": "handles[i] = *installed_handle;"
+  },
+  {
+    "id": "tr19-handle-query",
+    "title": "这次使用各自的版本",
+    "summary": "规则 100 传 1，规则 101 传 2",
+    "symbol": "installed[i].generation",
+    "detail": "每次传入刚读出的规则版本。通过版本检查后，沿着查询路径进入模拟驱动。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "assert(dppd_control_query_count(&control, 100U + i, installed[i].generation, &observed) == 0);",
+    "end": "assert(dppd_control_query_count(&control, 100U + i, installed[i].generation, &observed) == 0);"
+  },
+  {
+    "id": "tr19-handle-locate",
+    "title": "按 ID 和版本定位安装对象",
+    "summary": "确认句柄上有 COUNT 动作",
+    "symbol": "dppd_control_query_count()",
+    "detail": "本例两条规则都安装在端口 10。找到对应句柄后还要确认已经配置 COUNT 才能继续查。",
+    "file": "lib/control/control.c",
+    "start": "handle = dppd_rte_flow_backend_find_version(&service->rte_flow, rule.id, rule.generation);",
+    "end": "&result->bytes, &flow_error);"
+  },
+  {
+    "id": "tr19-handle-call",
+    "title": "把句柄传给驱动",
+    "summary": "模拟驱动从这里接手",
+    "symbol": "dppd_rte_flow_backend_query_count()",
+    "detail": "沿最后一行的 query_count 回调进入 fake_query，观察第一个参数里保存的 flow。",
+    "file": "lib/offload/rte_flow_backend.c",
+    "start": "int dppd_rte_flow_backend_query_count(const struct dppd_rte_flow_backend *backend, uint64_t rule_id,",
+    "end": "return backend->api.query_count(handle, hits, bytes, error);"
+  },
+  {
+    "id": "tr19-handle-actual",
+    "title": "记录驱动实际收到的对象",
+    "summary": "两次都返回相同的包数和字节数",
+    "symbol": "fake_query()",
+    "detail": "fake.last_query_flow 记住这次收到的 flow。两个方向读数相同，光比较读数发现不了查错方向。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "static int fake_query(const struct dppd_flow_handle *handle, uint64_t *hits, uint64_t *bytes,",
+    "end": "return 0;"
+  },
+  {
+    "id": "tr19-handle-assert",
+    "title": "逐条比较实际和预期句柄",
+    "summary": "再核对返回的 ID、版本和计数",
+    "symbol": "fake.last_query_flow",
+    "detail": "若两次都查第一条规则，第二次会拿到 flow 1，此处期望的是 flow 2。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "assert(fake.last_query_flow == handles[i].flow);",
+    "end": "assert(observed.hits == UINT64_C(0x100000003) && observed.bytes == UINT64_C(0x200000007));"
+  },
+  {
+    "id": "tr19-handle-log",
+    "title": "并排读两次正确查询",
+    "summary": "同一安装口，两个方向，两个句柄",
+    "symbol": "bidir=1 count",
+    "detail": "两行的 install 都是 10，src 和 dst 刚好互换。对照 flow 一列就能看到驱动收到的对象不同。",
+    "file": "docs/learning/labs/transfer-results.txt",
+    "start": "bidir=1 count id=100 revision=1 install=10 src=16 dst=12 flow=1 hits=4294967299 bytes=8589934599",
+    "end": "bidir=1 count id=101 revision=2 install=10 src=12 dst=16 flow=2 hits=4294967299 bytes=8589934599"
+  },
+  {
+    "id": "tr19-reject-template",
+    "title": "换一组不会冲突的规则",
+    "summary": "新 ID 从 200 开始",
+    "symbol": "rejected.scenario",
+    "detail": "换 ID 并调高优先级数值，让检查走到模板分支。需要明确端点角色的模板会返回 -ENOTSUP。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "struct snapshot_stamp persisted = snapshot_stamp(path);",
+    "end": "sizeof(message)) == -ENOTSUP);"
+  },
+  {
+    "id": "tr19-reject-domain",
+    "title": "逐个改变拓扑条件",
+    "summary": "三次缺域、一次跨域、一次同口",
+    "symbol": "variant",
+    "detail": "五种输入分别试规划和安装。恢复原拓扑后，驱动的校验、创建、删除和查询次数都应保持不变。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "for (unsigned int variant = 0; variant < 5; ++variant) {",
+    "end": "assert(fake.validations == count && fake.creates == count && fake.removes == 0 && fake.queries == count);"
+  },
+  {
+    "id": "tr19-reject-driver",
+    "title": "让下一次驱动校验失败",
+    "summary": "只有校验次数增加 1",
+    "symbol": "fake.fail_validate_at",
+    "detail": "现在拓扑正确，请求能够到达驱动。驱动拒绝后没有新建或移除规则，集合版本也没有变化。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "fake.fail_validate_at = (int)fake.validations;",
+    "end": "assert(control.recovery_state == DPPD_CONTROL_RECOVERY_READY && !control.persistence_dirty);"
+  },
+  {
+    "id": "tr19-reject-return",
+    "title": "找到事务停止的位置",
+    "summary": "记录失败条目和校验阶段",
+    "symbol": "DPPD_RULE_STAGE_VALIDATE",
+    "detail": "校验失败立即返回，本批还没有创建任何对象。这个场景不需要撤销第一条新规则。",
+    "file": "lib/control/transaction.c",
+    "start": "rc = backend->validate(backend->context, item);",
+    "end": "return rc;"
+  },
+  {
+    "id": "tr19-reject-memory",
+    "title": "核对内存中的旧规则",
+    "summary": "比对先前保存的句柄和版本",
+    "symbol": "dppd_rule_equal()",
+    "detail": "检查原规则仍能按 ID 和版本找到，句柄、规则内容及版本都和失败前相同。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "assert(handle != NULL && memcmp(handle, &handles[i], sizeof(*handle)) == 0);",
+    "end": "dppd_rule_equal(&rule, &installed[i]) && rule.generation == installed[i].generation);"
+  },
+  {
+    "id": "tr19-reject-disk",
+    "title": "重新加载文件核对旧规则",
+    "summary": "退出时才移除原来的句柄",
+    "symbol": "dppd_persistence_load()",
+    "detail": "先验证文件未变，再读回规则逐条比对。退出释放运行中的对象，保存的规则还在。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "assert(dppd_persistence_load(path, &snapshot) == 0 && snapshot.count == count &&",
+    "end": "assert_snapshot_unchanged(path, &persisted);"
+  },
+  {
+    "id": "tr19-lab-build",
+    "title": "在临时目录里编译",
+    "summary": "完整 transfer 单测与模拟驱动",
+    "symbol": "build()",
+    "detail": "Windows 文件兼容层让测试能在本机读写快照。这里没有运行真实 PMD，也没有验证断电恢复。",
+    "file": "docs/learning/labs/run_transfer.py",
+    "start": "def build(temp, gcc):",
+    "end": "return [p.stem + \".o\" for p in sources] + [\"topology.o\", \"traps.o\", \"test_transfer.o\", \"persistence.o\"]"
+  },
+  {
+    "id": "tr19-lab-break",
+    "title": "按语句定位断点",
+    "summary": "限制在 generic_unknown_pair 内",
+    "symbol": "trace()",
+    "detail": "先找到函数范围，再按源码语句计算行号。断点输出方向、规则数、版本和调用次数。",
+    "file": "docs/learning/labs/run_transfer.py",
+    "start": "def trace(temp, exe):",
+    "end": "\"spec.first_rule_id\", \"graph.repository_generation\", \"results[0].generation\", \"fake.queries\")"
+  },
+  {
+    "id": "tr19-lab-log",
+    "title": "从规划读到退出",
+    "summary": "核对双向这轮的 9 条记录",
+    "symbol": "bidir=1",
+    "detail": "规划时创建 0 条，安装后创建 2 条。校验失败后仍能读回 2 条，到 fini 才移除 2 个对象。",
+    "file": "docs/learning/labs/transfer-results.txt",
+    "start": "bidir=1 plan edges=2 generation=0 validated=0 created=0",
+    "end": "bidir=1 fini removed=2"
+  },
+  {
+    "id": "tr19-lab-guards",
+    "title": "分别制造两个临时错误",
+    "summary": "跳过版本判断，或固定查第一个句柄",
+    "symbol": "verify_guards()",
+    "detail": "每个副本只改一处。检查失败的断言内容，避免把其他原因引起的退出算作验证通过。",
+    "file": "docs/learning/labs/run_transfer.py",
+    "start": "def verify_guards(temp, gcc, objects):",
+    "end": "\"fake.last_query_flow == handles[i].flow\"),"
+  },
+  {
+    "id": "tr19-lab-proof",
+    "title": "确认两处断言都能报错",
+    "summary": "两次退出码 77 都符合预期",
+    "symbol": "skip-version / first-handle",
+    "detail": "第一行对应错误版本被放行，第二行对应反向规则查到了正向句柄。退出码来自实验的断言处理。",
+    "file": "docs/learning/labs/transfer-results.txt",
+    "start": "skip-version exit=77 caught dppd_control_query_count(&control, spec.first_rule_id, graph.repository_generation, &stale) == -ESTALE",
+    "end": "first-handle exit=77 caught fake.last_query_flow == handles[i].flow"
+  },
+  {
+    "id": "tr19-lab-next",
+    "title": "下一步跟进第二条规则失败",
+    "summary": "换回默认端口 10 和 12",
+    "symbol": "failures()",
+    "detail": "这一组重新调用 make_spec。区分第二次校验失败、第二次创建失败和撤销第一条也失败。",
+    "file": "tests/unit/test_transfer.c",
+    "start": "static void failures(void)",
+    "end": "fake.fail_remove_at = 0;"
+  }
+]

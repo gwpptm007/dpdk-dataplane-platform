@@ -4,6 +4,46 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>学习笔记 · DPDK</title>
+<link rel="stylesheet" href="queue-map.css">
+<script defer src="queue-map.js"></script>
+<link rel="stylesheet" href="burst-lab.css">
+<script defer src="burst-lab.js"></script>
+<link rel="stylesheet" href="count-lab.css">
+<script defer src="count-lab.js"></script>
+<link rel="stylesheet" href="flow-query-lab.css">
+<script defer src="flow-query-lab.js"></script>
+<link rel="stylesheet" href="transfer-lab.css">
+<script defer src="transfer-lab.js"></script>
+<link rel="stylesheet" href="rollback-lab.css">
+<script defer src="rollback-lab.js"></script>
+<link rel="stylesheet" href="replay-lab.css">
+<script defer src="replay-lab.js"></script>
+<link rel="stylesheet" href="isolation-lab.css">
+<script defer src="isolation-lab.js"></script>
+<link rel="stylesheet" href="shared-recovery-lab.css">
+<script defer src="shared-recovery-lab.js"></script>
+<link rel="stylesheet" href="shared-retry-lab.css">
+<script defer src="shared-retry-lab.js"></script>
+<link rel="stylesheet" href="shared-faults-lab.css">
+<script defer src="shared-faults-lab.js"></script>
+<link rel="stylesheet" href="udp-path-lab.css">
+<script defer src="udp-path-lab.js"></script>
+<link rel="stylesheet" href="count-error-lab.css">
+<script defer src="count-error-lab.js"></script>
+<link rel="stylesheet" href="linux-debug-lab.css">
+<script defer src="linux-debug-lab.js"></script>
+<link rel="stylesheet" href="memory-dma-lab.css">
+<script defer src="memory-dma-lab.js"></script>
+<link rel="stylesheet" href="pmd-io-lab.css">
+<script defer src="pmd-io-lab.js"></script>
+<link rel="stylesheet" href="multicore-lab.css">
+<script defer src="multicore-lab.js"></script>
+<link rel="stylesheet" href="throughput-lab.css">
+<script defer src="throughput-lab.js"></script>
+<link rel="stylesheet" href="nic-proof-lab.css">
+<script defer src="nic-proof-lab.js"></script>
+<link rel="stylesheet" href="rule-inspect-lab.css">
+<script defer src="rule-inspect-lab.js"></script>
 <style>
 :root { color-scheme: light; --text:#16283a; --muted:#536579; --blue:#185cab; --border:#d9e4ef; }
 * { box-sizing:border-box; }
@@ -33,7 +73,19 @@ pre { margin:14px 0; overflow:auto; background:#152b40; color:#ecf5ff; padding:1
 table { display:block; max-width:100%; overflow:auto; border-collapse:collapse; margin:16px 0; }
 th,td { padding:8px 12px; border:1px solid var(--border); text-align:left; vertical-align:top; }
 th { background:#eaf2fb; }
+.note-body a { overflow-wrap:anywhere; }
 .note-body img { display:block; max-width:100%; height:auto; border:1px solid var(--border); border-radius:8px; }
+.architecture-map { background:#152b40; color:#f4f9ff; padding:20px 6px; margin:16px 0; text-align:center; border-radius:10px; font-size:clamp(13px,2vw,16px); }
+.architecture-map div { display:grid; grid-auto-flow:column; grid-auto-columns:1fr; max-width:34rem; margin:auto; }
+.architecture-map .connector { color:#7ddbd4; font:1.05em/1 Consolas,monospace; }
+.architecture-map .split::before, .architecture-map .join::before { content:""; display:block; margin:auto; width:50%; height:.55em; border:1px solid currentColor; box-sizing:border-box; }
+.architecture-map .split::before { border-bottom:0; }
+.architecture-map .join::before { border-top:0; }
+.architecture-map .connector + .layer, .architecture-map div:first-child { color:#a6f2eb; font-weight:700; font-size:1.15em; }
+.architecture-map .layer:has(a) { margin-block:4px 8px; }
+.architecture-map div:last-child { margin-bottom:0; }
+.architecture-map a { display:inline-flex; align-items:center; justify-content:center; width:1.85em; height:1.85em; margin:2px; background:#244963; color:white; border-radius:50%; font-size:.9em; font-weight:600; text-decoration:none; }
+.architecture-map a:hover, .architecture-map a:focus-visible { background:#9eeae5; color:#152b40; outline:2px solid white; }
 </style>
 </head>
 <body>

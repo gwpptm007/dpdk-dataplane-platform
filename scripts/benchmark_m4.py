@@ -30,7 +30,7 @@ def enforce_contract(report, path):
 
 
 def evaluate_gates(report, contract):
-    """联合验收重复核对数值，不把旧报告里的通过布尔值直接当作本轮结论"""
+    """用控制面中位数比对冻结阈值，返回每项是否通过"""
     gates = contract["performance_gates"]
     memory, _, software = report["median_cases"]
     checks = {

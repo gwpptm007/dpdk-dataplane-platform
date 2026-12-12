@@ -91,6 +91,7 @@ static void print_usage(const char *program)
     fprintf(stderr, "  %s [--socket PATH] list [AFTER_RULE_ID [REPOSITORY_GENERATION]]\n", program);
     fprintf(stderr, "  %s [--socket PATH] get RULE_ID\n", program);
     fprintf(stderr, "  %s [--socket PATH] rule-status RULE_ID [EXPECTED_GENERATION]\n", program);
+    fprintf(stderr, "  %s [--socket PATH] rule-inspect RULE_ID [EXPECTED_GENERATION]\n", program);
     fprintf(stderr, "  %s [--socket PATH] count RULE_ID EXPECTED_GENERATION\n", program);
     fprintf(stderr, "  %s [--socket PATH] delete RULE_ID EXPECTED_GENERATION\n", program);
     fprintf(stderr,
@@ -359,23 +360,13 @@ static int parse_connection_states(const char *text, uint32_t *mask)
 }
 
 /**
- * 从 argv[first] 解析去向动作及后续选项，将动作数组和数量写入 rule
- * argc 为参数总数，first 为动作起点；成功返回 0，缺少动作、选项无效或重复时返回 -EINVAL
- * 通用选项也可设置优先级、执行策略，或通过 state: 追加连接状态匹配条件
+ * 从 argv[first] 解析动作和选项，填入 rule，成功返回 0，参数无效返回 -EINVAL
+ * acl-set 多一个优先级参数，动作起点比 apply-filter 晚一位
  *
- * 本例由 build_acl_request 传入 first = 10，命令末尾是 drop count
- *   argv[10] = drop  → fate_type = DROP，先保存去向动作类型
- *   argv[11] = count → has_count = true，先记录需要计数
- *   参数解析完成后 → 按 MARK（若有）、COUNT（若有）、去向动作的顺序填写 actions
+ * acl-set      ... 9000 drop count   first = 10 ─┐
+ * apply-filter ... 9000 drop count   first =  9 ─┴→ actions[0] = COUNT，actions[1] = DROP
  *
- * 本例写入过程：
- *   nb_actions = 0
- *     → 无 MARK，跳过
- *     → actions[0] = COUNT，nb_actions 从 0 变为 1
- *     → actions[1] = DROP， nb_actions 从 1 变为 2
- *   最终有效数组：[COUNT, DROP]，顺序由构造代码确定，不直接照抄命令中的先后顺序
- *
- * 本函数只构造请求中的动作描述；安装后报文命中规则时，worker 路径才计数、设置丢弃结果并释放包
+ * 动作按 MARK、COUNT、报文去向排列，未指定的可选动作跳过
  */
 static int build_filter_actions(int argc, char **argv, int first, struct dppd_rule *rule)
 {
@@ -474,19 +465,19 @@ static void initialize_request(struct dppd_management_request *request, enum dpp
 }
 
 /**
- * 连接本机 dppd，发送管理请求并接收响应
- * socket_path 是 Unix socket 路径，request 是 build_request 填好的请求，response 接收服务端结果
- * 返回 0 表示传输和响应头校验成功；业务是否成功由 main 检查 response->status；传输失败返回负错误码
+ * 通过 socket_path 指定的本地连接发送一条管理请求，核对响应头后返回 0
+ * 连接、收发或校验失败时返回负错误码，调用方只在返回 0 时读取 response
  *
- * dppctl：main → build_request → request → exchange
- *                                      │ send(request)
- *                                      ▼
- * dppd：主循环 → dppd_management_poll → dppd_management_handle → response
- *                                      │ send(response)
- *                                      ▼
- * dppctl：main ← exchange 收到并核对响应头
+ * dppctl · exchange                 dppd · dppd_management_poll
+ *   connect ───────────────────────→ accept4
+ *   send(request) ─────────────────→ recv → 处理请求
+ *   recv(response) ←──────────────── send(response)
+ *   核对响应头 → 返回 main
  *
- * 这里传的是规则配置等管理数据，不是 worker 从网卡收到的业务报文
+ * 例如 count 20 1 查询旧版本
+ *
+ *   rc = 0                       → 收到了对应的响应
+ *   response->status = -ESTALE   → 规则版本不匹配
  */
 static int exchange(const char *socket_path, const struct dppd_management_request *request,
     struct dppd_management_response *response)
@@ -497,7 +488,7 @@ static int exchange(const char *socket_path, const struct dppd_management_reques
     int fd;
     int error;
 
-    /* sun_path 是定长数组，必须在 memcpy 前为末尾 '\0' 预留一字节 */
+    /** sun_path 还要为路径末尾的 '\0' 留一个字节 */
     if (path_length == 0 || path_length > DPPD_MANAGEMENT_SOCKET_PATH_MAX)
         return -ENAMETOOLONG;
     /** 每次请求新建管理连接，CLOEXEC 防止连接被后续子进程继承 */
@@ -513,7 +504,7 @@ static int exchange(const char *socket_path, const struct dppd_management_reques
         return error;
     }
 
-    /* SOCK_SEQPACKET 保留消息边界；短发送或短响应都视为协议损坏 */
+    /** 一条消息对应一个完整结构体，长度不足时不能拼接下一条消息 */
     bytes = send(fd, request, sizeof(*request), MSG_NOSIGNAL);
     if (bytes != (ssize_t)sizeof(*request)) {
         error = bytes < 0 ? -errno : -EMSGSIZE;
@@ -527,9 +518,9 @@ static int exchange(const char *socket_path, const struct dppd_management_reques
         return error;
     }
     close(fd);
-    /*
-     * transport 成功并不代表响应属于本请求。四项头字段全部匹配后，调用方才能
-     * 按 operation 解释 union；否则返回 -EPROTO，绝不展示可能错位的 payload
+    /**
+     * 版本和长度决定如何解析结构体，操作类型和请求编号确认响应属于本次调用
+     * 任一项不符都不能按当前命令读取 payload
      */
     if (response->version != DPPD_MANAGEMENT_VERSION || response->size != sizeof(*response) ||
         response->operation != request->operation || response->request_id != request->request_id)
@@ -1136,6 +1127,16 @@ static int build_request(int argc, char **argv, struct dppd_management_request *
             return -EINVAL;
         return 0;
     }
+    if ((argc == 2 || argc == 3) && strcmp(argv[0], "rule-inspect") == 0) {
+        initialize_request(request, DPPD_MANAGEMENT_RULE_INSPECT);
+        if (decimal_range(argv[1], 1, UINT64_MAX, &request->payload.rule_status.rule_id) != 0)
+            return -EINVAL;
+        /** 省略版本和 any 都查当前版本，显式数字只能是已发布的版本号 */
+        request->payload.rule_status.expected_generation = DPPD_RULE_GENERATION_ANY;
+        if (argc == 3 && strcmp(argv[2], "any") != 0)
+            return decimal_range(argv[2], 1, UINT64_MAX - 1U, &request->payload.rule_status.expected_generation);
+        return 0;
+    }
     /**
      * 默认查询该 ID 当前版本，用户也可带上上次看到的非零版本以检测并发更新
      * 零只用于创建规则，状态查询拒绝零，数值最大值仍保留为内部 ANY 哨兵
@@ -1185,9 +1186,9 @@ static int build_request(int argc, char **argv, struct dppd_management_request *
         return 0;
     }
     /**
-     * 批量更新命令前四项是命令名、端口、优先级和规则执行策略，后面每两项是一组 ID/旧版本
-     * 因此八到十二个参数恰好表达两到四条规则，奇数个尾部参数说明存在不完整的一组
-     * 该命令构造完整的 Ethernet DROP 新规则，不会只改优先级而保留旧匹配条件或动作
+     * update-drop-batch 0 20 require 700 1 701 2
+     * 0 20 require → 端口 0、优先级 20、要求网卡执行，整条规则替换成 ETH 匹配和 DROP 动作
+     * 700 1 701 2  → 旧版本分别为 1 和 2，新版本由控制层分配
      */
     if (argc >= 8 && argc <= 12 && (argc - 4) % 2 == 0 && strcmp(argv[0], "update-drop-batch") == 0) {
         struct dppd_rule template = {0};
@@ -1210,10 +1211,7 @@ static int build_request(int argc, char **argv, struct dppd_management_request *
         template.matches[0].type = DPPD_MATCH_ETH;
         template.nb_actions = 1;
         template.actions[0].type = DPPD_ACTION_DROP;
-        /**
-         * 所有条目复用同一份端口外的规则模板，再分别填写稳定 ID 和精确旧版本
-         * 只生成一个批量管理请求，不能在客户端循环发送单规则请求来冒充原子更新
-         */
+        /** 每组 ID 和旧版本填入一个条目，整批只发一次请求 */
         initialize_request(request, DPPD_MANAGEMENT_RULE_UPDATE_BATCH);
         request->payload.update_batch.count = (uint16_t)((argc - 4) / 2);
         for (i = 0; i < request->payload.update_batch.count; ++i) {
@@ -1222,10 +1220,7 @@ static int build_request(int argc, char **argv, struct dppd_management_request *
 
             entry->rule = template;
             entry->install_port_id = (uint16_t)value;
-            /**
-             * 旧版本必须大于零且不能是保留值 UINT64_MAX，字符串 any 也不会被数字解析接受
-             * 用户应使用最近一次 get/list 读到的版本，避免覆盖其他请求刚刚修改过的规则
-             */
+            /** 批量更新要求精确旧版本，避免覆盖其他请求的改动 */
             if (parse_u64(argv[4 + i * 2], 1, UINT64_MAX, &entry->rule.id) != 0 ||
                 parse_u64(argv[5 + i * 2], 1, UINT64_MAX - 1U, &entry->expected_generation) != 0)
                 return -EINVAL;
@@ -1239,11 +1234,7 @@ static int build_request(int argc, char **argv, struct dppd_management_request *
     if (argc >= 4 && argc <= 6 && strcmp(argv[0], "apply-drop-batch") == 0) {
         uint32_t i;
 
-        /**
-         * CLI 首版故意收窄为：同一 ingress port、ETH 匹配、DROP 动作的纯新建。它不是
-         * apply-drop 的简单循环，而是一次管理协议请求，daemon 会为所有条目创建同一
-         * transaction；任何一条 ID 非法、重复或 backend 失败，均不会留下其它条目
-         */
+        /** apply-drop-batch 0 700 701 → 在端口 0 批量新建两条优先级为 0 的丢弃规则 */
         initialize_request(request, DPPD_MANAGEMENT_RULE_CREATE_BATCH);
         if (parse_u64(argv[1], 0, UINT16_MAX, &value) != 0)
             return -EINVAL;
@@ -1254,13 +1245,10 @@ static int build_request(int argc, char **argv, struct dppd_management_request *
             if (parse_u64(argv[i + 2], 1, UINT64_MAX, &entry->rule.id) != 0)
                 return -EINVAL;
             entry->install_port_id = (uint16_t)value;
-            /* 0 明确要求“此前不存在”；批量 CLI 不提供 ANY 或 update，以保持可补偿性 */
+            /** 期望版本为 0 表示只允许新建 */
             entry->expected_generation = 0;
             entry->rule.domain = DPPD_RULE_DOMAIN_INGRESS;
-            /*
-             * 优先走 rte_flow；仅 PMD 的无副作用 validate 明确失败且该 ETH/DROP 规则
-             * CPU 软件处理能保持相同规则语义时，控制层才将本条降级为 software
-             */
+            /** 优先交给网卡，驱动校验失败且软件能执行相同动作时才允许回退 */
             entry->rule.fallback = DPPD_FALLBACK_PREFER_HARDWARE;
             entry->rule.nb_matches = 1;
             entry->rule.matches[0].type = DPPD_MATCH_ETH;
@@ -1309,6 +1297,11 @@ static int build_request(int argc, char **argv, struct dppd_management_request *
         rule->actions[0].type = DPPD_ACTION_DROP;
         return parse_rule_options(argc, argv, 9, rule);
     }
+    /**
+     * 同样匹配 UDP 9000，命令决定端口条件的写法和默认安装策略
+     * acl-set      → 范围 [9000, 9000] → 软件查表
+     * apply-filter → 端口 9000、掩码 0xffff → 默认优先尝试网卡
+     */
     if (argc >= 10 && strcmp(argv[0], "apply-filter") == 0) {
         struct dppd_rule *rule;
 
@@ -1914,6 +1907,19 @@ static int print_response(const struct dppd_management_response *response)
         }
         break;
     }
+    case DPPD_MANAGEMENT_RULE_INSPECT: {
+        const struct dppd_management_rule_inspect *result = &response->payload.rule_inspect;
+        const struct dppd_rule_install_info *installed = &result->status.installation;
+        printf("rule-inspect rule=%" PRIu64 " generation=%" PRIu64 " port=%u backend=%s count=%s",
+            installed->rule_id, installed->generation, installed->install_port_id,
+            result->status.backend == DPPD_PLAN_BACKEND_RTE_FLOW ? "rte_flow" : "software",
+            installed->has_count ? "yes" : "no");
+        /** count=no 不带数字，hits=0 只表示已配置的计数器尚未命中 */
+        if (installed->has_count)
+            printf(" hits=%" PRIu64 " bytes=%" PRIu64, result->hits, result->bytes);
+        putchar('\n');
+        break;
+    }
     case DPPD_MANAGEMENT_RULE_STATUS: {
         const struct dppd_control_rule_status *status = &response->payload.rule_status;
         const struct dppd_rule_install_info *installed = &status->installation;
@@ -2098,7 +2104,7 @@ int main(int argc, char **argv)
         rc = dppctl_json_response(&request, &response);
         return rc != 0 || (require_ready && !response.payload.health.ready) ? EXIT_FAILURE : EXIT_SUCCESS;
     }
-    /** 管理响应失败时仍可带回已有回执，回执中的 status 是任务执行结果 */
+    /** 请求已送达，response.status 表示服务端处理结果，已有回执另带任务状态 */
     if (response.status != 0) {
         int status = response.status;
 
@@ -2109,6 +2115,20 @@ int main(int argc, char **argv)
 
         fprintf(stderr, "dppctl: request failed: %s (%d)\n",
             status < 0 && status >= -4095 ? strerror(-status) : "unknown error", status);
+        /**
+         * count 20 1 → 版本不匹配，错误响应里没有当前版本
+         *             → 从请求取出 20 和 1，提示用 rule-status 20 查当前版本
+         */
+        if (request.operation == DPPD_MANAGEMENT_RULE_COUNT_QUERY && status == -ESTALE &&
+            request.payload.count_query.expected_generation != DPPD_RULE_GENERATION_ANY) {
+            uint64_t id = request.payload.count_query.rule_id;
+
+            fprintf(stderr,
+                "dppctl: count rule_id=%" PRIu64 " expected_generation=%" PRIu64
+                " does not match. Check the current generation with 'dppctl rule-status %" PRIu64 "'%s\n",
+                id, request.payload.count_query.expected_generation, id,
+                strcmp(socket_path, DPPD_MANAGEMENT_DEFAULT_SOCKET) == 0 ? "" : " (use the same --socket path)");
+        }
         if (response.operation == DPPD_MANAGEMENT_FLOW_CONFIG_APPLY) {
             (void)dppctl_config_print(&response);
             if (status == -EUCLEAN)

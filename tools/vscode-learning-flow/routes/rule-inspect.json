@@ -1,0 +1,742 @@
+[
+  {
+    "id": "ri34-need-entry",
+    "title": "从 33.8 的命令入口开始",
+    "summary": "dppctl rule-inspect 20 1 → 规则 20 的第 1 版",
+    "symbol": "main()",
+    "detail": "跳过程序名和全局选项后，build_request 看到 rule-inspect、20、1 三个参数。先回看以前要分两次输入的命令，确定哪些信息需要一起返回。",
+    "file": "app/dppctl/main.c",
+    "start": "rc = build_request(argc - argument, argv + argument, &request);",
+    "end": "rc = build_request(argc - argument, argv + argument, &request);"
+  },
+  {
+    "id": "ri34-need-status",
+    "title": "第一次查规则位置",
+    "summary": "rule-status 20 → 取当前版本",
+    "symbol": "build_request()",
+    "detail": "省略版本时请求带 ANY。假设服务端返回规则 20 的第 1 版，还要从这份安装记录里确认执行位置、安装口和普通 COUNT 配置。",
+    "file": "app/dppctl/main.c",
+    "start": "if ((argc == 2 || argc == 3) && strcmp(argv[0], \"rule-status\") == 0) {",
+    "end": "return -EINVAL;"
+  },
+  {
+    "id": "ri34-need-where",
+    "title": "实际执行位置从哪里看",
+    "summary": "backend 表示实际位置，fallback 表示安装策略",
+    "symbol": "print_response()",
+    "detail": "优先交给网卡的规则也可能回退到 CPU。输出里的 count=yes 只表示配置了普通 COUNT，还不知道命中了多少包。",
+    "file": "app/dppctl/main.c",
+    "start": "printf(\"rule-status rule=%\" PRIu64 \" generation=%\" PRIu64",
+    "end": "installed->commit_rule_count > 1 ? \"batch\" : \"rule\", installed->commit_rule_count);"
+  },
+  {
+    "id": "ri34-need-count",
+    "title": "第二次查累计数",
+    "summary": "count 20 1 → 指定同一版本",
+    "symbol": "build_request()",
+    "detail": "精确版本 1 表示只查这一版。若改为 count 20 any，服务端会在第二次请求到达时重新选择当前版本。",
+    "file": "app/dppctl/main.c",
+    "start": "if (argc == 3 && (strcmp(argv[0], \"count\") == 0 || strcmp(argv[0], \"rule-age\") == 0)) {",
+    "end": "return -EINVAL;"
+  },
+  {
+    "id": "ri34-need-numbers",
+    "title": "把两份结果对齐",
+    "summary": "同一条记录需要位置、版本、包数和字节数",
+    "symbol": "print_response()",
+    "detail": "这行只返回规则 ID、版本、命中包数和字节数。第 33 章的 100 次命中来自 CPU，不能仅凭这一行断言命中发生在网卡。",
+    "file": "app/dppctl/main.c",
+    "start": "case DPPD_MANAGEMENT_RULE_COUNT_QUERY:",
+    "end": "response->payload.count.bytes);"
+  },
+  {
+    "id": "ri34-design-connections",
+    "title": "两次命令之间能发生什么",
+    "summary": "每次 exchange 都重新建立本地连接",
+    "symbol": "exchange()",
+    "detail": "第一次查到版本 1 由 CPU 执行。若另一名用户接着把它更新到版本 2，再查 any 可能读到新版的命中数。",
+    "file": "app/dppctl/main.c",
+    "start": "fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);",
+    "end": "if (connect(fd, (const struct sockaddr *)&address, sizeof(address)) != 0) {"
+  },
+  {
+    "id": "ri34-design-restore",
+    "title": "同一个版本号也有边界",
+    "summary": "进程重启后，规则版本可以从文件恢复",
+    "symbol": "control_restore_impl()",
+    "detail": "即使第二次查询指定了版本 1，两次连接也可能分别对应重启前后的进程。恢复时沿用保存的规则版本，安装对象却要重新创建。",
+    "file": "lib/control/control.c",
+    "start": "rc = dppd_rule_repository_restore(&service->rules, snapshot.rules, snapshot.count, snapshot.repository_generation);",
+    "end": "rc = dppd_rule_repository_restore(&service->rules, snapshot.rules, snapshot.count, snapshot.repository_generation);"
+  },
+  {
+    "id": "ri34-design-replan",
+    "title": "恢复时重新规划位置",
+    "summary": "按本次端口拓扑和规则能力选择执行位置",
+    "symbol": "control_restore_impl()",
+    "detail": "这里在发布恢复结果前执行。驱动能力变化后，允许回退的规则可能换一个位置。同一版本也不足以证明两次查询来自同一批安装对象。",
+    "file": "lib/control/control.c",
+    "start": "planner_context.install_port_id = snapshot.rules[i].install_port_id;",
+    "end": "rc = dppd_plan_rule(&planner_context, &items[i].rule, &items[i].plan);"
+  },
+  {
+    "id": "ri34-design-one",
+    "title": "把两个查询放进一次分发",
+    "summary": "一次 recv → 普通模式处理同一个请求",
+    "symbol": "dppd_management_poll()",
+    "detail": "让普通模式下的管理线程在一次调用中取状态和计数，两步之间不会再接一条改规则的管理请求。worker 在其他核上仍然可以继续收包。",
+    "file": "lib/management/server.c",
+    "start": "received = recv(client, &request, sizeof(request), MSG_TRUNC);",
+    "end": "handled_rc = dppd_management_handle(server->control, server->devices, server->runtime, &request, &response);"
+  },
+  {
+    "id": "ri34-design-operation",
+    "title": "给新命令单独的操作编号",
+    "summary": "在现有操作列表末尾增加 RULE_INSPECT",
+    "symbol": "dppd_management_operation",
+    "detail": "新操作追加在 ARP_FLUSH 后面，已有操作的编号不变。原来的 rule-status 和 count 仍然可以单独使用。",
+    "file": "include/dppd/management.h",
+    "start": "DPPD_MANAGEMENT_ARP_FLUSH,",
+    "end": "DPPD_MANAGEMENT_RULE_INSPECT,"
+  },
+  {
+    "id": "ri34-design-request",
+    "title": "请求需要哪些输入",
+    "summary": "沿用 rule_status 的两个字段",
+    "symbol": "dppd_management_request",
+    "detail": "用户只给规则 ID 和可选的期望版本。是否有普通 COUNT 要等服务端找到安装记录才知道，客户端不需要为此多发一次请求。",
+    "file": "include/dppd/management.h",
+    "start": "} count_query;",
+    "end": "} rule_status;"
+  },
+  {
+    "id": "ri34-design-response",
+    "title": "一份响应怎样组织",
+    "summary": "安装状态带版本，hits 和 bytes 只存计数",
+    "symbol": "dppd_management_rule_inspect",
+    "detail": "复用已有的 dppd_control_rule_status。规则身份、版本和安装位置都能从 status 读到，额外给两项 uint64_t 留空间即可。",
+    "file": "include/dppd/management.h",
+    "start": "struct dppd_management_rule_inspect {",
+    "end": "};"
+  },
+  {
+    "id": "ri34-design-size",
+    "title": "怎样避免把旧消息撑大",
+    "summary": "编译时检查大小与对齐要求",
+    "symbol": "_Static_assert",
+    "detail": "响应的多个结果共用一个 union。新增成员的大小与对齐都不能超过原有的规则分页成员，否则编译会报错。尺寸相容也不代表旧服务端已经实现了新命令。",
+    "file": "lib/management/server.c",
+    "start": "_Static_assert(sizeof(struct dppd_management_rule_inspect) <= sizeof(struct dppd_management_rule_page) &&",
+    "end": "\"rule-inspect must fit the existing response union\");"
+  },
+  {
+    "id": "ri34-parse-command",
+    "title": "先读命令名和规则编号",
+    "summary": "argv[0] 是 rule-inspect，argv[1] 是 20",
+    "symbol": "build_request()",
+    "detail": "此处 argc 为 3。命令允许省略最后一个参数，因此也接受 2。命令名决定 operation，数字 20 写入 request.payload.rule_status.rule_id。",
+    "file": "app/dppctl/main.c",
+    "start": "if ((argc == 2 || argc == 3) && strcmp(argv[0], \"rule-inspect\") == 0) {",
+    "end": "return -EINVAL;"
+  },
+  {
+    "id": "ri34-parse-header",
+    "title": "构造器先填好请求头",
+    "summary": "清空旧数据，写入版本、操作和总长度",
+    "symbol": "initialize_request()",
+    "detail": "这里的 version 是管理协议版本，服务端用它判断能否解释消息。稍后填写的 expected_generation 才是用户指定的规则版本。",
+    "file": "app/dppctl/main.c",
+    "start": "memset(request, 0, sizeof(*request));",
+    "end": "request->size = sizeof(*request);"
+  },
+  {
+    "id": "ri34-parse-range",
+    "title": "怎样挡住无效数字",
+    "summary": "转换完成且数值在范围内才写回",
+    "symbol": "decimal_range()",
+    "detail": "ID 允许从 1 到 UINT64_MAX。正负号、空格和夹杂的字母都无法通过严格的十进制检查。相同函数在解析版本时会使用更小的上限。",
+    "file": "app/dppctl/decimal.h",
+    "start": "if (decimal_u64(text, &value) != 0 || value < min || value > max)",
+    "end": "return 0;"
+  },
+  {
+    "id": "ri34-parse-generation",
+    "title": "再读可选版本",
+    "summary": "argv[2] 是 1 → expected_generation 取 1",
+    "symbol": "build_request()",
+    "detail": "省略版本或输入 any 时保留 ANY。明确写数字时必须在 1 到 UINT64_MAX−1 之间，0 和最大值都被拒绝。",
+    "file": "app/dppctl/main.c",
+    "start": "if (argc == 3 && strcmp(argv[2], \"any\") != 0)",
+    "end": "return 0;"
+  },
+  {
+    "id": "ri34-parse-format",
+    "title": "什么时候会在本地停止",
+    "summary": "rule-inspect 只支持文本输出",
+    "symbol": "main()",
+    "detail": "传入 --json 时这里拒绝尚未支持 JSON 的操作，命令到此结束，不连接服务。原有 count 的 JSON 输出逻辑不受影响。",
+    "file": "app/dppctl/main.c",
+    "start": "if (json_output && !dppctl_json_supported(request.operation)) {",
+    "end": "return EXIT_FAILURE;"
+  },
+  {
+    "id": "ri34-parse-exchange",
+    "title": "把有效请求交给 exchange",
+    "summary": "沿用全局参数选出的 socket_path",
+    "symbol": "main()",
+    "detail": "没有带 --socket 时使用默认路径。exchange 返回 0 说明收到了匹配的响应，规则查询有没有成功还要看 response.status。",
+    "file": "app/dppctl/main.c",
+    "start": "rc = exchange(socket_path, &request, &response);",
+    "end": "return EXIT_FAILURE;"
+  },
+  {
+    "id": "ri34-parse-send",
+    "title": "发出一条完整消息",
+    "summary": "send 一次提交整个 request",
+    "symbol": "exchange()",
+    "detail": "协议中的 size 与本次发送的长度都来自同一个请求结构。接下来到 dppd 进程，看它怎样决定谁接收这条命令。",
+    "file": "app/dppctl/main.c",
+    "start": "bytes = send(fd, request, sizeof(*request), MSG_NOSIGNAL);",
+    "end": "if (bytes != (ssize_t)sizeof(*request)) {"
+  },
+  {
+    "id": "ri34-parse-dispatch",
+    "title": "普通模式和托管模式在这里分开",
+    "summary": "普通模式 → dppd_management_handle",
+    "symbol": "dppd_management_poll()",
+    "detail": "本章新命令查询普通控制服务的安装信息。若服务使用独立的受管流配置，入口会走 dppd_flow_management_handle，不能拿另一套规则记录作答。",
+    "file": "lib/management/server.c",
+    "start": "if (server->flows != NULL)",
+    "end": "handled_rc = dppd_management_handle(server->control, server->devices, server->runtime, &request, &response);"
+  },
+  {
+    "id": "ri34-parse-managed",
+    "title": "托管模式遇到新命令会怎样",
+    "summary": "没有对应分支就返回 -ENOTSUP",
+    "symbol": "dppd_flow_management_handle()",
+    "detail": "受管流有自己的查询接口。这个分支不会继续落到普通模式的处理函数。接下来回到普通模式，沿 RULE_INSPECT 往下读。",
+    "file": "lib/management/flow_management.c",
+    "start": "default:",
+    "end": "break;"
+  },
+  {
+    "id": "ri34-parse-check",
+    "title": "普通模式先检查消息头",
+    "summary": "版本或结构大小不匹配 → -EPROTO",
+    "symbol": "dppd_management_handle()",
+    "detail": "消息结构不兼容就把错误写入响应并返回。这样不会按错误的字段位置去读参数，也不会发起 COUNT 查询。",
+    "file": "lib/management/server.c",
+    "start": "if (request->version != DPPD_MANAGEMENT_VERSION || request->size != sizeof(*request)) {",
+    "end": "}"
+  },
+  {
+    "id": "ri34-parse-guard",
+    "title": "恢复隔离时能读规则吗",
+    "summary": "检查允许继续执行的管理操作",
+    "symbol": "dppd_management_handle()",
+    "detail": "如果还有对象等待清理，规则记录和实际安装状态可能不一致。RULE_INSPECT 不在放行列表中，隔离时会收到 -EUCLEAN。",
+    "file": "lib/management/server.c",
+    "start": "if (control->recovery_state != DPPD_CONTROL_RECOVERY_READY &&",
+    "end": "response->status = -EUCLEAN;"
+  },
+  {
+    "id": "ri34-version-case",
+    "title": "进入这一条请求的处理函数",
+    "summary": "取出 ID 20、期望版本 1 和响应地址",
+    "symbol": "dppd_management_handle()",
+    "detail": "请求沿用了 rule_status 的字段，结果写到响应的 rule_inspect 成员。下面进入 inspect_rule，查看它如何得到两个彼此对应的结果。",
+    "file": "lib/management/server.c",
+    "start": "case DPPD_MANAGEMENT_RULE_INSPECT:",
+    "end": "break;"
+  },
+  {
+    "id": "ri34-version-first",
+    "title": "先查安装状态",
+    "summary": "用局部变量暂存本次结果",
+    "symbol": "inspect_rule()",
+    "detail": "id 和 expected 先交给 dppd_control_rule_status。只要这一步失败，函数就返回错误，后续不会再向软件表或网卡读取计数。",
+    "file": "lib/management/server.c",
+    "start": "struct dppd_management_rule_inspect inspected = {0};",
+    "end": "return rc;"
+  },
+  {
+    "id": "ri34-version-expected",
+    "title": "先查当前版本，再比条件",
+    "summary": "指定 1，当前已是 2 → -ESTALE",
+    "symbol": "dppd_control_rule_status()",
+    "detail": "规则不存在时直接返回查询错误。规则存在时，ANY 允许选择当前版，精确版本则必须匹配。还没有读计数就能拒绝旧版请求。",
+    "file": "lib/control/control.c",
+    "start": "if (service == NULL || rule_id == 0 || expected_generation == 0 || result == NULL)",
+    "end": "return -ESTALE;"
+  },
+  {
+    "id": "ri34-version-locations",
+    "title": "从哪里找到实际位置",
+    "summary": "按同一个 ID 和版本查网卡与软件表",
+    "symbol": "dppd_control_rule_status()",
+    "detail": "两处只能有一处找到安装记录。两边都找得到或都找不到，无法唯一地给出执行位置，返回 -EUCLEAN。",
+    "file": "lib/control/control.c",
+    "start": "hardware_rc = dppd_rte_flow_backend_install_info(&service->rte_flow, rule.id, rule.generation, &hardware);",
+    "end": "installed = hardware_rc == 0 ? &hardware : &software;"
+  },
+  {
+    "id": "ri34-version-plain",
+    "title": "怎样认出普通 COUNT",
+    "summary": "查找 DPPD_ACTION_COUNT 动作",
+    "symbol": "dppd_control_rule_status()",
+    "detail": "普通 COUNT 随一条规则计数。共享 COUNT 有独立的对象和查询入口，不能把共享对象的总量当成本条规则的专属命中数。",
+    "file": "lib/control/control.c",
+    "start": "if (rule.actions[action].type == DPPD_ACTION_COUNT)",
+    "end": "has_count = true;"
+  },
+  {
+    "id": "ri34-version-settings",
+    "title": "确认记录和规则一致",
+    "summary": "核对 ID、版本、端口、COUNT 和安装策略",
+    "symbol": "dppd_control_rule_status()",
+    "detail": "即使找到安装记录，也要检查这些字段是否相符。例如规则要求网卡执行却只在软件表中找到它，本次查询就得失败。",
+    "file": "lib/control/control.c",
+    "start": "if (installed->rule_id != rule.id || installed->generation != rule.generation ||",
+    "end": "return -EUCLEAN;"
+  },
+  {
+    "id": "ri34-version-installed",
+    "title": "返回已核实的那一版",
+    "summary": "installation 保存实际版本，backend 保存实际位置",
+    "symbol": "dppd_control_rule_status()",
+    "detail": "假设请求写的是 any，而安装记录是第 2 版。后续查询应以 2 为准，不能再独立选择一次当前版本。",
+    "file": "lib/control/control.c",
+    "start": "result->installation = *installed;",
+    "end": "dppd_control_persistence_status(service, &result->persistence);"
+  },
+  {
+    "id": "ri34-version-exact",
+    "title": "只向 COUNT 传精确版本",
+    "summary": "installed->generation → dppd_control_query_count",
+    "symbol": "inspect_rule()",
+    "detail": "配置普通 COUNT 才进行第二步。即使用户一开始输入 any，这次也要传入刚才核对过的版本。查询失败会提前返回，局部结果暂不交给调用方。",
+    "file": "lib/management/server.c",
+    "start": "const struct dppd_rule_install_info *installed = &inspected.status.installation;",
+    "end": "return rc;"
+  },
+  {
+    "id": "ri34-version-recheck",
+    "title": "计数接口再核对一次",
+    "summary": "版本不符 → 返回 -ESTALE",
+    "symbol": "dppd_control_query_count()",
+    "detail": "沿用原有 count 的版本检查。普通模式下这一整段处于同一次管理分发中，通常不会有另一条管理命令插入。精确版本仍明确约束了计数的归属。",
+    "file": "lib/control/control.c",
+    "start": "if (service == NULL || rule_id == 0 || result == NULL)",
+    "end": "return -ESTALE;"
+  },
+  {
+    "id": "ri34-version-software",
+    "title": "确定从哪里读取累计值",
+    "summary": "在软件表中找到同一版本 → 读 CPU 计数",
+    "symbol": "dppd_control_query_count()",
+    "detail": "第 33 章的软件回退实验会走这一支。安装策略即使优先交给网卡，计数查询仍按实际生效的位置来选。",
+    "file": "lib/control/control.c",
+    "start": "if (dppd_software_backend_contains_version(&service->software, rule.id, rule.generation)) {",
+    "end": "&result->bytes);"
+  },
+  {
+    "id": "ri34-version-hardware",
+    "title": "网卡路径需要一份句柄",
+    "summary": "查同一版本的网卡规则，再读普通 COUNT",
+    "symbol": "dppd_control_query_count()",
+    "detail": "没有找到对应的网卡对象意味着状态异常。对象存在且带有 COUNT 才能读驱动，缺少动作时这里会返回 -ENODATA。",
+    "file": "lib/control/control.c",
+    "start": "handle = dppd_rte_flow_backend_find_version(&service->rte_flow, rule.id, rule.generation);",
+    "end": "&result->bytes, &flow_error);"
+  },
+  {
+    "id": "ri34-output-zero",
+    "title": "从软件规则读到两个零",
+    "summary": "已配置 COUNT → 读取累计包数和字节数",
+    "symbol": "dppd_software_backend_query_count()",
+    "detail": "刚发布的规则即使还没有匹配到任何包，也能读到有效的 0、0。这里分别读取两个原子计数，worker 在运行中仍可更新它们。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "if (active->objects[index].rule.actions[action].type == DPPD_ACTION_COUNT) {",
+    "end": "*bytes = atomic_load_explicit(&active->objects[index].metrics->bytes, memory_order_relaxed);"
+  },
+  {
+    "id": "ri34-output-valid",
+    "title": "驱动返回成功还要查什么",
+    "summary": "包数和字节数的有效位必须同时置位",
+    "symbol": "dppd_flow_query_count()",
+    "detail": "网卡分支要求 hits_set 和 bytes_set 都有效。如果只提供包数，项目会返回 -ENODATA，不能把缺少的字节数填成零。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "if (!query.hits_set || !query.bytes_set) {",
+    "end": "*bytes = query.bytes;"
+  },
+  {
+    "id": "ri34-output-commit",
+    "title": "什么时候交出整份结果",
+    "summary": "全部成功后才把局部变量复制到响应",
+    "symbol": "inspect_rule()",
+    "detail": "有普通 COUNT 时，读数失败会提前返回。没有配置时跳过计数查询，直接交出已确认的安装状态，客户端再按 has_count 决定显示哪些字段。",
+    "file": "lib/management/server.c",
+    "start": "inspected.hits = count.hits;",
+    "end": "return 0;"
+  },
+  {
+    "id": "ri34-output-send",
+    "title": "从服务端回到命令行",
+    "summary": "dppd 发回一条响应",
+    "symbol": "dppd_management_poll()",
+    "detail": "管理连接只需发送一个结构体，里面的 status 表示处理结果。若执行到这里时客户端已经退出，服务端也要处理连接关闭的情况。",
+    "file": "lib/management/server.c",
+    "start": "if (send(client, &response, sizeof(response), MSG_NOSIGNAL) < 0 && errno != EPIPE && errno != ECONNRESET) {",
+    "end": "close(client);"
+  },
+  {
+    "id": "ri34-output-header",
+    "title": "确认响应对应这次请求",
+    "summary": "核对协议版本、结构大小、操作与请求编号",
+    "symbol": "exchange()",
+    "detail": "request_id 核对这一次问答，generation 核对这一版规则。这两个编号服务于不同的问题。",
+    "file": "app/dppctl/main.c",
+    "start": "if (response->version != DPPD_MANAGEMENT_VERSION || response->size != sizeof(*response) ||",
+    "end": "response->operation != request->operation || response->request_id != request->request_id)"
+  },
+  {
+    "id": "ri34-output-error",
+    "title": "读取失败时终端看到什么",
+    "summary": "服务端返回错误 → 诊断写入 stderr",
+    "symbol": "main()",
+    "detail": "规则已被替换、驱动缺少有效读数等错误都沿用请求失败路径。rule-inspect 不会把失败当作成功再打印一行默认数据。",
+    "file": "app/dppctl/main.c",
+    "start": "fprintf(stderr, \"dppctl: request failed: %s (%d)\\n\",",
+    "end": "status < 0 && status >= -4095 ? strerror(-status) : \"unknown error\", status);"
+  },
+  {
+    "id": "ri34-output-identity",
+    "title": "成功时先显示安装记录",
+    "summary": "输出 ID、版本、安装口、实际位置和 COUNT 开关",
+    "symbol": "print_response()",
+    "detail": "例如第 1 版安装在入口 0 的软件表中，输出包含 generation=1 port=0 backend=software。下一行条件决定是否追加数字。",
+    "file": "app/dppctl/main.c",
+    "start": "case DPPD_MANAGEMENT_RULE_INSPECT: {",
+    "end": "installed->has_count ? \"yes\" : \"no\");"
+  },
+  {
+    "id": "ri34-output-numbers",
+    "title": "最后分清 count=no 和 hits=0",
+    "summary": "未配置就省略数字，有效的零必须显示",
+    "symbol": "print_response()",
+    "detail": "count=no 表示这一版没有普通 COUNT。count=yes hits=0 bytes=0 表示已配置，查询时累计值为零。实际读取失败走错误分支，不属于这两种成功输出。",
+    "file": "app/dppctl/main.c",
+    "start": "if (installed->has_count)",
+    "end": "putchar('\\n');"
+  },
+  {
+    "id": "ri34-test-arguments",
+    "title": "先测命令语法",
+    "summary": "省略版本和输入 any 都构造查询当前版本的请求",
+    "symbol": "test_inspect_arguments()",
+    "detail": "测试直接调用实际的 build_request，核对操作编号、ID 和期望版本。数组里有四个元素，传入的 argc 决定构造器能看到几个。",
+    "file": "tests/unit/test_dppctl.c",
+    "start": "char *args[] = {\"rule-inspect\", \"20\", \"any\", \"extra\"};",
+    "end": "assert(request.payload.rule_status.expected_generation == DPPD_RULE_GENERATION_ANY);"
+  },
+  {
+    "id": "ri34-test-limits",
+    "title": "为什么同一个最大值有两种结果",
+    "summary": "ID 可以取 UINT64_MAX，数字版本要小 1",
+    "symbol": "test_inspect_arguments()",
+    "detail": "规则版本的最大值保留给内部 ANY。测试让最高合法编号与最高合法版本一起通过，然后确认把版本写成十进制最大值会被拒绝。",
+    "file": "tests/unit/test_dppctl.c",
+    "start": "assert(request.payload.rule_status.rule_id == UINT64_MAX);",
+    "end": "assert(build_request(3, args, &request) == -EINVAL);"
+  },
+  {
+    "id": "ri34-test-invalid",
+    "title": "逐个替换 ID 和版本",
+    "summary": "零、带符号、空白、尾随字符和溢出都应失败",
+    "symbol": "test_inspect_arguments()",
+    "detail": "循环每次只换掉一个参数。先把坏输入用作 ID，再换回合法 ID 20，把同一个坏输入用作版本。",
+    "file": "tests/unit/test_dppctl.c",
+    "start": "for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {",
+    "end": "assert(build_request(3, args, &request) == -EINVAL);"
+  },
+  {
+    "id": "ri34-test-fixture",
+    "title": "从参数测试转到管理分发",
+    "summary": "构造管理请求，直接调用 dppd_management_handle",
+    "symbol": "inspect_rule() · 测试辅助函数",
+    "detail": "这里是 tests/unit/test_rule_status.c 的同名测试函数。它准备请求并核对结果，生产代码的 inspect_rule 位于 lib/management/server.c。",
+    "file": "tests/unit/test_rule_status.c",
+    "start": "static struct dppd_management_rule_inspect inspect_rule(struct dppd_control_service *service, uint64_t id,",
+    "end": "assert(response.status == expected_status);"
+  },
+  {
+    "id": "ri34-test-software",
+    "title": "安装规则 20 的第 1 版",
+    "summary": "CPU 执行，初始读数为 0 包、0 字节",
+    "symbol": "test_rule_inspect()",
+    "detail": "测试保留 has_count，确保这组零值代表已配置的计数器。下一步给同一版送进一个 64 字节的测试包。",
+    "file": "tests/unit/test_rule_status.c",
+    "start": "assert(dppd_control_apply(&service, 5, &rule, 0, &applied) == 0 && applied.generation == 1);",
+    "end": "assert(result.status.installation.has_count && result.hits == 0 && result.bytes == 0);"
+  },
+  {
+    "id": "ri34-test-hit",
+    "title": "让软件规则命中一次",
+    "summary": "1 个包、64 字节，驱动查询次数仍为 0",
+    "symbol": "test_rule_inspect()",
+    "detail": "这里直接调用软件决定函数，确认匹配和丢弃。随后按 any 查询时，实际位置仍是 software，第 1 版计数恰好增加一次。",
+    "file": "tests/unit/test_rule_status.c",
+    "start": "assert(dppd_software_backend_worker_register(&service.software, 0) == 0);",
+    "end": "assert(result.hits == 1 && result.bytes == 64 && count_queries == 0);"
+  },
+  {
+    "id": "ri34-test-guard",
+    "title": "换成第 2 版后查旧版本",
+    "summary": "先挡住过期版本、非法版本、缺失规则和恢复隔离",
+    "symbol": "test_rule_inspect()",
+    "detail": "第 2 版使用模拟驱动。上述四种请求分别返回 -ESTALE、-EINVAL、-ENOENT、-EUCLEAN，全部被挡在驱动查询之前。",
+    "file": "tests/unit/test_rule_status.c",
+    "start": "rule.fallback = DPPD_FALLBACK_REQUIRE_HARDWARE;",
+    "end": "assert(count_queries == 0);"
+  },
+  {
+    "id": "ri34-test-fake",
+    "title": "让模拟驱动写值后再返回",
+    "summary": "固定输出 100 包、6400 字节，用 count_error 控制成功或失败",
+    "symbol": "fake_query_count()",
+    "detail": "这组数字来自测试函数。即使最后返回错误，函数也已改写输出参数，正好可以检查服务端会不会把这些数字误传给用户。",
+    "file": "tests/unit/test_rule_status.c",
+    "start": "assert(handle->rule_id == 20 && handle->rule_generation == 2 && handle->has_count);",
+    "end": "return count_error;"
+  },
+  {
+    "id": "ri34-test-driver",
+    "title": "分别模拟成功和两种失败",
+    "summary": "查询 1 次成功，再出现 -ENODATA 与 -EIO",
+    "symbol": "test_rule_inspect()",
+    "detail": "成功时确认位置、版本和计数。接着让模拟驱动报告缺少有效数据和 I/O 错误，服务端应保留原始错误。累计查询次数应为 3。",
+    "file": "tests/unit/test_rule_status.c",
+    "start": "assert(result.status.backend == DPPD_PLAN_BACKEND_RTE_FLOW && result.status.installation.generation == 2);",
+    "end": "assert(count_queries == 3);"
+  },
+  {
+    "id": "ri34-test-empty",
+    "title": "失败时有没有带出半份数据",
+    "summary": "将失败响应的组合结果与全零结构比较",
+    "symbol": "inspect_rule() · 测试辅助函数",
+    "detail": "调用前已把响应填成 0xa5。若失败时泄漏了先前读出的状态、驱动改写的值或旧内存，这个比较都能发现。",
+    "file": "tests/unit/test_rule_status.c",
+    "start": "if (expected_status != 0) {",
+    "end": "assert(memcmp(&response.payload.rule_inspect, &empty, sizeof(empty)) == 0);"
+  },
+  {
+    "id": "ri34-test-none",
+    "title": "第 3 版不再配置 COUNT",
+    "summary": "仍能读到安装状态，驱动查询次数停在 3",
+    "symbol": "test_rule_inspect()",
+    "detail": "计数成员保持初始值，关键是 has_count 为假。客户端据此省略 hits 和 bytes。下面换到真实进程，检查用户看到的整行输出。",
+    "file": "tests/unit/test_rule_status.c",
+    "start": "rule = make_rule(20, DPPD_FALLBACK_REQUIRE_HARDWARE, false);",
+    "end": "assert(result.hits == 0 && result.bytes == 0 && count_queries == 3);"
+  },
+  {
+    "id": "ri34-linux-start",
+    "title": "在独立目录启动 dppd",
+    "summary": "等待管理 socket 就绪，再等 health 返回 ready=yes",
+    "symbol": "exercise()",
+    "detail": "实验在 Linux 上使用 net_ring 虚拟网口。先等服务能接请求，再确认 worker 已就绪，避免启动时机干扰查询结果。",
+    "file": "tests/integration/rule_inspect.py",
+    "start": "process = subprocess.Popen(daemon_command(build, directory, 1) + [\"--rule-capacity\", \"4\"],",
+    "end": "wait_for(process, lambda: fields(ctl(\"health\"))[\"ready\"] == \"yes\", \"ready\", seconds=60)"
+  },
+  {
+    "id": "ri34-linux-client",
+    "title": "从另一个进程发出命令",
+    "summary": "每条命令实际运行 dppctl，通过同一路径连接",
+    "symbol": "ctl()",
+    "detail": "测试把退出码、标准输出和错误输出分别检查。失败时要求标准输出为空，成功时要求没有错误文本。",
+    "file": "tests/integration/rule_inspect.py",
+    "start": "result = subprocess.run([build / \"dppctl\", \"--socket\", sock, *command.split()],",
+    "end": "check(not result.stderr, result)"
+  },
+  {
+    "id": "ri34-linux-fixture",
+    "title": "把有无计数做成可检查的规律",
+    "summary": "旧版为偶数 → 新版为奇数 → 追加 count",
+    "symbol": "replace()",
+    "detail": "第一次传入 old=0，新建版本 1。下一次 old=1，改成版本 2。两次都匹配 UDP 9000 并丢弃，只切换普通 COUNT。",
+    "file": "tests/integration/rule_inspect.py",
+    "start": "suffix = \" count\" if old % 2 == 0 else \"\"",
+    "end": "check(fields(output)[\"generation\"] == str(old + 1), output)"
+  },
+  {
+    "id": "ri34-linux-initial",
+    "title": "从不存在到第 1 版",
+    "summary": "先查缺失，再查有计数但未命中的规则",
+    "symbol": "exercise()",
+    "detail": "首次查询应该是 -ENOENT。创建后分别用精确版本和 any 查询。实验没有输入报文，因此两种查询都应显示 hits=0 bytes=0，还要检查旧 count 输出不变。",
+    "file": "tests/integration/rule_inspect.py",
+    "start": "ctl(\"rule-inspect 20\", errno.ENOENT, \"missing\")",
+    "end": "check(ctl(\"count 20 1\") == \"count rule=20 generation=1 hits=0 bytes=0\\n\", \"count output changed\")"
+  },
+  {
+    "id": "ri34-linux-replace",
+    "title": "版本 2 去掉了 COUNT",
+    "summary": "按旧版查询失败，按当前版查询显示 count=no",
+    "symbol": "exercise()",
+    "detail": "旧 count 命令查询这一版会得到 -ENODATA。新命令同时负责报告安装位置，即使没有普通计数也能成功返回状态。",
+    "file": "tests/integration/rule_inspect.py",
+    "start": "ctl(\"rule-inspect 20 1\", errno.ESTALE, \"stale\")",
+    "end": "check((current[\"generation\"], current[\"backend\"], current[\"count\"]) == (\"2\", \"software\", \"no\"), current)"
+  },
+  {
+    "id": "ri34-linux-compare",
+    "title": "为什么测试要比较整行",
+    "summary": "奇数版有计数，偶数版没有计数",
+    "symbol": "expected_line()",
+    "detail": "预期结果同时包含版本、位置、计数开关和可选的数字。只判断命令返回成功，可能漏掉第 2 版位置配着第 1 版计数之类的错误。",
+    "file": "tests/integration/rule_inspect.py",
+    "start": "prefix = f\"rule-inspect rule=20 generation={generation} port=0 backend=software count=\"",
+    "end": "return prefix + (\"yes hits=0 bytes=0\\n\" if generation % 2 else \"no\\n\")"
+  },
+  {
+    "id": "ri34-linux-parallel",
+    "title": "更新和查询同时提交",
+    "summary": "12 组请求，每组允许更新先完成或查询先完成",
+    "symbol": "exercise()",
+    "detail": "每组用两个任务分别运行更新和查询。读到旧版或新版都合法，整行必须完全符合其中一版。这个检查只覆盖实际跑到的时序。",
+    "file": "tests/integration/rule_inspect.py",
+    "start": "pairs = 12",
+    "end": "check(line in (expected_line(old), expected_line(old + 1)), line)"
+  },
+  {
+    "id": "ri34-linux-last",
+    "title": "收尾时为什么是第 14 版",
+    "summary": "前两次建改加 12 次更新，最后再独立读取一次",
+    "symbol": "exercise()",
+    "detail": "最后一个请求在所有并发任务结束后执行，必须看到第 14 版。按实验的规律，这一版不带普通 COUNT。",
+    "file": "tests/integration/rule_inspect.py",
+    "start": "check(ctl(\"rule-inspect 20\") == expected_line(2 + pairs), \"final version\")",
+    "end": "return {\"driver\": \"net_ring\", \"cases\": cases, \"concurrent_pairs\": pairs, \"final_generation\": 2 + pairs}"
+  },
+  {
+    "id": "ri34-linux-before",
+    "title": "第 1 版的计数确实为零",
+    "summary": "count=yes hits=0 bytes=0",
+    "symbol": "rule-inspect-results.json",
+    "detail": "终端返回规则 20 的第 1 版，安装在端口 0，由软件执行。计数已开启，目前没有记录到命中。",
+    "file": "docs/learning/labs/rule-inspect-results.json",
+    "start": "\"name\": \"zero\",",
+    "end": "\"stderr\": \"\""
+  },
+  {
+    "id": "ri34-linux-stale",
+    "title": "规则修改后再查第 1 版",
+    "summary": "退出码 1，标准输出为空",
+    "symbol": "rule-inspect-results.json",
+    "detail": "同一条命令这次收到 -116，也就是 -ESTALE。对照上一条记录，确认失败时标准输出没有留下旧版的安装位置。",
+    "file": "docs/learning/labs/rule-inspect-results.json",
+    "start": "\"name\": \"stale\",",
+    "end": "\"stderr\": \"dppctl: request failed: Stale file handle (-116)\\n\""
+  },
+  {
+    "id": "ri34-linux-disabled",
+    "title": "省略版本后读到第 2 版",
+    "summary": "末尾只有 count=no",
+    "symbol": "rule-inspect-results.json",
+    "detail": "第 2 版仍在端口 0，由软件执行。规则没有配置普通 COUNT，命令成功返回，省略 hits 和 bytes。",
+    "file": "docs/learning/labs/rule-inspect-results.json",
+    "start": "\"name\": \"disabled\",",
+    "end": "\"stderr\": \"\""
+  },
+  {
+    "id": "ri34-linux-old",
+    "title": "单独查 count 仍按原约定报错",
+    "summary": "count 20 2 返回 -61",
+    "symbol": "rule-inspect-results.json",
+    "detail": "原命令只负责读数。第 2 版没有普通 COUNT，返回 -ENODATA。已有脚本仍能按原来的退出码判断。",
+    "file": "docs/learning/labs/rule-inspect-results.json",
+    "start": "\"name\": \"old-count\",",
+    "end": "\"stderr\": \"dppctl: request failed: No data available (-61)\\n\""
+  },
+  {
+    "id": "ri34-linux-end",
+    "title": "核对并发测试的结束位置",
+    "summary": "12 组更新和查询，最后读到第 14 版",
+    "symbol": "rule-inspect-results.json",
+    "detail": "记录中的两个数字对应脚本完成的请求组数和最终版本。每次并发查询的整行结果由脚本在运行时核对。",
+    "file": "docs/learning/labs/rule-inspect-results.json",
+    "start": "\"concurrent_pairs\": 12,",
+    "end": "\"final_generation\": 14"
+  },
+  {
+    "id": "ri34-review-cli",
+    "title": "一行输出中的字段从哪里来",
+    "summary": "安装端口、执行位置和计数开关由服务端返回",
+    "symbol": "print_response()",
+    "detail": "客户端只负责展示。port 是规则安装在哪个端口，backend 区分软件执行和网卡执行，count 表示是否配置普通 COUNT。",
+    "file": "app/dppctl/main.c",
+    "start": "printf(\"rule-inspect rule=%\" PRIu64 \" generation=%\" PRIu64 \" port=%u backend=%s count=%s\",",
+    "end": "installed->has_count ? \"yes\" : \"no\");"
+  },
+  {
+    "id": "ri34-review-control",
+    "title": "同一版本的保证落在哪一层",
+    "summary": "管理服务把控制面查到的版本交给计数查询",
+    "symbol": "inspect_rule()",
+    "detail": "第一次读取确定规则版本和安装位置。如果配置了计数，第二次读取必须使用这一版。两次读取都成功后，管理服务才写入结果。",
+    "file": "lib/management/server.c",
+    "start": "int rc = dppd_control_rule_status(control, id, expected, &inspected.status);",
+    "end": "*result = inspected;"
+  },
+  {
+    "id": "ri34-review-worker",
+    "title": "谁把软件命中数写回去",
+    "summary": "worker 在处理一批报文后汇总计数",
+    "symbol": "process_batch()",
+    "detail": "管理请求只读取已有计数。worker 还没汇总的那一批命中，可能要到下次查询才能看到。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_software_count_batch_flush(&rule_counts);",
+    "end": "dppd_software_count_batch_flush(&rule_counts);"
+  },
+  {
+    "id": "ri34-review-metrics",
+    "title": "同一规则版本能保证什么",
+    "summary": "hits 和 bytes 分别累加",
+    "symbol": "dppd_software_count_batch_flush()",
+    "detail": "这两次原子加法分别更新包数和字节数。查询期间 worker 仍能处理报文，同一版本只保证规则身份一致，两个数字可能取自不同瞬间。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "atomic_fetch_add_explicit(&batch->entries[i].metrics->hits, batch->entries[i].hits, memory_order_relaxed);",
+    "end": "atomic_fetch_add_explicit(&batch->entries[i].metrics->bytes, batch->entries[i].bytes, memory_order_relaxed);"
+  },
+  {
+    "id": "ri34-review-driver",
+    "title": "换成网卡执行时谁提供读数",
+    "summary": "rte_flow_query 向驱动读取 COUNT",
+    "symbol": "dppd_flow_query_count()",
+    "detail": "单元测试模拟驱动的返回值，Linux 双进程实验用软件规则。真实网卡的计数与外部抓包是否一致，仍需回到第 33 章验证。",
+    "file": "lib/offload/rte_flow.c",
+    "start": "rc = rte_flow_query(handle->port_id, handle->flow, &action, &query, &flow_error);",
+    "end": "return report_error(error, rc, \"query count\", &flow_error);"
+  },
+  {
+    "id": "ri34-review-evidence",
+    "title": "物理网卡还要验证哪些结果",
+    "summary": "对照外部收发、硬件计数和暂停期间的转发",
+    "symbol": "live_run()",
+    "detail": "第 33 章还要在物理网卡上验证 transfer 转发。只有外部收发、硬件读数和线程暂停记录彼此吻合，脚本才把这些检查标为通过。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "report[\"packet_evidence\"] = verify_packet_evidence(tx, rx, frames, 8, before, after,",
+    "end": "[\"external-tx.pcap\", \"external-rx.pcap\", \"paused-tasks.json\"])"
+  },
+  {
+    "id": "ri34-review-next",
+    "title": "从物理设备预检继续",
+    "summary": "先确认有可用的物理 PCI 网卡",
+    "symbol": "main()",
+    "detail": "缺少物理网卡候选时，预检会报告阻塞。保留第 33 章真机待验证项，等具备实验条件后再核对真实转发与硬件 COUNT。",
+    "file": "scripts/verify_m3_hardware.py",
+    "start": "if not any(device[\"classification\"][\"kind\"] == \"physical_candidate\"",
+    "end": "raise Blocked(\"本机只观察到虚拟/未知网络设备，没有可用于实机验收的 PCI 候选\")"
+  }
+]

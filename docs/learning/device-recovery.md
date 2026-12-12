@@ -6,7 +6,7 @@
 
 ### 命令里的编号从哪里来
 
-`device-status` 输出的 `sequence` 是设备集合最新观测到的事件编号，`approved-sequence` 是 runtime 上次确认可运行的编号。设备回调记录复位、移除或者销毁事件时，会更新整个设备集合的 `event_sequence`。假设状态显示 `sequence=7`，`dppctl device-reset 7` 的参数就会被放入 `request.payload.device_reset.expected_sequence`。 [事件编号的更新](../../lib/device/device.c#L97) · [CLI 状态输出](../../app/dppctl/main.c#L1983) · [复位命令构造](../../app/dppctl/main.c#L1109)
+`device-status` 输出的 `sequence` 是设备集合最新观测到的事件编号，`approved-sequence` 是 runtime 上次确认可运行的编号。设备回调记录复位、移除或者销毁事件时，会更新整个设备集合的 `event_sequence`。假设状态显示 `sequence=7`，`dppctl device-reset 7` 的参数就会被放入 `request.payload.device_reset.expected_sequence`。 [事件编号的更新](../../lib/device/device.c#L97) · [CLI 状态输出](../../app/dppctl/main.c#L1989) · [复位命令构造](../../app/dppctl/main.c#L1100)
 
 ```text
 dppctl device-reset 7
@@ -16,7 +16,7 @@ dppctl device-reset 7
   → dppd_runtime_device_reset(runtime, 7)
 ```
 
-管理入口在分发前会刷新设备事件。发现异常时，它可以先隔离规则操作并停住 worker。`DEVICE_RESET` 属于隔离期间允许分发的命令，执行时仍要经过复位函数自己的检查。 [通过 socket 收发](../../app/dppctl/main.c#L491) · [管理入口的事件检查](../../lib/management/server.c#L393) · [复位命令分发](../../lib/management/server.c#L420)
+管理入口在分发前会刷新设备事件。发现异常时，它可以先隔离规则操作并停住 worker。`DEVICE_RESET` 属于隔离期间允许分发的命令，执行时仍要经过复位函数自己的检查。 [通过 socket 收发](../../app/dppctl/main.c#L482) · [管理入口的事件检查](../../lib/management/server.c#L425) · [复位命令分发](../../lib/management/server.c#L452)
 
 ### 复位前要做哪些检查
 
@@ -48,7 +48,7 @@ QUIESCING
 
 ## 5.2 为什么要在网口复位前清理旧对象
 
-上一节读到 worker 已返回，主线程再次核对事件编号后进入 `CLEANING`。这时网口还没调用 `rte_eth_dev_reset()`。清理需要把旧句柄交回驱动，所以要趁设备和句柄仍可确认时完成。旧对象清空后，代码会隔离网卡规则操作，再进入 `RESETTING`。 [进入清理阶段](../../lib/runtime/device_recovery.c#L252) · [驱动删除规则](../../lib/offload/rte_flow.c#L377)
+上一节读到 worker 已返回，主线程再次核对事件编号后进入 `CLEANING`。这时网口还没调用 `rte_eth_dev_reset()`。清理需要把旧句柄交回驱动，所以要趁设备和句柄仍可确认时完成。旧对象清空后，代码会隔离网卡规则操作，再进入 `RESETTING`。 [进入清理阶段](../../lib/runtime/device_recovery.c#L252) · [驱动删除规则](../../lib/offload/rte_flow.c#L378)
 
 ### 恢复计划和旧对象分别保存什么
 
@@ -70,7 +70,7 @@ QUIESCING
   → 扫描共享计数对象，引用数为 0 才交给驱动删除
 ```
 
-例如规则 10、20 都引用计数对象 100，最初引用数为 2。两条规则都删成功后，引用数才降到 0。若规则 10 删除失败，扫描仍可处理规则 20 和 30。对象 100 还被规则 10 引用，`destroy_shared()` 返回 `-EBUSY`，规则 10 和计数对象 100 都保留。 [清理循环](../../lib/offload/rte_flow_backend.c#L776) · [释放引用](../../lib/offload/rte_flow_backend.c#L297) · [共享计数的删除条件](../../lib/offload/rte_flow_backend.c#L162)
+例如规则 10、20 都引用计数对象 100，最初引用数为 2。两条规则都删成功后，引用数才降到 0。若规则 10 删除失败，扫描仍可处理规则 20 和 30。对象 100 还被规则 10 引用，`destroy_shared()` 返回 `-EBUSY`，规则 10 和计数对象 100 都保留。 [清理循环](../../lib/offload/rte_flow_backend.c#L786) · [释放引用](../../lib/offload/rte_flow_backend.c#L305) · [共享计数的删除条件](../../lib/offload/rte_flow_backend.c#L164)
 
 ### 失败后从哪里继续
 
@@ -94,11 +94,11 @@ QUIESCING
 | `START` | 启动网口，恢复接收模式并核对 MAC |
 | `READY` | 再次核对事件，发布整组新的端口配置，返回 0 |
 
-因此成功路径是 `停 5 → 停 11 → 复位 5 → 复位 11 → 核对整组 → 配置两口 → 启动两口`。如果网口 5 的 `stop()` 失败，事件仍稳定时还会尝试停止网口 11，但这一轮不会进入 `RESET`。 [整组预检](../../lib/device/device.c#L670) · [停止循环](../../lib/device/device.c#L707) · [复位后核对与配置](../../lib/device/device.c#L754) · [成功顺序用例](../../tests/unit/test_device_reset.c#L560)
+因此成功路径是 `停 5 → 停 11 → 复位 5 → 复位 11 → 核对整组 → 配置两口 → 启动两口`。如果网口 5 的 `stop()` 失败，事件仍稳定时还会尝试停止网口 11，但这一轮不会进入 `RESET`。 [整组预检](../../lib/device/device.c#L656) · [停止循环](../../lib/device/device.c#L693) · [复位后核对与配置](../../lib/device/device.c#L740) · [成功顺序用例](../../tests/unit/test_device_reset.c#L560)
 
 ### 事件编号什么时候可以变
 
-每次调用 `rte_eth_dev_reset()` 前要求事件编号与当前值一致。驱动调用返回成功后，才以 `allow_reset=true` 核对一次。这个窗口允许已经记录的 RESET 事件带来新编号，回调仍在执行、设备移除或事件异常时仍会返回错误。新的编号用于后续检查。测试从序号 `0` 进入，两次复位各发布一个 RESET 回调，成功时 `sequence_after=2`。 [复位调用和编号更新](../../lib/device/device.c#L734) · [事件检查条件](../../lib/device/device.c#L212) · [成功用例](../../tests/unit/test_device_reset.c#L560)
+每次调用 `rte_eth_dev_reset()` 前要求事件编号与当前值一致。驱动调用返回成功后，才以 `allow_reset=true` 核对一次。这个窗口允许已经记录的 RESET 事件带来新编号，回调仍在执行、设备移除或事件异常时仍会返回错误。新的编号用于后续检查。测试从序号 `0` 进入，两次复位各发布一个 RESET 回调，成功时 `sequence_after=2`。 [复位调用和编号更新](../../lib/device/device.c#L720) · [事件检查条件](../../lib/device/device.c#L212) · [成功用例](../../tests/unit/test_device_reset.c#L560)
 
 ### 掩码怎样读，失败时留下什么
 
@@ -108,9 +108,9 @@ devices->ports[1] = 网口 11  → bit 1 → 0x2
 两口都完成对应操作         → 0x3
 ```
 
-测试中网口 5 停止失败、网口 11 停止成功，返回 `-EIO`，结果里是 `phase=STOP`、`port_id=5`、`stopped_ports=0x2`。位图按数组下标编码。`configured_ports` 反映基础端口配置已经提交，后续建队列失败时也会留下该位。`started_ports` 记录驱动已启动该端口，随后核对 MAC 失败也会保留。这些位帮助定位部分完成的操作。 [失败用例](../../tests/unit/test_device_reset.c#L591) · [配置与启动位图](../../lib/device/device.c#L768) · [结果结构体](../../include/dppd/device.h#L89)
+测试中网口 5 停止失败、网口 11 停止成功，返回 `-EIO`，结果里是 `phase=STOP`、`port_id=5`、`stopped_ports=0x2`。位图按数组下标编码。`configured_ports` 反映基础端口配置已经提交，后续建队列失败时也会留下该位。`started_ports` 记录驱动已启动该端口，随后核对 MAC 失败也会保留。这些位帮助定位部分完成的操作。 [失败用例](../../tests/unit/test_device_reset.c#L591) · [配置与启动位图](../../lib/device/device.c#L754) · [结果结构体](../../include/dppd/device.h#L89)
 
-失败时 `reset_failure()` 保持 I/O 暂停，记录错误和当前观测到的事件编号，已有位图原样交回。runtime 记录阶段和位图后进入失败处理，`device-status` 可以看到 `device-stages`。 [失败结果](../../lib/device/device.c#L655) · [runtime 记录结果](../../lib/runtime/device_recovery.c#L264) · [CLI 阶段输出](../../app/dppctl/main.c#L1998)
+失败时 `reset_failure()` 保持 I/O 暂停，记录错误和当前观测到的事件编号，已有位图原样交回。runtime 记录阶段和位图后进入失败处理，`device-status` 可以看到 `device-stages`。 [失败结果](../../lib/device/device.c#L641) · [runtime 记录结果](../../lib/runtime/device_recovery.c#L264) · [CLI 阶段输出](../../app/dppctl/main.c#L2004)
 
 ### 网口启动后还要等什么
 
@@ -118,7 +118,7 @@ devices->ports[1] = 网口 11  → bit 1 → 0x2
 
 ## 5.4 网口恢复后怎样重建硬件规则
 
-两口链路、拓扑和复位后的事件编号均已核对。runtime 写入 `approved_sequence`，调用 `dppd_rte_flow_backend_resume_empty()` 检查旧规则对象、共享计数对象和索引都已清空，再允许操作网卡规则。状态进入 `REBUILDING` 时，业务收发仍暂停。 [允许操作空的网卡规则表](../../lib/offload/rte_flow_backend.c#L107) · [进入重建](../../lib/runtime/device_recovery.c#L284)
+两口链路、拓扑和复位后的事件编号均已核对。runtime 写入 `approved_sequence`，调用 `dppd_rte_flow_backend_resume_empty()` 检查旧规则对象、共享计数对象和索引都已清空，再允许操作网卡规则。状态进入 `REBUILDING` 时，业务收发仍暂停。 [允许操作空的网卡规则表](../../lib/offload/rte_flow_backend.c#L109) · [进入重建](../../lib/runtime/device_recovery.c#L284)
 
 `dppd_control_device_reset_rebuild()` 进入 `recover_plan()`。它核对保存的版本、规则数、拓扑和重建能力，再把计划中的所有规则重新规划为 `RTE_FLOW`。全部规划通过后才创建硬件对象。如果仍有已知的残留对象，先清理再重建。 [计划与拓扑核对](../../lib/control/reset.c#L293) · [逐条重新规划](../../lib/control/reset.c#L317)
 
@@ -131,7 +131,7 @@ devices->ports[1] = 网口 11  → bit 1 → 0x2
   → 事务 finalize 完成，plan->rebuilt = true
 ```
 
-规则事务还是前面学过的 `validate → prepare → commit → finalize`。这次输入是原恢复计划，规则 ID、版本和共享计数 ID 沿用原值，硬件句柄重新取得。仓库成功用例核对了持久化文件原样保留、共享计数 100 重新有两个引用，以及新硬件计数从 0 开始。 [创建共享计数](../../lib/control/reset.c#L336) · [按 ID 和版本绑定新句柄](../../lib/offload/rte_flow_backend.c#L209) · [安装规则事务](../../lib/control/reset.c#L342) · [成功用例](../../tests/unit/test_device_recovery.c#L518)
+规则事务还是前面学过的 `validate → prepare → commit → finalize`。这次输入是原恢复计划，规则 ID、版本和共享计数 ID 沿用原值，硬件句柄重新取得。仓库成功用例核对了持久化文件原样保留、共享计数 100 重新有两个引用，以及新硬件计数从 0 开始。 [创建共享计数](../../lib/control/reset.c#L336) · [按 ID 和版本绑定新句柄](../../lib/offload/rte_flow_backend.c#L217) · [安装规则事务](../../lib/control/reset.c#L342) · [成功用例](../../tests/unit/test_device_recovery.c#L518)
 
 ## 5.5 worker 恢复后怎样发布 READY
 
@@ -163,6 +163,6 @@ devices->ports[1] = 网口 11  → bit 1 → 0x2
 
 前三种用例分别断言了原错误、回滚残留和 worker 就绪失败。第四种用例还断言，发生新事件且有残留后，用新编号再次发起请求也不会增加删除次数或复位次数。若设备已移除，入口的 `stable_event()` 会返回 `-ENODEV`。 [清理成功后重试](../../tests/unit/test_device_recovery.c#L602) · [回滚残留](../../tests/unit/test_device_recovery.c#L618) · [worker 未就绪](../../tests/unit/test_device_recovery.c#L699) · [新事件时隔离](../../tests/unit/test_device_recovery.c#L675) · [隔离入口约束](../../lib/runtime/device_recovery.c#L211)
 
-`device-status` 里的 `planned` 表示恢复计划仍在，`actual-rules` 与 `actual-shared` 是登记的硬件对象数，`quarantined` 表示驱动对象操作是否已被隔离。`sequence` 和 `approved-sequence` 的差异可以帮助定位新出现的设备事件。 [状态输出](../../app/dppctl/main.c#L1983) · [状态采集](../../lib/runtime/device_recovery.c#L307)
+`device-status` 里的 `planned` 表示恢复计划仍在，`actual-rules` 与 `actual-shared` 是登记的硬件对象数，`quarantined` 表示驱动对象操作是否已被隔离。`sequence` 和 `approved-sequence` 的差异可以帮助定位新出现的设备事件。 [状态输出](../../app/dppctl/main.c#L1989) · [状态采集](../../lib/runtime/device_recovery.c#L307)
 
 设备复位主线走完后，从 5.4 的重建流程接到 [6.1 项目规则怎样转成 DPDK 硬件规则](hardware-rules.md#61-项目规则怎样转成-dpdk-硬件规则)，看项目里的 `dppd_rule` 怎样转成传给 DPDK 的 `attr`、`pattern` 和 `actions`

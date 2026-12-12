@@ -1,0 +1,362 @@
+[
+  {
+    "id": "perf16-rx-port",
+    "title": "回到正常运行的 worker",
+    "summary": "15.6 的独立测试结束，接着看主程序怎样轮询",
+    "symbol": "dppd_worker_main()",
+    "detail": "两个网口每轮各取一批。只跟踪网口 0 的 RX 0，假设 A、B、C 按顺序重复 11 次，总共 33 个包。",
+    "file": "lib/dataplane/worker.c",
+    "start": "for (i = 0; i < runtime->devices.nb_ports; ++i)",
+    "end": "process_ingress(worker, &runtime->devices.ports[i]);"
+  },
+  {
+    "id": "perf16-rx-limit",
+    "title": "上限在哪里设定",
+    "summary": "默认最多收 32 个包",
+    "symbol": "dppd_config_defaults()",
+    "detail": "上限只约束一次取多少。为方便比较，先假设 33 个包已经备齐，每次驱动都尽量取满。",
+    "file": "lib/runtime/config.c",
+    "start": "cfg->burst_size = 32;",
+    "end": "cfg->mbuf_cache = 256;"
+  },
+  {
+    "id": "perf16-rx-call",
+    "title": "一次取包究竟返回几个",
+    "summary": "上限 16 时分成 16、16、1，上限 32 时分成 32、1",
+    "symbol": "process_ingress()",
+    "detail": "最后一个包 C 要等下一轮扫到这个网口。取到 C 后就直接处理，不等新包来凑一批。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t count = rte_eth_rx_burst(ingress->port_id, worker->queue_id, packets, worker->runtime->config.burst_size);",
+    "end": "process_batch(worker, ingress, packets, count, false, 0);"
+  },
+  {
+    "id": "perf16-rx-empty",
+    "title": "空轮询也算一次调用",
+    "summary": "返回 0 时不进入逐包循环",
+    "symbol": "process_batch()",
+    "detail": "假如每轮只来一个包，两个上限都需要 33 次收包。相邻两次到包间再空轮询一次，就有 33 + 32 = 65 次收包调用。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (received == 0)",
+    "end": "delta.rx_packets = retry ? 0 : received;"
+  },
+  {
+    "id": "perf16-rx-arrival",
+    "title": "换一种到包节奏",
+    "summary": "每轮最多取到 min(上限, 本轮就绪量) 个",
+    "symbol": "分批演示 · 教学代码",
+    "detail": "演示固定 33 个包，按全部就绪、每轮 3 个或每轮 1 个拆分。这里只统计该入口有包的轮次。",
+    "file": "docs/learning/burst-lab.js",
+    "start": "const packets = pending.slice(start, start + Math.min(limit, arrival));",
+    "end": "start += packets.length;"
+  },
+  {
+    "id": "perf16-work-loop",
+    "title": "非空批次逐包进入解析",
+    "summary": "取到 16 个就循环 16 次",
+    "symbol": "process_batch()",
+    "detail": "在这个普通转发例子里，两种上限都要做 33 次解析。B 也先要提取出目的端口，才知道它会命中规则。",
+    "file": "lib/dataplane/worker.c",
+    "start": "for (uint16_t i = 0; i < received; ++i) {",
+    "end": "int parsed = dppd_packet_parse_mbuf(rx[i], &packet);"
+  },
+  {
+    "id": "perf16-work-rule",
+    "title": "每个包都要做处理决定",
+    "summary": "关闭连接跟踪，沿 routed_decide 这条分支走",
+    "symbol": "process_batch()",
+    "detail": "每一次调用都传入当前包和同一份批内 rule_counts。后者可以合并命中记录，不会跳过其他包的匹配。",
+    "file": "lib/dataplane/worker.c",
+    "start": "routed_decide(runtime, ingress->port_id, parsed, &packet, &decision, &rule_counts);",
+    "end": "routed_decide(runtime, ingress->port_id, parsed, &packet, &decision, &rule_counts);"
+  },
+  {
+    "id": "perf16-work-array",
+    "title": "过滤后重新排列发送数组",
+    "summary": "收到的前 16 个包里有 5 个 B，待发的有 11 个",
+    "symbol": "process_batch()",
+    "detail": "A、C 进入同一个出口数组。上限 16 时后续两批待发数量为 10、1。上限 32 时两批为 21、1。",
+    "file": "lib/dataplane/worker.c",
+    "start": "tx_lengths[index][counts[index]] = length;",
+    "end": "tx[index][counts[index]++] = rx[i];"
+  },
+  {
+    "id": "perf16-work-egress",
+    "title": "每个出口都经过 flush_egress",
+    "summary": "每一批都遍历两个网口，待发数量各自独立",
+    "symbol": "process_batch()",
+    "detail": "规则 20 的 B 在前面已释放。网口 0 没有包要发，网口 1 才有 A、C。",
+    "file": "lib/dataplane/worker.c",
+    "start": "for (uint16_t index = 0; index < runtime->devices.nb_ports; ++index)",
+    "end": "&outputs[index]);"
+  },
+  {
+    "id": "perf16-work-none",
+    "title": "空出口跳过发送",
+    "summary": "只收到 B 就没有 TX 调用",
+    "symbol": "flush_egress()",
+    "detail": "如果每轮只来一个包，33 批里有 11 批只有 B。其余 22 批各调用一次发送。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (count == 0)",
+    "end": "return;"
+  },
+  {
+    "id": "perf16-work-compare",
+    "title": "对照实际发送和有增量的批次",
+    "summary": "两者由不同的条件决定",
+    "symbol": "分批演示 · 教学代码",
+    "detail": "只有 C 的最后一批要发包，但规则没有新命中。只有 B 的批次要交计数，但不用发包。",
+    "file": "docs/learning/burst-lab.js",
+    "start": "const tx = rows.filter(row => row.sent > 0).length;",
+    "end": "const count = rows.filter(row => row.hits > 0).length;"
+  },
+  {
+    "id": "perf16-rule-local",
+    "title": "这份计数暂存在哪里",
+    "summary": "每次 process_batch 都有自己的 rule_counts",
+    "symbol": "process_batch()",
+    "detail": "B 的 mbuf 可以先释放，暂存项只需要统计对象、命中数和字节数。下一次收包会用新的批次。",
+    "file": "lib/dataplane/worker.c",
+    "start": "struct dppd_software_count_batch rule_counts = {0};",
+    "end": "struct dppd_software_count_batch rule_counts = {0};"
+  },
+  {
+    "id": "perf16-rule-enter",
+    "title": "沿规则匹配找到 COUNT",
+    "summary": "流水线把当前批次传给软件规则匹配函数",
+    "symbol": "dppd_pipeline_decide_counted()",
+    "detail": "接下来在 software_backend.c 展开动作处理，解释普通 COUNT 和共享 COUNT 的区别。",
+    "file": "lib/dataplane/pipeline.c",
+    "start": "dppd_software_backend_decide_counted(software_backend, ingress_port, packet, &software_decision, counts);",
+    "end": "dppd_software_backend_decide_counted(software_backend, ingress_port, packet, &software_decision, counts);"
+  },
+  {
+    "id": "perf16-rule-kind",
+    "title": "普通 COUNT 与共享 COUNT 分开",
+    "summary": "普通 COUNT 可以合并，共享 COUNT 直接更新",
+    "symbol": "dppd_software_backend_decide_counted()",
+    "detail": "两类动作都会跳过邻居重试。用规则 20 的普通 COUNT 沿 count_packet 继续看。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "} else if (source->type == DPPD_ACTION_SHARED_COUNT && !packet->neighbor_retry) {",
+    "end": "count_packet(selected->metrics, packet->packet_len, batch);"
+  },
+  {
+    "id": "perf16-rule-merge",
+    "title": "B 再次命中已有对象",
+    "summary": "同一指针只增加次数和字节数",
+    "symbol": "count_packet()",
+    "detail": "两个 64 字节的 B 合成一项 2 包、128 字节。规则 ID 相同但统计对象变了，也会另占一项。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "if (batch->entries[i].metrics == metrics) {",
+    "end": "return;"
+  },
+  {
+    "id": "perf16-rule-full",
+    "title": "32 个位置已经占满怎么办",
+    "summary": "查过旧项后，只有新对象需要腾位置",
+    "symbol": "count_packet()",
+    "detail": "满表再次命中首项仍能合并。遇到第 33 个不同对象才提前提交旧项，再把新对象放到首位。这里数的是对象。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "if (batch->count == DPPD_SOFTWARE_COUNT_BATCH_SIZE)",
+    "end": "batch->entries[batch->count++].bytes = bytes;"
+  },
+  {
+    "id": "perf16-rule-flush",
+    "title": "一次有效提交做两次原子加",
+    "summary": "每个对象分别累加 hits 和 bytes",
+    "symbol": "dppd_software_count_batch_flush()",
+    "detail": "上限 16 时，三批分别命中 5、6、0 次，共写两份增量。上限 32 时两批命中 11、0 次，共写一份。两者最终都是 11 包、704 字节。",
+    "file": "lib/dataplane/software_backend.c",
+    "start": "for (uint16_t i = 0; i < batch->count; ++i) {",
+    "end": "batch->count = 0;"
+  },
+  {
+    "id": "perf16-rule-boundary",
+    "title": "回到批次结尾",
+    "summary": "尾批只有 C，flush 仍调用，提交项数为 0",
+    "symbol": "process_batch()",
+    "detail": "普通 COUNT 在发送前收尾。此处仍在本轮 QSBR 保护范围内，读者使用的统计对象不会在提交前因旧表回收而失效。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_software_count_batch_flush(&rule_counts);",
+    "end": "dppd_software_count_batch_flush(&rule_counts);"
+  },
+  {
+    "id": "perf16-cache-port",
+    "title": "规则计数之后，还有收发统计",
+    "summary": "一次入口、两次出口、一次 worker 合计",
+    "symbol": "process_batch()",
+    "detail": "上面只数了规则 20。这段还会对所有出口做统计，即使网口 0 的发送增量全是零。",
+    "file": "lib/dataplane/worker.c",
+    "start": "dppd_stats_add(&worker->port_stats[ingress - runtime->devices.ports], &delta);",
+    "end": "dppd_stats_add(&worker->stats, &delta);"
+  },
+  {
+    "id": "perf16-cache-fields",
+    "title": "一次加多少个字段",
+    "summary": "字段清单从 rx_packets 开始，一共有 44 项",
+    "symbol": "DPPD_STATS_FIELDS",
+    "detail": "同一张清单供结构体声明、初始化、写入和读取使用。这里展示开头几个，最后一项是 tunnel_unsupported。",
+    "file": "include/dppd/stats_values.h",
+    "start": "#define DPPD_STATS_FIELDS(F)  \\",
+    "end": "F(tx_drops)               \\"
+  },
+  {
+    "id": "perf16-cache-write",
+    "title": "一次调用会展开 44 个原子加",
+    "summary": "增量为零也会执行 ADD_FIELD",
+    "symbol": "dppd_stats_add()",
+    "detail": "两个网口时，每个正常非空批次有 4 × 44 = 176 次收发统计字段更新。三批 528 次，两批 352 次。这里没有计入普通 COUNT。",
+    "file": "lib/observability/stats.c",
+    "start": "#define ADD_FIELD(field) atomic_fetch_add_explicit(&stats->field, delta->field, memory_order_relaxed);",
+    "end": "#define ACCUMULATE_FIELD(field) total->field += values->field;"
+  },
+  {
+    "id": "perf16-cache-private",
+    "title": "统计放在各自的 worker 里",
+    "summary": "本线程的总量和按网口分类的统计分开保存",
+    "symbol": "struct dppd_worker",
+    "detail": "worker 0 和 worker 1 各自有一组统计。管理线程要读全局数据时再汇总，不用让所有 worker 都写同一个 RX 总数。",
+    "file": "include/dppd/runtime.h",
+    "start": "struct dppd_worker_stats stats;",
+    "end": "struct dppd_worker_stats port_stats[DPPD_MAX_PORTS];"
+  },
+  {
+    "id": "perf16-cache-align",
+    "title": "整组按缓存行对齐",
+    "summary": "相邻的统计组尽量不共用同一条缓存行",
+    "symbol": "struct dppd_worker_stats",
+    "detail": "假设每个原子字段 8 字节、对齐 64 字节，44 项占 352 字节。实验里结构体步长为 384 字节。对齐不会消除每批的 176 次更新。",
+    "file": "include/dppd/stats.h",
+    "start": "struct dppd_worker_stats {",
+    "end": "} __rte_cache_aligned;"
+  },
+  {
+    "id": "perf16-read-total",
+    "title": "全局总数从哪里读",
+    "summary": "逐个读取各 worker 的 stats 并相加",
+    "symbol": "dppd_runtime_stats_read()",
+    "detail": "全局统计与按网口统计是同一份流量的两种汇总方式，不能再把两种结果相加。",
+    "file": "lib/runtime/runtime.c",
+    "start": "dppd_stats_read(&runtime->workers[i].stats, &values);",
+    "end": "dppd_stats_accumulate(total, &values);"
+  },
+  {
+    "id": "perf16-read-query",
+    "title": "按队列和网口筛选另一份统计",
+    "summary": "先核对队列编号，再根据网口编号筛选 port_stats",
+    "symbol": "dppd_runtime_stats_query()",
+    "detail": "网口编号可能是 5 或 9，数组位置却是 0 或 1。找到匹配的网口后，再通过位置 j 读取数据。",
+    "file": "lib/runtime/runtime.c",
+    "start": "if (queue_id != DPPD_STATS_ALL && worker->queue_id != queue_id)",
+    "end": "dppd_stats_accumulate(total, &values);"
+  },
+  {
+    "id": "perf16-read-sample",
+    "title": "读单测中的四个格子",
+    "summary": "两个队列号 0、2，两个网口号 5、9",
+    "symbol": "test_stats.c",
+    "detail": "队列 0 两个网口的样本值是 1、2，队列 2 的是 3、4。这里刻意让编号不等于数组下标。",
+    "file": "tests/unit/test_stats.c",
+    "start": "runtime.devices.nb_ports = 2;",
+    "end": "uint64_t sample = (uint64_t)(1 + i * 2 + j);"
+  },
+  {
+    "id": "perf16-read-check",
+    "title": "查网口 9、队列 2 得到 4",
+    "summary": "队列 2 合计为 7，全部相加为 10",
+    "symbol": "test_stats.c",
+    "detail": "这部分测试按顺序写完再查询。实际运行时，worker 可能在管理线程读取的中途继续写入。",
+    "file": "tests/unit/test_stats.c",
+    "start": "assert(dppd_runtime_stats_query(&runtime, DPPD_STATS_ALL, DPPD_STATS_ALL, &values) == 0);",
+    "end": "assert(values.rx_packets == 7);"
+  },
+  {
+    "id": "perf16-read-time",
+    "title": "原子读为什么还会看到一新一旧",
+    "summary": "每次只读取一个字段",
+    "symbol": "dppd_stats_read()",
+    "detail": "写线程已经给 RX 加 1，还没给 TX 加 1。此时读到 RX 为 1、TX 为 0 并不奇怪。等写入结束再核对最终总数。",
+    "file": "lib/observability/stats.c",
+    "start": "void dppd_stats_read(const struct dppd_worker_stats *stats, struct dppd_stats_values *values)",
+    "end": "DPPD_STATS_FIELDS(READ_FIELD)"
+  },
+  {
+    "id": "perf16-lab-input",
+    "title": "先固定输入和规则",
+    "summary": "每组依次放 11 个 ABC，目的端口 9001、9000、9002",
+    "symbol": "prepare_frames() · CPU 实验",
+    "detail": "这是独立的内存实验，重复使用 33 个 64 字节样本。没有网卡或 EAL。每种组合处理相同输入，先比较批量上限。",
+    "file": "docs/learning/labs/burst_cost.c",
+    "start": "const uint16_t dst[] = {9001, 9000, 9002};",
+    "end": "p[12] = 0x08;"
+  },
+  {
+    "id": "perf16-lab-work",
+    "title": "真实调用解析和 ACL 分类",
+    "summary": "分批逻辑在实验里模拟，匹配函数取自项目",
+    "symbol": "process_group() · CPU 实验",
+    "detail": "每个 B 计入规则丢弃，其余都按发送成功计算。模拟单个普通 COUNT 对象，保持每批提交。这里没有真实的收发调用。",
+    "file": "docs/learning/labs/burst_cost.c",
+    "start": "for (unsigned start = 0; start < GROUP_PACKETS; start += limit) {",
+    "end": "}"
+  },
+  {
+    "id": "perf16-lab-compare",
+    "title": "只改变收发统计的写入时机",
+    "summary": "每批写一次，或处理完 33 个包再写一次",
+    "symbol": "process_group() · CPU 实验",
+    "detail": "固定上限 16，比较两种统计方式。延后写时还会增加临时累加工作，管理线程也更晚看到新数据。此开关只存在于实验程序。",
+    "file": "docs/learning/labs/burst_cost.c",
+    "start": "if (group_stats) {",
+    "end": "publish_stats(&pending, by_port);"
+  },
+  {
+    "id": "perf16-lab-publish",
+    "title": "两种方式走同一个统计函数",
+    "summary": "每次写入都更新入口、两个出口和 worker",
+    "symbol": "publish_stats() · CPU 实验",
+    "detail": "两组都调用项目的 dppd_stats_add。上限 16 时，按批次汇总调用 12 次，按整组汇总调用 4 次。",
+    "file": "docs/learning/labs/burst_cost.c",
+    "start": "dppd_stats_add(&ports[0], delta);",
+    "end": "dppd_stats_add(&worker, delta);"
+  },
+  {
+    "id": "perf16-lab-timer",
+    "title": "看清计时的边界",
+    "summary": "记录每组 33 个包的耗时和一整轮时间",
+    "symbol": "trial() · CPU 实验",
+    "detail": "每轮 20000 组。逐组耗时用来算 P50 和 P95，整轮输入包数除以整轮时间得到处理速率。结果不含排队和网络传输时间。",
+    "file": "docs/learning/labs/burst_cost.c",
+    "start": "const uint64_t start = ticks();",
+    "end": "const double seconds = (ticks() - start) / frequency;"
+  },
+  {
+    "id": "perf16-lab-verify",
+    "title": "先检查处理结果，再比较时间",
+    "summary": "每轮输入 66 万包，规则丢弃 22 万，模拟发送 44 万",
+    "symbol": "trial() · CPU 实验",
+    "detail": "每轮核对包数和字节数、规则计数和发送丢弃。对不上就中止，避免少处理了包却看起来更快。",
+    "file": "docs/learning/labs/burst_cost.c",
+    "start": "dppd_stats_read(&worker, &total);",
+    "end": "abort();"
+  },
+  {
+    "id": "perf16-lab-samples",
+    "title": "哪些数字可以放在一起比较",
+    "summary": "四种组合各测 8 轮，轮流先测",
+    "symbol": "main() · CPU 实验",
+    "detail": "第一组对比只改变批量上限。第二组对比固定上限，改变统计写入频率。预热轮不写入 CSV。",
+    "file": "docs/learning/labs/burst_cost.c",
+    "start": "for (unsigned round = 0; round <= 8; ++round) {",
+    "end": "trial(acl, round, variant % 2 ? 32 : 16, variant / 2);"
+  },
+  {
+    "id": "perf16-lab-result",
+    "title": "怎样判断哪部分值得先查",
+    "summary": "按上限和统计频率分组，分别取 8 轮中位数",
+    "symbol": "summarize() · 实验结果",
+    "detail": "本次每批写统计时，上限 16 和 32 的整组 P50 相差 0.70 微秒。每 33 包写一次时相差 0.05 微秒。这个现象提示继续检查统计路径，不能外推到真实网卡。",
+    "file": "docs/learning/labs/run_burst.py",
+    "start": "rows = list(csv.DictReader(result.splitlines()))",
+    "end": "print(f\"stats={mode} burst={limit}\", *summary, file=sys.stderr)"
+  }
+]

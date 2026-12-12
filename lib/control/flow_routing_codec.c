@@ -109,6 +109,7 @@ int dppd_flow_routing_decode(const uint8_t *data, size_t length, struct dppd_ipv
     return rc == 0 && written == length && memcmp(data, canonical, length) == 0 ? 0 : -EBADMSG;
 }
 
+/** 检查网口绑定，试建 IPv4 和 IPv6 路由表，成功返回 0，失败返回负错误码 */
 int dppd_flow_routing_validate(const struct dppd_flow_routing_state *r)
 {
     if (r == NULL || r->binding_count == 0 || r->binding_count > DPPD_MAX_PORTS || r->configuration.generation == 0)
@@ -127,7 +128,7 @@ int dppd_flow_routing_validate(const struct dppd_flow_routing_state *r)
                 return -EINVAL;
         ports[i] = b->port_id;
     }
-    /** 与真实路由器共用前缀、下一跳、重复项和 MAC 校验，文件检查不会另造一套宽松规则 */
+    /** probe 只用传入的端口号检查路由和邻居，实际设备由启动流程核对 */
     struct dppd_ipv4_router *probe = NULL;
     int rc = dppd_ipv4_router_create(&probe, ports, r->binding_count, &r->configuration);
     if (rc == 0)

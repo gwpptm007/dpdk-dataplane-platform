@@ -115,6 +115,44 @@ function txDiagram(step, unique) {
 }
 DpdkReader.mountSteps(txSteps, txDiagram);
 
+/** B 已因规则丢弃，sent 只划分出口数组 [A, C]，每行都追踪原来的三个 mbuf */
+(() => {
+  const controls = document.querySelector(".tx-sent");
+  const rows = document.querySelectorAll(".tx-batch tbody tr");
+  const outgoing = ["A", "C"];
+
+  function showOwners(row, worker, driver) {
+    const returned = ["A", "B", "C"].filter(name => !worker.includes(name) && !driver.includes(name));
+    row.cells[1].textContent = worker.join(" ") || "—";
+    row.cells[2].textContent = driver.join(" ") || "—";
+    row.cells[3].textContent = `${returned.join(" ")}（${returned.length}）`;
+  }
+
+  function render() {
+    const sent = Number(controls.querySelector(":checked").value);
+    const accepted = outgoing.slice(0, sent);
+    const tail = outgoing.slice(sent);
+    showOwners(rows[0], tail, accepted);
+    showOwners(rows[1], [], accepted);
+    /** 网卡完成后，到驱动回收前，已接收的 mbuf 仍归驱动 */
+    showOwners(rows[2], [], accepted);
+    showOwners(rows[3], [], []);
+    rows[2].cells[0].textContent = sent ? "网卡完成后" : "无需发送";
+    rows[3].cells[0].textContent = sent ? "驱动回收后" : "无需回收";
+    document.getElementById("tx-batch-stats").textContent =
+      `出口统计增加 ${sent} 包、${64 * sent} 字节，发送队列丢弃 ${tail.length} 包`;
+    document.getElementById("tx-batch-note").textContent = [
+      "驱动没有接收任何包。worker 释放 A 和 C 后，三个 mbuf 都可复用。",
+      "worker 释放 C。网卡完成发送时，A 仍由驱动持有。驱动归还 A 后，三个 mbuf 才都可复用。",
+      "驱动接管了 A 和 C，worker 无需释放尾部。即使网卡已经完成发送，驱动回收前也只有 B 可以复用。"
+    ][sent];
+  }
+
+  controls.disabled = false;
+  controls.addEventListener("change", render);
+  render();
+})();
+
 /** 这个练习只演示 API 前缀所有权，不把五个包映射成真实 ixgbe 的 RS 分组 */
 (() => {
   const accepted = document.getElementById("accepted");

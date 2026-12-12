@@ -206,7 +206,7 @@
     "symbol": "control_create_batch_impl()",
     "detail": "事务保存原创建错误和独立的清理错误。控制层用 rollback_code 识别可能残留的网卡对象，并记录恢复状态。",
     "file": "lib/control/control.c",
-    "start": "/** 撤销也失败时可能仍有残留对象，记录恢复错误并封锁后续普通写入 */",
+    "start": "rc = dppd_transaction_init(&transaction, transaction_id, items, request_count);",
     "end": "service->recovery_last_error = transaction.rollback_code;"
   },
   {

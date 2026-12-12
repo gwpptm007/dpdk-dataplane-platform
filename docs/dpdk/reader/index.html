@@ -83,9 +83,8 @@
 
 <section id="walkthrough">
   <h2><span class="section-no">04 / 沿时间推演</span>同一个槽位，为什么前后对应两个 mbuf</h2>
-  <p>把一个包从“没有地方可放”追到“应用不再使用”，比记住收包函数名更有用。
-    下面用一个 RX 槽位、两个普通直接 mbuf A/B，以及一个可装入单段的数据包展开过程。
-    一开始只关注这一个槽位，队列里其他槽位和其他报文暂时省略。</p>
+  <p>先跟踪一个 96 字节的包。下图中，<strong>A 和 B 是同一槽位先后使用的两个 mbuf</strong>。
+    A 装着收到的包，B 是替换它的空缓冲区。后面的<a href="#three-packets">三包示例</a>沿用 7.3 的记法，用 A、B、C 表示三个不同的包。</p>
   <p>RDT 是接收描述符尾寄存器，PMD 写它用于推进设备可消费范围的边界。仅把替补地址写入内存，还不等于已经向 NIC 发布这个槽位；这类通知常称为“门铃”。下面会把“准备好条目”和“发布给设备”分开观察。</p>
   <aside class="note">
     <strong>怎样区分模型与实现</strong>
@@ -95,7 +94,7 @@
   </aside>
   <div class="lab" aria-label="RX 接收过程推演">
     <div class="lab-head">
-      <div><h3>让对象保持原位，观察状态变化</h3><p class="small">逐步点击；深色框标出当前重点。手机上图可左右滚动。</p></div>
+      <div><h3>跟踪一个包的七个步骤</h3><p class="small">深色框标出当前重点。手机上图可左右滚动。</p></div>
       <button id="toggle-mode" class="mode" type="button" aria-controls="continuous" aria-expanded="false">展开全部步骤</button>
     </div>
     <div id="step-tabs" class="step-tabs" role="group" aria-label="跳到指定步骤"></div>
@@ -129,6 +128,31 @@
   </details>
   <div class="prompt"><strong>先用一句话解释</strong><p>描述符让设备找到可写内存，完成协议让 CPU 知道何时能消费，mbuf 让应用知道怎样解释和归还这块内存。
     三者互相衔接，但不能互相替代。</p></div>
+
+  <div class="rx-example" id="three-packets" role="region" aria-labelledby="rx-example-title">
+    <h3 id="rx-example-title"><span class="section-no">15.1 / 从网卡到 worker</span>三个包都已写入，程序这次能拿到几个？</h3>
+    <p>网口 0 的 RX 队列 0 里只有 <a href="../../learning/notes.html#project-review--73-从启动到退出看三个包的去向">7.3 的三个报文</a>。网卡已把 A、B、C 分别写入三个缓冲区，每包 64 字节。worker 一次最多取 32 个包。</p>
+    <p>在 <a href="https://github.com/DPDK/dpdk/blob/v24.11/drivers/net/ixgbe/ixgbe_rxtx.c#L1723-L1872">DPDK 24.11 的 ixgbe 单段标量路径</a>中，驱动按顺序为每个槽位申请空 mbuf。申请成功才交出原来的包，第一次失败就结束本轮扫描。</p>
+    <fieldset class="rx-stock" disabled>
+      <legend>本轮可用的空 mbuf</legend>
+      <label><input type="radio" name="rx-stock" value="0">0 个</label>
+      <label><input type="radio" name="rx-stock" value="1" checked>1 个</label>
+      <label><input type="radio" name="rx-stock" value="2">2 个</label>
+      <label><input type="radio" name="rx-stock" value="3">3 个</label>
+    </fieldset>
+    <ol class="rx-slots" aria-label="按接收顺序排列的三个报文">
+      <li data-state="ready"><strong>A</strong> UDP 9001<span>已交付 → packets[0]</span></li>
+      <li data-state="blocked"><strong>B</strong> UDP 9000<span>缺替补，包留在原槽</span></li>
+      <li data-state="waiting"><strong>C</strong> UDP 9002<span>本轮还没检查</span></li>
+    </ol>
+    <div class="rx-return" role="status" aria-atomic="true">
+      <code id="rx-count">count = 1</code>
+      <span id="rx-packets">有效指针 [A]</span>
+      <p id="rx-rule">驱动在 B 处停下。worker 只拿到 A，规则 20 还没检查 B。</p>
+    </div>
+    <p class="small">本例假定规则 20 已安装，匹配 IPv4/UDP 目的端口 9000。其他驱动的补充顺序可能不同。</p>
+    <a href="../../learning/notes.html#rx-tx--151-三个包怎样从网卡进入程序">回到 15.1 对照项目源码 →</a>
+  </div>
 </section>
 
 <section id="cost" aria-labelledby="cost-title">
@@ -273,7 +297,7 @@ process_batch(worker, ingress, packets, count, false, 0);</code></pre><p>数组�
       <footer>
         <p>本章是教学与源码走读材料。交互图和计算练习不调用 DPDK，也不模拟 PCIe 时序。
           正文、CSS 和 JS 可直接修改，无构建步骤；浏览或展开答案不会修改个人学习记录。</p>
-        <p>项目源码固定于 <code>d9b6305ac95cff5bf2eadbfa7f2fae3049679f66</code>；驱动示例固定 DPDK <code>v24.11</code>。
+        <p>第 08 节的项目源码链接固定于 <code>d9b6305ac95cff5bf2eadbfa7f2fae3049679f66</code>。驱动示例采用 DPDK <code>v24.11</code>。
           内容与页面验收见<a href="../validation.md#深入样章">验收记录</a>，检查脚本见<a href="../tools/reader-check.cjs">reader-check.cjs</a>。</p>
       </footer>
     </article>

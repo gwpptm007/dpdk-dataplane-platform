@@ -137,6 +137,10 @@ int dppd_flow_request_encode(const struct dppd_flow_request *r, uint8_t *data, u
     return offset <= DPPD_REQUEST_BYTES ? 0 : -E2BIG;
 }
 
+/**
+ * 核对客户端已受理的最高序号和保留的请求回执，回执版本不能超过配置版本 revision
+ * 没有记录或校验通过返回 0，记录不一致返回 -EINVAL
+ */
 int dppd_flow_request_ledger_validate(const struct dppd_flow_request_ledger *ledger, uint64_t revision)
 {
     if (ledger == NULL)
@@ -155,6 +159,7 @@ int dppd_flow_request_ledger_validate(const struct dppd_flow_request_ledger *led
         const struct dppd_flow_request_result *r = &record->result;
         if (r->key.client == 0)
             continue;
+        /** PENDING 只表示已受理，此时 applied 必须为假，status 必须为 0 */
         if (r->key.sequence == 0 || r->operation < DPPD_FLOW_REQUEST_CREATE ||
             r->operation > DPPD_FLOW_REQUEST_ARP_REPLACE || r->phase < DPPD_FLOW_REQUEST_PENDING ||
             r->phase > DPPD_FLOW_REQUEST_DONE || r->count == 0 ||
@@ -163,6 +168,11 @@ int dppd_flow_request_ledger_validate(const struct dppd_flow_request_ledger *led
             (r->operation >= DPPD_FLOW_REQUEST_ROUTING_REPLACE && r->count != 1) ||
             (r->phase == DPPD_FLOW_REQUEST_PENDING && (r->applied || r->status != 0)))
             return -EINVAL;
+        /**
+         * 例如客户端 901 已受理的最高序号为 5
+         *   序号 3 → 可以保留旧回执，但同一客户端不能有两份序号 3 的回执
+         *   序号 6 → 超过已受理的最高序号，拒绝恢复
+         */
         bool client = false;
         for (uint32_t c = 0; c < DPPD_REQUEST_CLIENTS; ++c)
             client |= ledger->clients[c].client == r->key.client && ledger->clients[c].sequence >= r->key.sequence;

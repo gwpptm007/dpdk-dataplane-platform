@@ -326,7 +326,7 @@ int main(int argc, char **argv)
     if (acknowledge &&
         (strcmp(argv[4], "--external-cleanup-complete") != 0 || revision_number(argv[3], &revision) != 0))
         return usage(argv[0]);
-    /* 普通离线入口没有删除权限，先拒绝再接触恢复文件 */
+    /** 只有主管进程提供有效的管理范围，才允许执行删除 */
     if (clean && !managed_scope.enabled) {
         fprintf(stderr, "managed cleanup requires a live supervisor scope\n");
         return EXIT_FAILURE;
@@ -381,6 +381,7 @@ int main(int argc, char **argv)
         if (rc != 0)
             fprintf(stderr, "recovery inspection incomplete: %s (%d)\n", strerror(-rc), rc);
     } else if (acknowledge) {
+        /** 此处只更新 recovery.bin，下一次启动仍从原 state.bin 重建对象 */
         rc = dppd_recovery_guard_acknowledge(&guard, revision);
         if (rc != 0)
             fprintf(stderr, "recovery acknowledgement failed: %s (%d)\n", strerror(-rc), rc);

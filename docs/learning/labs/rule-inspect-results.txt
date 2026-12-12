@@ -1,0 +1,112 @@
+===booted===
+Linux dppd 6.1.0-50-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.176-1 (2026-07-02) x86_64 GNU/Linux
+MemTotal:        2013664 kB
+vCPUs=4
+gcc gcc (Debian 12.2.0-14+deb12u1) 12.2.0
+python3 Python 3.11.2
+meson 1.0.1
+ninja 1.11.1
+gdb GNU gdb (Debian 13.1-3) 13.1
+pkg-config 1.8.1
+libdpdk 22.11.11
+===sources===
+d9ac4975042e6a9ae5175a99b658becde1e66312f7c6a406fe5a9742054c16a9  app/dppctl/main.c
+82720a5dfb309095cb64e52a40ec6e0008fa857e266357a3d2ca24e9cc15945c  include/dppd/management.h
+66894c6900395281a4101df8353138389658548d4ffd9055cb5db9ab07571b59  lib/management/server.c
+0bf6790076d3c2b93e416eeded067334a5f5d5f4ba03fc225c4cfd74729d53eb  tests/unit/test_rule_status.c
+8709b0713c62b847543f8385bfcbfd145471153e394d0f240a668e96f1a570da  tests/unit/test_dppctl.c
+b661d4976346c9c15548afeba562fee3451cb235a2fba2eb1640f818ee04c652  tests/integration/rule_inspect.py
+32c1be99305270e8a7485bcf46db699728c546ea97c059c2da02f0c096435550  lib/control/control.c
+===abi===
+before version=34 request=21584 response=21576 request_payload=16 response_payload=24 rule_status=17 count=7 arp_flush=71
+after  version=34 request=21584 response=21576 request_payload=16 response_payload=24 rule_status=17 count=7 arp_flush=71
+===build===
+meson setup build -Dbuildtype=debug -Db_ndebug=false
+meson compile -C build -j 2 dppd dppctl test_rule_status test_management test_dppctl test_control test_flow_management test_flow_contract
+===unit===
+1/6 rule installation status                                    OK              0.01s
+2/6 dppctl batch update arguments                               OK              0.01s
+3/6 control service                                             OK              0.01s
+4/6 management protocol and socket                              OK              0.01s
+5/6 transfer compilation and hardware counter validity          OK              0.00s
+6/6 M5 managed protocol durable receipts and session boundaries OK              0.03s
+
+Ok:                 6
+Expected Fail:      0
+Fail:               0
+Unexpected Pass:    0
+Skipped:            0
+Timeout:            0
+
+Full log written to /opt/dpdk/build/meson-logs/testlog.txt
+tests-exit=0
+===integration===
+python3 -B tests/integration/rule_inspect.py --build-dir build
+lab-exit=0
+===json===
+{
+  "driver": "net_ring",
+  "cases": [
+    {
+      "name": "missing",
+      "command": "dppctl rule-inspect 20",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "dppctl: request failed: No such file or directory (-2)\n"
+    },
+    {
+      "name": "zero",
+      "command": "dppctl rule-inspect 20 1",
+      "exit": 0,
+      "stdout": "rule-inspect rule=20 generation=1 port=0 backend=software count=yes hits=0 bytes=0\n",
+      "stderr": ""
+    },
+    {
+      "name": "any",
+      "command": "dppctl rule-inspect 20 any",
+      "exit": 0,
+      "stdout": "rule-inspect rule=20 generation=1 port=0 backend=software count=yes hits=0 bytes=0\n",
+      "stderr": ""
+    },
+    {
+      "name": "stale",
+      "command": "dppctl rule-inspect 20 1",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "dppctl: request failed: Stale file handle (-116)\n"
+    },
+    {
+      "name": "disabled",
+      "command": "dppctl rule-inspect 20",
+      "exit": 0,
+      "stdout": "rule-inspect rule=20 generation=2 port=0 backend=software count=no\n",
+      "stderr": ""
+    },
+    {
+      "name": "exact",
+      "command": "dppctl rule-inspect 20 2",
+      "exit": 0,
+      "stdout": "rule-inspect rule=20 generation=2 port=0 backend=software count=no\n",
+      "stderr": ""
+    },
+    {
+      "name": "old-count",
+      "command": "dppctl count 20 2",
+      "exit": 1,
+      "stdout": "",
+      "stderr": "dppctl: request failed: No data available (-61)\n"
+    }
+  ],
+  "concurrent_pairs": 12,
+  "final_generation": 14
+}
+===regression===
+PASS rule status rules=2: read-only, actual backend, batch timing, stale version, dirty/flush, replay, deletion, mbufs returned
+PASS rule status rules=4: read-only, actual backend, batch timing, stale version, dirty/flush, replay, deletion, mbufs returned
+regression-exit=0
+===compatibility===
+dppctl=old dppd=new health=ok acl-set=ok rule-status=ok count=ok
+dppctl=new dppd=old health=ok acl-set=ok rule-status=ok count=ok
+dppctl=new dppd=old rule-inspect=ENOTSUP stdout=empty
+===compatibility-end===
+overall-exit=0

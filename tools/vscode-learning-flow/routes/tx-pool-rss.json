@@ -1,0 +1,322 @@
+[
+  {
+    "id": "io15-tx-array",
+    "title": "B 已经丢弃，待发的是 A、C",
+    "summary": "两个包的长度和指针按相同下标保存",
+    "symbol": "process_batch()",
+    "detail": "从 15.1 的三个包接着读。B 命中规则 20，已经释放。出口 1 的 tx 数组只剩 A 和 C，counts 对应的值是 2。",
+    "file": "lib/dataplane/worker.c",
+    "start": "tx_lengths[index][counts[index]] = length;",
+    "end": "tx[index][counts[index]++] = rx[i];"
+  },
+  {
+    "id": "io15-tx-pass",
+    "title": "从收包切到按出口发送",
+    "summary": "发送函数拿到同一个出口的数组、长度和包数",
+    "symbol": "process_batch()",
+    "detail": "每个出口分别调用 flush_egress。出口 1 的 count 是 2，和入口收到的 3 个包分开计数。",
+    "file": "lib/dataplane/worker.c",
+    "start": "flush_egress(worker, &runtime->devices.ports[index], tx[index], tx_lengths[index], counts[index], &delta,",
+    "end": "&outputs[index]);"
+  },
+  {
+    "id": "io15-tx-before",
+    "title": "还没调用驱动，出口已经不可用",
+    "summary": "释放 A、C，入口 egress_drops 增加 2",
+    "symbol": "flush_egress()",
+    "detail": "假设组批后出口断开。两个待发包都还属于 worker，这里释放整批并直接返回。出口 tx_queue_drops 不增加。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (worker_io_quiesced(worker) || !dppd_port_tx_available(egress)) {",
+    "end": "return;"
+  },
+  {
+    "id": "io15-tx-burst",
+    "title": "出口可用，假设返回 1",
+    "summary": "网口 1 的 TX 0 接管 A，C 留在 worker",
+    "symbol": "rte_eth_tx_burst()",
+    "detail": "sent 只表明接管了发送数组开头的几个包。A 的数据可能仍被网卡读取，程序不能再读写或释放它。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t sent = rte_eth_tx_burst(egress->port_id, worker->queue_id, packets, count);",
+    "end": "output->tx_packets += sent;"
+  },
+  {
+    "id": "io15-tx-bytes",
+    "title": "为什么另存一份长度",
+    "summary": "A 有 96 字节、C 有 128 字节时，返回 1 只记 96",
+    "symbol": "flush_egress()",
+    "detail": "发送前已保存长度，返回后从 lengths 求和。若两个包都被接管，出口字节数增加 224。",
+    "file": "lib/dataplane/worker.c",
+    "start": "for (uint16_t i = 0; i < sent; ++i)",
+    "end": "output->tx_bytes += lengths[i];"
+  },
+  {
+    "id": "io15-tx-tail",
+    "title": "尾部从 packets + sent 开始",
+    "summary": "返回 0 全部释放，返回 1 只释放 C，返回 2 不释放",
+    "symbol": "flush_egress()",
+    "detail": "驱动未接管的包在这里直接释放，出口 tx_queue_drops 增加 count − sent。这个分支说明已经调用过发送函数。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (sent < count) {",
+    "end": "free_packets(packets + sent, (uint16_t)(count - sent));"
+  },
+  {
+    "id": "io15-tx-return",
+    "title": "归还时间取决于谁还在用",
+    "summary": "跟踪发送返回、处理尾部、网卡完成和驱动回收",
+    "symbol": "三包演示 · 教学代码",
+    "detail": "回到每包 64 字节的例子。物理网卡完成对 A 的读取后，驱动仍要确认完成并释放引用。演示假设每包独占一个 mbuf，未模拟真实回收延迟。",
+    "file": "docs/dpdk/reader/tx-lesson.js",
+    "start": "const sent = Number(controls.querySelector(\":checked\").value);",
+    "end": "showOwners(rows[3], [], []);"
+  },
+  {
+    "id": "io15-pool-cap",
+    "title": "从归还的包回到原来的池",
+    "summary": "总量 32768，缓存大小 256",
+    "symbol": "struct dppd_config",
+    "detail": "本核缓存是池中一部分空闲对象的存放位置。核多了不会凭空增加对象总数。",
+    "file": "include/dppd/config.h",
+    "start": "uint32_t mbufs_per_socket;",
+    "end": "uint16_t mbuf_cache;"
+  },
+  {
+    "id": "io15-pool-share",
+    "title": "两个网口可能共用一个池",
+    "summary": "同一节点第二次建池时会跳过",
+    "symbol": "create_socket_pools()",
+    "detail": "两个网口在节点 0，每口一条 RX 队列。假定各占 1024 个对象且没有其他占用，空闲数就是 32768 − 2048 = 30720。",
+    "file": "lib/device/device.c",
+    "start": "if (devices->pools[socket_id] != NULL)",
+    "end": "snprintf(name, sizeof(name), \"dppd_mbuf_s%d\", socket_id);"
+  },
+  {
+    "id": "io15-pool-fill",
+    "title": "驱动给 RX 补三个空对象",
+    "summary": "旧的三个包交给 worker，三个新缓冲区接替它们",
+    "symbol": "rte_eth_rx_queue_setup()",
+    "detail": "假设只跟踪这一批。交付并补位后空闲 30717，释放 B 后 30718，释放 C 后 30719，驱动归还 A 后恢复为 30720。",
+    "file": "lib/device/device.c",
+    "start": "rc = rte_eth_rx_queue_setup(port->port_id, queue, rx_desc, port->socket_id, &rx_conf, pool);",
+    "end": "rc = rte_eth_rx_queue_setup(port->port_id, queue, rx_desc, port->socket_id, &rx_conf, pool);"
+  },
+  {
+    "id": "io15-pool-guard",
+    "title": "停机时先确认网口都已关闭",
+    "summary": "有网口未确认关闭就保留全部池",
+    "symbol": "dppd_devices_stop()",
+    "detail": "驱动可能还握着某些缓冲区。只有所有网口都确认关闭，才继续打印并销毁池。",
+    "file": "lib/device/device.c",
+    "start": "if (!all_closed)",
+    "end": "if (devices->pools[socket_id] != NULL) {"
+  },
+  {
+    "id": "io15-pool-count",
+    "title": "全池空闲和本核能取的数量有何区别",
+    "summary": "available 包含共享区和各核默认缓存",
+    "symbol": "dppd_devices_stop()",
+    "detail": "共享区和本核缓存都空了，另一个核还缓存 8 个对象，全池可用仍可能是 8。本核申请一个仍可能失败。此处打印的是停机时的状态。",
+    "file": "lib/device/device.c",
+    "start": "const unsigned int available = rte_mempool_avail_count(pool);",
+    "end": "rte_mempool_free(devices->pools[socket_id]);"
+  },
+  {
+    "id": "io15-numa-port",
+    "title": "两个网口分属不同节点",
+    "summary": "池跟着网口位置走，核是另外选的",
+    "symbol": "dppd_devices_init()",
+    "detail": "网口 0 在节点 0，网口 1 在节点 1，分别使用 pools[0] 和 pools[1]。回到启动早一点的地方，看看 worker 是怎么选的。",
+    "file": "lib/device/device.c",
+    "start": "rc = configure_port(port, cfg, devices->pools[port->socket_id]);",
+    "end": "rc = configure_port(port, cfg, devices->pools[port->socket_id]);"
+  },
+  {
+    "id": "io15-numa-call",
+    "title": "把核心和网口位置一起传入",
+    "summary": "两个网口每口两条队列，需要两个 worker",
+    "symbol": "dppd_runtime_init()",
+    "detail": "候选来自 EAL 启用的工作核。选核时保留未知的网口位置，分配池时才会把未知节点按 0 处理。",
+    "file": "lib/runtime/runtime.c",
+    "start": "RTE_LCORE_FOREACH_WORKER (lcore_id) {",
+    "end": "rc = dppd_numa_select(candidates, candidate_count, port_sockets, cfg->nb_ports, cfg->nb_queues, selected);"
+  },
+  {
+    "id": "io15-numa-cap",
+    "title": "只有一个候选核够吗",
+    "summary": "两个 worker 需要两个不同的 lcore",
+    "symbol": "dppd_numa_select()",
+    "detail": "若候选数量小于 workers，直接返回 -ENOSPC。候选表中同一个 lcore 重复出现会被判为参数错误。",
+    "file": "lib/runtime/numa.c",
+    "start": "if (cpu_count < workers)",
+    "end": "return -EINVAL;"
+  },
+  {
+    "id": "io15-numa-score",
+    "title": "给尚未选中的候选核比较两项条件",
+    "summary": "local 数同节点网口，used 数该节点已分配的核",
+    "symbol": "dppd_numa_select()",
+    "detail": "两个节点各有一个网口。核 2、3 位于节点 0，核 5、7 位于节点 1。第一轮四个候选都是 local=1、used=0。",
+    "file": "lib/runtime/numa.c",
+    "start": "chosen |= selected[j].lcore_id == cpus[i].lcore_id;",
+    "end": "local += cpus[i].socket_id >= 0 && port_sockets[port] == cpus[i].socket_id;"
+  },
+  {
+    "id": "io15-numa-best",
+    "title": "先选核 2，下一轮为什么选 5",
+    "summary": "同节点网口多的优先，再比已选数量，最后比编号",
+    "symbol": "dppd_numa_select()",
+    "detail": "选过核 2，节点 0 的 used 变为 1。第二轮核 5 和 7 的 used 都是 0，编号小的 5 胜出。若两个网口都在节点 1，优先选 5、7。",
+    "file": "lib/runtime/numa.c",
+    "start": "if (best == UINT32_MAX || local > best_local ||",
+    "end": "selected[queue] = cpus[best];"
+  },
+  {
+    "id": "io15-numa-queue",
+    "title": "核编号可以跳，队列编号连续",
+    "summary": "核 2 处理队列 0，核 5 处理队列 1",
+    "symbol": "dppd_runtime_init()",
+    "detail": "worker 0 轮询两个网口各自的 RX 0，worker 1 轮询两个 RX 1。网口 0 用池 0，节点 1 上的核 5 读网口 0 的包就可能跨节点。",
+    "file": "lib/runtime/runtime.c",
+    "start": "worker->lcore_id = selected[worker_index].lcore_id;",
+    "end": "worker->queue_id = worker_index;"
+  },
+  {
+    "id": "io15-numa-run",
+    "title": "把任务交给已经选好的线程",
+    "summary": "worker 保存队列编号，lcore_id 指定执行位置",
+    "symbol": "dppd_runtime_start()",
+    "detail": "只有启动时才提交收包循环。两条 RX 队列各有人轮询后，下一步看包怎样被分到不同队列。",
+    "file": "lib/runtime/runtime.c",
+    "start": "rc = rte_eal_remote_launch(dppd_worker_main, worker, worker->lcore_id);",
+    "end": "rc = rte_eal_remote_launch(dppd_worker_main, worker, worker->lcore_id);"
+  },
+  {
+    "id": "io15-rss-limit",
+    "title": "先确认网口有足够多的队列",
+    "summary": "RX 和 TX 都要支持所请求的数量",
+    "symbol": "prepare_port_configuration()",
+    "detail": "普通启动时，每口请求两条队列。如果设备最多只有一条 TX，即使 RX 足够也会在这里返回 -ENOTSUP。",
+    "file": "lib/device/device.c",
+    "start": "if (cfg->nb_queues > info->max_rx_queues || cfg->nb_queues > info->max_tx_queues)",
+    "end": "return -ENOTSUP;"
+  },
+  {
+    "id": "io15-rss-mask",
+    "title": "请求的类型和设备能力取交集",
+    "summary": "单队列关闭 RSS，多队列保留双方都支持的类型",
+    "symbol": "prepare_port_configuration()",
+    "detail": "程序请求 IP、UDP、TCP。设备只支持 IP、TCP 时可以保留这两类，但不能假定网卡会把 UDP 端口用于计算哈希。",
+    "file": "lib/device/device.c",
+    "start": "uint64_t requested_rss = RTE_ETH_RSS_IP | RTE_ETH_RSS_UDP | RTE_ETH_RSS_TCP;",
+    "end": "plan->rss_hf = cfg->nb_queues > 1U ? requested_rss & info->flow_type_rss_offloads : 0;"
+  },
+  {
+    "id": "io15-rss-mode",
+    "title": "多队列交集为空就停止",
+    "summary": "模式和哈希类型都写进网口配置",
+    "symbol": "prepare_port_configuration()",
+    "detail": "这条路径没有指定哈希密钥和队列映射表 RETA。只知道目的端口是 9000，还无法推断真实的 RX 队列。",
+    "file": "lib/device/device.c",
+    "start": "if (cfg->nb_queues > 1U && plan->rss_hf == 0)",
+    "end": "plan->conf.rx_adv_conf.rss_conf.rss_hf = plan->rss_hf;"
+  },
+  {
+    "id": "io15-rss-config",
+    "title": "把配置交给驱动",
+    "summary": "同一个网口请求两条 RX 和两条 TX",
+    "symbol": "configure_port_queues()",
+    "detail": "先提交整个网口的配置，再分别设置队列。每个网口都要结合自己的能力确定 RSS 类型。",
+    "file": "lib/device/device.c",
+    "start": "rc = rte_eth_dev_configure(port->port_id, cfg->nb_queues, cfg->nb_queues, &plan->conf);",
+    "end": "rc = rte_eth_dev_configure(port->port_id, cfg->nb_queues, cfg->nb_queues, &plan->conf);"
+  },
+  {
+    "id": "io15-rss-index",
+    "title": "用四个表项演算一次分流",
+    "summary": "假设 RETA 为 [0, 1, 0, 1]，A、B、C 的索引为 2、1、0",
+    "symbol": "分流图 · 教学代码",
+    "detail": "A 和 C 进入 RX 0，B 进入 RX 1。把 B 的假设索引改为 2，三个包就都进 RX 0。索引是示例输入，页面没有模拟设备的哈希算法。",
+    "file": "docs/learning/queue-map.js",
+    "start": ".map(([packet, port, index]) => {",
+    "end": "assigned[q].push(packet);"
+  },
+  {
+    "id": "io15-rss-worker",
+    "title": "回到真实的收包循环",
+    "summary": "每个 worker 都轮询全部网口",
+    "symbol": "dppd_worker_main()",
+    "detail": "两个 worker 各自执行这个循环。传入 process_ingress 的是当前网口，具体读取哪条 RX 队列由 worker 决定。",
+    "file": "lib/dataplane/worker.c",
+    "start": "for (i = 0; i < runtime->devices.nb_ports; ++i)",
+    "end": "process_ingress(worker, &runtime->devices.ports[i]);"
+  },
+  {
+    "id": "io15-rss-rx",
+    "title": "进哪个队列和命中哪条规则分开看",
+    "summary": "从 worker->queue_id 对应的 RX 队列取包",
+    "symbol": "process_ingress()",
+    "detail": "若 B 落入 RX 1，worker 1 才能看到它并执行规则 20。A、C 落入 RX 0 就由 worker 0 处理。不同队列之间没有本例假设的统一先后顺序。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t count = rte_eth_rx_burst(ingress->port_id, worker->queue_id, packets, worker->runtime->config.burst_size);",
+    "end": "process_batch(worker, ingress, packets, count, false, 0);"
+  },
+  {
+    "id": "io15-check-count",
+    "title": "怎样验证双队列确实收到包",
+    "summary": "从 dppd 切换到一个独立的 RSS 测试程序",
+    "symbol": "rss_receive.c",
+    "detail": "三个包恰好都进一个队列也有可能。测试扩大到 64 条流，共 4096 个序号，程序自己初始化一个网口，轮询两条队列。",
+    "file": "tests/integration/rss_receive.c",
+    "start": "#define PACKETS 4096U",
+    "end": "#define QUEUES 2U"
+  },
+  {
+    "id": "io15-check-setup",
+    "title": "测试有哪些设备前提",
+    "summary": "需要两条 RX、两条 TX 以及 IPv4 RSS 能力",
+    "symbol": "main()",
+    "detail": "这里要验证指定的 IPv4 测试流，因此检查比普通启动更具体。程序还会按设备能力配置接收哈希信息。",
+    "file": "tests/integration/rss_receive.c",
+    "start": "if (info.max_rx_queues < QUEUES || info.max_tx_queues < QUEUES ||",
+    "end": "(RTE_ETH_RSS_IP | RTE_ETH_RSS_UDP | RTE_ETH_RSS_TCP) & info.flow_type_rss_offloads;"
+  },
+  {
+    "id": "io15-check-poll",
+    "title": "记录从哪条队列取出了包",
+    "summary": "循环变量 q 就是本轮轮询的队列号",
+    "symbol": "main()",
+    "detail": "每次最多读 32 个包。只有带测试标记的包才进入后面的字段、流号和序号检查。",
+    "file": "tests/integration/rss_receive.c",
+    "start": "while (received < PACKETS && rte_get_timer_cycles() < deadline) {",
+    "end": "if (data != NULL && memcmp(data + payload_offset, \"DPPRSS01\", 8) == 0) {"
+  },
+  {
+    "id": "io15-check-flow",
+    "title": "序号 1、65 和 129 属于同一条流",
+    "summary": "对 64 取余，结果都是 1",
+    "symbol": "main()",
+    "detail": "序号在合法范围内且不重复，字段也符合测试格式，才会累计 received 与当前队列的 counts[q]。",
+    "file": "tests/integration/rss_receive.c",
+    "start": "flow >= FLOWS || sequence >= PACKETS || flow != sequence % FLOWS ||",
+    "end": "++counts[q];"
+  },
+  {
+    "id": "io15-check-hash",
+    "title": "同一条流的队列和哈希要稳定",
+    "summary": "每个有效哈希都与上一次记录比较",
+    "symbol": "main()",
+    "detail": "同一流从队列 0 换到 1 再回来，两个变化各记一次错误。缺少 RSS 标志会增加 errors，也让 rss_packets 少一个。",
+    "file": "tests/integration/rss_receive.c",
+    "start": "if (burst[i]->ol_flags & RTE_MBUF_F_RX_RSS_HASH) {",
+    "end": "rte_pktmbuf_free(burst[i]);"
+  },
+  {
+    "id": "io15-check-result",
+    "title": "3072 和 1024 也能通过",
+    "summary": "收齐 4096 个序号、两队列都非空、每包有哈希、零错误",
+    "symbol": "main()",
+    "detail": "模拟 48 条流进队列 0、16 条进队列 1，每流 64 个包可以通过。4096 和 0 即使零错误也会失败。这里验证的是程序判定条件，实际网口的比例需实测。",
+    "file": "tests/integration/rss_receive.c",
+    "start": "printf(\"RSS_RESULT received=%u missing=%u queue0=%u queue1=%u rss_hash_packets=%u errors=%u\\n\", received,",
+    "end": "result = !(received == PACKETS && counts[0] > 0 && counts[1] > 0 && rss_packets == PACKETS && errors == 0);"
+  }
+]

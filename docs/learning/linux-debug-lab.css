@@ -1,0 +1,139 @@
+#linux-debug-lab {
+  container-type: inline-size;
+  margin: 18px 0;
+  padding: clamp(9px, 2vw, 18px);
+  border: 1px solid #c7d8e8;
+  border-radius: 12px;
+  background: #f3f8fc;
+  color: #17314c;
+  font-size: 15px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+#linux-debug-lab :is(.ld-title, .ld-command) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+#linux-debug-lab .ld-title strong { font-size: 18px; }
+#linux-debug-lab .ld-title span { color: var(--muted); font-size: 14px; }
+#linux-debug-lab :is([role="group"], .ld-values) {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+#linux-debug-lab [role="group"] { gap: 6px; margin: 12px 0; }
+#linux-debug-lab button {
+  cursor: pointer;
+  min-height: 40px;
+  padding: 5px;
+  font: inherit;
+  background: white;
+  color: #244969;
+  border: 1px solid #acc6db;
+  border-radius: 7px;
+}
+#linux-debug-lab button:hover { border-color: var(--blue); }
+#linux-debug-lab button[aria-pressed="true"] { background: var(--blue); border-color: var(--blue); color: white; }
+#linux-debug-lab button:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+#linux-debug-lab .ld-command { background: #17344e; color: white; border-radius: 8px; padding: 9px 14px; }
+#linux-debug-lab .ld-command code { font-size: 15px; }
+#linux-debug-lab .ld-command span { font-size: 13px; color: #d4e6f7; }
+#linux-debug-lab .ld-path {
+  display: grid;
+  grid-template-columns: 1fr 0.72fr 1fr;
+  grid-template-areas: "start request read" "finish response reply";
+  gap: 9px;
+  margin: 10px 0;
+}
+#linux-debug-lab .ld-start { grid-area: start; }
+#linux-debug-lab .ld-finish { grid-area: finish; }
+#linux-debug-lab .ld-request { grid-area: request; }
+#linux-debug-lab .ld-response { grid-area: response; }
+#linux-debug-lab .ld-read { grid-area: read; }
+#linux-debug-lab .ld-reply { grid-area: reply; }
+#linux-debug-lab :is(.ld-client, .ld-server, .ld-unreached) {
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: white;
+  border: 1px solid #d1e0ee;
+}
+#linux-debug-lab .ld-path b { display: block; color: #1b578c; margin-bottom: 3px; }
+#linux-debug-lab .ld-server b { color: #066557; }
+#linux-debug-lab .ld-wire {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 7px;
+  color: #295a88;
+  font-size: 14px;
+}
+#linux-debug-lab .ld-response { color: #066557; }
+#linux-debug-lab .ld-wire i {
+  position: relative;
+  width: calc(100% - 10px);
+  height: 2px;
+  background: currentColor;
+}
+#linux-debug-lab .ld-wire i::after {
+  position: absolute;
+  content: "";
+  width: 8px;
+  height: 8px;
+  top: -4px;
+  right: 0;
+  border: solid currentColor;
+  border-width: 2px 2px 0 0;
+  transform: rotate(45deg);
+}
+#linux-debug-lab .ld-response i { transform: rotate(180deg); }
+#linux-debug-lab .ld-unreached {
+  grid-area: read / read / reply / reply;
+  align-content: center;
+  color: var(--muted);
+  border-style: dashed;
+  background: transparent;
+}
+#linux-debug-lab .ld-unreached b { color: inherit; }
+#linux-debug-lab[data-case="transport"] .ld-request { grid-row: 1 / 3; color: #913b0b; }
+#linux-debug-lab .ld-values {
+  border-radius: 7px;
+  background: #e2eef8;
+  padding: 8px 0;
+  text-align: center;
+  font-size: 14px;
+}
+#linux-debug-lab .ld-values > div + div { border-left: 1px solid #b2cbe1; }
+#linux-debug-lab .ld-values strong { display: block; color: #066557; font-size: 17px; }
+#linux-debug-lab[data-case="hint"] .ld-values > div:not(:first-child) strong,
+#linux-debug-lab[data-case="transport"] .ld-values strong { color: #913b0b; }
+#linux-debug-lab .ld-reason { margin-top: 10px; }
+@container (max-width: 615px) {
+  #linux-debug-lab .ld-path {
+    grid-template-columns: 1fr;
+    grid-template-areas: "start" "request" "read" "reply" "response" "finish";
+    gap: 4px;
+    font-size: 14px;
+  }
+  #linux-debug-lab[data-case="transport"] .ld-path { grid-template-areas: "start" "request" "read" "finish"; }
+  #linux-debug-lab[data-case="transport"] .ld-request { grid-row: auto; }
+  #linux-debug-lab .ld-unreached { grid-area: read; }
+  #linux-debug-lab .ld-wire {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    flex-wrap: wrap;
+    padding: 3px 0;
+    font-size: 13px;
+  }
+  #linux-debug-lab .ld-wire i { width: 16px; transform: rotate(90deg); }
+  #linux-debug-lab .ld-values { grid-template-columns: 1fr; padding: 4px 12px; }
+  #linux-debug-lab .ld-values > div { display: flex; align-items: center; gap: 4px; }
+  #linux-debug-lab .ld-values > div + div { border-left: 0; border-top: 1px solid #c3d9e9; }
+  #linux-debug-lab .ld-values strong { margin-left: auto; font-size: 15px; }
+  #linux-debug-lab :is(.ld-client, .ld-server, .ld-unreached, .ld-command) { padding: 6px 10px; }
+  #linux-debug-lab .ld-title strong { font-size: 16px; }
+  #linux-debug-lab :is(button, .ld-title span, .ld-command code) { font-size: 13px; }
+  #linux-debug-lab .ld-reason { font-size: 14px; }
+}

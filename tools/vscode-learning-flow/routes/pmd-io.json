@@ -1,0 +1,592 @@
+[
+  {
+    "id": "pmd30-rx-first",
+    "title": "从上一章的收包调用接着读",
+    "summary": "网口号、队列号、指针数组、单批上限",
+    "symbol": "process_ingress()",
+    "detail": "把四个参数代入这轮实验。网口 0、队列 0 指定入口。packets 接收 mbuf 指针，burst_size 限制一次最多取多少包。返回值 count 才是本次取出的包数。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t count = rte_eth_rx_burst(ingress->port_id, worker->queue_id, packets, worker->runtime->config.burst_size);",
+    "end": "uint16_t count = rte_eth_rx_burst(ingress->port_id, worker->queue_id, packets, worker->runtime->config.burst_size);"
+  },
+  {
+    "id": "pmd30-rx-array",
+    "title": "看清数组里装的是什么",
+    "summary": "数组里每一项都能保存一个 mbuf 指针",
+    "symbol": "packets[]",
+    "detail": "数组由 worker 提供。驱动把指针写进数组，报文字节仍在各自的数据区。即使一个包跨多个段，数组里也只给它一个首段指针。",
+    "file": "lib/dataplane/worker.c",
+    "start": "struct rte_mbuf *packets[DPPD_MAX_BURST];",
+    "end": "struct rte_mbuf *packets[DPPD_MAX_BURST];"
+  },
+  {
+    "id": "pmd30-rx-limit",
+    "title": "区分队列数和单批上限",
+    "summary": "默认每个网口一组队列，每次最多取 32 个包",
+    "symbol": "dppd_config_defaults()",
+    "detail": "默认 nb_queues 为 1，队列就从 0 开始编号。burst_size 为 32 时，入口只有 A、B、C 也可以立即返回 3。",
+    "file": "lib/runtime/config.c",
+    "start": "cfg->nb_queues = 1;",
+    "end": "cfg->burst_size = 32;"
+  },
+  {
+    "id": "pmd30-rx-pass",
+    "title": "把本次实际数量带下去",
+    "summary": "packets 传给 rx，count 传给 received",
+    "symbol": "process_batch()",
+    "detail": "这次是新收包，retry 为 false。count 为 3 时有效范围只有 rx[0] 到 rx[2]，后面的数组元素不能读取。",
+    "file": "lib/dataplane/worker.c",
+    "start": "process_batch(worker, ingress, packets, count, false, 0);",
+    "end": "process_batch(worker, ingress, packets, count, false, 0);"
+  },
+  {
+    "id": "pmd30-rx-empty",
+    "title": "入口为空就返回",
+    "summary": "received 为 0 时不进入逐包循环",
+    "symbol": "process_batch()",
+    "detail": "没有包时本轮直接返回。收到三个包，入口计数就增加 3。接下来回到收包函数内部，追踪谁把这三个指针填进数组。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (received == 0)",
+    "end": "delta.rx_packets = retry ? 0 : received;"
+  },
+  {
+    "id": "pmd30-dispatch-link",
+    "title": "实验链接了哪些库",
+    "summary": "项目核心库和动态 net_ring 驱动",
+    "symbol": "compile_lab()",
+    "detail": "实验复用项目的 dppd_core，收发核心仍是 worker.c。Linux 运行用 DPDK 22.11.11 的动态驱动，便于从函数地址反查所属库。",
+    "file": "docs/learning/labs/run_pmd_io.py",
+    "start": "subprocess.run([\"meson\", \"compile\", \"-C\", build, \"-j\", \"2\", \"dppd_core\"], cwd=ROOT, check=True)",
+    "end": "ring = Path(pkg_config(\"--variable=libdir\")) / \"librte_net_ring.so\""
+  },
+  {
+    "id": "pmd30-dispatch-ports",
+    "title": "从网口号追到网口的创建",
+    "summary": "每次传入一个接收环和一个发送环",
+    "symbol": "rte_eth_from_rings()",
+    "detail": "本章实验用两个虚拟网口。第一个端口收包，第二个端口发包。每个网口分别关联自己的 rx[i]、tx[i]，端口号记录在 cfg.ports[i]。",
+    "file": "docs/learning/labs/pmd_io.c",
+    "start": "int port = rte_eth_from_rings(i ? \"out\" : \"in\", &rx[i], 1, &tx[i], 1, rte_socket_id());",
+    "end": "cfg.ports[i] = (uint16_t)port;"
+  },
+  {
+    "id": "pmd30-dispatch-init",
+    "title": "让项目完成初始化",
+    "summary": "先配置两个网口，再检查驱动",
+    "symbol": "dppd_runtime_init()",
+    "detail": "实验调用项目原有的初始化函数。先沿这行进入设备配置，等端口启动后再回到 check_driver(0, 1) 看实际生效的收发函数。",
+    "file": "docs/learning/labs/pmd_io.c",
+    "start": "assert(dppd_runtime_init(&runtime, &cfg) == 0);",
+    "end": "check_driver(0, 1);"
+  },
+  {
+    "id": "pmd30-dispatch-configure",
+    "title": "先找端口配置",
+    "summary": "接收和发送队列数都取 nb_queues",
+    "symbol": "configure_port_queues()",
+    "detail": "沿收包函数反查端口的准备工作。项目在启动网口前交给 ethdev 两个数量。配置一组队列时，该端口上有 RX 0 和 TX 0。",
+    "file": "lib/device/device.c",
+    "start": "rc = rte_eth_dev_configure(port->port_id, cfg->nb_queues, cfg->nb_queues, &plan->conf);",
+    "end": "rc = rte_eth_dev_configure(port->port_id, cfg->nb_queues, cfg->nb_queues, &plan->conf);"
+  },
+  {
+    "id": "pmd30-dispatch-setup",
+    "title": "同一队列号分两个方向",
+    "summary": "收包队列还要接收内存池",
+    "symbol": "rte_eth_rx_queue_setup()",
+    "detail": "同一网口的 RX 0 和 TX 0 各有自己的队列对象。物理网卡收包时，驱动可以从 pool 取空缓冲区。发送时应用已有装好数据的 mbuf。",
+    "file": "lib/device/device.c",
+    "start": "rc = rte_eth_rx_queue_setup(port->port_id, queue, rx_desc, port->socket_id, &rx_conf, pool);",
+    "end": "rc = rte_eth_tx_queue_setup(port->port_id, queue, tx_desc, port->socket_id, &tx_conf);"
+  },
+  {
+    "id": "pmd30-dispatch-start",
+    "title": "启动这个端口",
+    "summary": "先启动端口，再由 worker 轮询",
+    "symbol": "start_configured_port()",
+    "detail": "启动成功后，后续 burst 调用就可以通过端口号找驱动。在这个位置，worker 还没开始处理业务报文。",
+    "file": "lib/device/device.c",
+    "start": "int rc = rte_eth_dev_start(port->port_id);",
+    "end": "port->started = true;"
+  },
+  {
+    "id": "pmd30-dispatch-port",
+    "title": "按端口号找到驱动操作表",
+    "summary": "in 取 0，out 取 1",
+    "symbol": "rte_eth_fp_ops[port]",
+    "detail": "PMD 是用户态轮询驱动。ethdev 为各个端口保存收发函数指针和队列数据。相同的收包接口换个端口号，就可能进入不同驱动。这里为实验读取 DPDK 内部表。",
+    "file": "docs/learning/labs/pmd_io.c",
+    "start": "const struct rte_eth_fp_ops *rx = &rte_eth_fp_ops[in];",
+    "end": "const struct rte_eth_fp_ops *tx = &rte_eth_fp_ops[out];"
+  },
+  {
+    "id": "pmd30-dispatch-queue",
+    "title": "队列号决定传给函数的对象",
+    "summary": "入口查 RX 0，出口查 TX 0",
+    "symbol": "rxq.data[0]",
+    "detail": "以收包为例，驱动函数来自 rx->rx_pkt_burst，第一个实参是 rx->rxq.data[0]。同一个端口不同队列可以共用函数，各自维护读写位置。",
+    "file": "docs/learning/labs/pmd_io.c",
+    "start": "assert(rx->rxq.data[0] && tx->txq.data[0]);",
+    "end": "assert(rx->rxq.data[0] && tx->txq.data[0]);"
+  },
+  {
+    "id": "pmd30-dispatch-library",
+    "title": "确认两个函数到底属于谁",
+    "summary": "两个函数地址都落在 net_ring 驱动库",
+    "symbol": "dladdr()",
+    "detail": "检查的是已启动端口的收发函数指针。两个地址都来自 librte_net_ring.so，这一轮实际走的是软件环。切到物理网卡需要另看那块网卡选用的驱动。",
+    "file": "docs/learning/labs/pmd_io.c",
+    "start": "assert(dladdr((void *)rx->rx_pkt_burst, &reader) && dladdr((void *)tx->tx_pkt_burst, &writer));",
+    "end": "assert(strstr(reader.dli_fname, \"librte_net_ring.so\") && strstr(writer.dli_fname, \"librte_net_ring.so\"));"
+  },
+  {
+    "id": "pmd30-ring-rings",
+    "title": "两个方向的环分别建在哪",
+    "summary": "出口环分配 4 格，可放 3 个指针",
+    "symbol": "rte_ring_create()",
+    "detail": "两个网口各有独立的收发环。本例使用单生产者、单消费者的普通环。出口预留一格区分空和满，实际容量为 3，独立于收包上限 32。",
+    "file": "docs/learning/labs/pmd_io.c",
+    "start": "unsigned flags = RING_F_SP_ENQ | RING_F_SC_DEQ;",
+    "end": "assert(rx[i] && tx[i] && rte_ring_get_capacity(tx[i]) == BATCH);"
+  },
+  {
+    "id": "pmd30-ring-hooks",
+    "title": "把观察点放在驱动两侧",
+    "summary": "RX 回调在收包后，TX 回调在发包前",
+    "symbol": "rte_eth_add_rx_callback()",
+    "detail": "两个回调共用 trace 记录本轮那三个指针。收包后能核对实际拿到了什么，发包前只能核对准备提交什么。",
+    "file": "docs/learning/labs/pmd_io.c",
+    "start": "const struct rte_eth_rxtx_callback *reader = rte_eth_add_rx_callback(0, 0, after_rx, &trace);",
+    "end": "assert(reader && writer);"
+  },
+  {
+    "id": "pmd30-ring-tag",
+    "title": "给三个包分别写上标记",
+    "summary": "偏移 42 是 UDP 负载的起点",
+    "symbol": "make_packet()",
+    "detail": "本例每个包长 64 字节。以太网头 14 字节、IPv4 头 20 字节、UDP 头 8 字节，合计 42 字节。接下来把 A、B、C 分别写进三个包的负载首字节。",
+    "file": "docs/learning/labs/pmd_io.c",
+    "start": "data[34] = 0x04;",
+    "end": "data[TAG_OFFSET] = tag;"
+  },
+  {
+    "id": "pmd30-ring-feed",
+    "title": "预先把三个包排进入口环",
+    "summary": "按 A、B、C 顺序放入三个指针",
+    "symbol": "rte_ring_enqueue()",
+    "detail": "先保存每个 mbuf 的原始指针，再按同一顺序放入网口 0 的 RX 环。这样回调可以比较指针和顺序。",
+    "file": "docs/learning/labs/pmd_io.c",
+    "start": "trace->input[i] = make_packet(pool, \"ABC\"[i]);",
+    "end": "assert(rte_ring_enqueue(rx, trace->input[i]) == 0);"
+  },
+  {
+    "id": "pmd30-ring-run",
+    "title": "启动真正的 worker",
+    "summary": "投包完成后才开始轮询",
+    "symbol": "dppd_runtime_start()",
+    "detail": "worker 在另一核执行第 30.1 节的收包调用。net_ring 从 RX 环批量取出三个指针写进 packets，接着 ethdev 执行 after_rx。",
+    "file": "docs/learning/labs/pmd_io.c",
+    "start": "assert(dppd_runtime_start(runtime) == 0);",
+    "end": "} while (after.rx_packets - before.rx_packets < BATCH);"
+  },
+  {
+    "id": "pmd30-ring-observe",
+    "title": "核对数量和指针顺序",
+    "summary": "limit 为 32，count 为 3",
+    "symbol": "after_rx()",
+    "detail": "回调要求入口为网口 0 的队列 0。非空批次必须正好包含投进去的三个指针，顺序也一样。回调原样返回 count，worker 接着用这个值处理。",
+    "file": "docs/learning/labs/pmd_io.c",
+    "start": "assert(port == 0 && queue == 0 && limit == BURST);",
+    "end": "return count;"
+  },
+  {
+    "id": "pmd30-nic-pair",
+    "title": "同一个槽位有两份记录",
+    "summary": "描述符存设备地址，软件环存 A 的指针",
+    "symbol": "ixgbe_recv_pkts() · 接收示意",
+    "detail": "这里切到 DPDK v24.11 的 ixgbe 标量接收教学模型，只跟一个单段包。图中的 A 是接收缓冲区，B 是替补空缓冲区。这个对照例子没有在实验机上执行。",
+    "file": "docs/dpdk/reader/lesson.js",
+    "start": "name: \"挂接到 RX\", actor: \"CPU / PMD 的队列初始化\",",
+    "end": "changed: \"描述符指向 A 的数据区；sw_ring[槽位] 指向 mbuf A\","
+  },
+  {
+    "id": "pmd30-nic-write",
+    "title": "网卡把字节写入 A",
+    "summary": "网卡按描述符给出的地址写入数据区",
+    "symbol": "RX DMA",
+    "detail": "网卡从接收描述符拿到 A 的数据区地址。字节写入期间，CPU 不能仅凭数据区有内容就把 A 交给应用。",
+    "file": "docs/dpdk/reader/lesson.js",
+    "start": "name: \"DMA 搬运\", actor: \"NIC 的 DMA 引擎\",",
+    "end": "changed: \"A 的数据区正在被写入；描述符尚未报告完成\","
+  },
+  {
+    "id": "pmd30-nic-status",
+    "title": "驱动先检查完成位",
+    "summary": "确认 DD 后再按规定顺序读取长度等结果",
+    "symbol": "DD · Descriptor Done",
+    "detail": "这条路径先检查 DD，再用获取屏障约束后续读取。此时设备已经写回接收结果，A 还在驱动手里。",
+    "file": "docs/dpdk/reader/lesson.js",
+    "start": "name: \"完成写回\", actor: \"NIC 写回完成信息；CPU / PMD 检查它\",",
+    "end": "changed: \"描述符处于完成状态，可读取设备报告的长度等信息\","
+  },
+  {
+    "id": "pmd30-nic-replace",
+    "title": "给原槽位换一块空缓冲区",
+    "summary": "A 交给应用，B 留给后续收包",
+    "symbol": "sw_ring[]",
+    "detail": "驱动取到 B 后，更新软件环和描述符，给 A 填好长度，再把 A 的指针放进返回数组。报文在 A 的数据区里，换槽位记录无需复制报文。",
+    "file": "docs/dpdk/reader/lesson.js",
+    "start": "name: \"换缓冲\", actor: \"CPU / PMD 的 ixgbe_recv_pkts 路径\",",
+    "end": "changed: \"sw_ring[槽位] = B；描述符改填 B 的地址；rx_pkts 中准备交付 A\","
+  },
+  {
+    "id": "pmd30-nic-miss",
+    "title": "拿不到替补怎么办",
+    "summary": "停止本轮扫描，已完成的包留在原槽",
+    "symbol": "showBurst() · 补位推演",
+    "detail": "教学模型把可用替补数记作 stock。若第一个包就缺替补，这条 ixgbe 路径本次可以返回 0，尽管网卡已有一个完成的包。",
+    "file": "docs/dpdk/reader/lesson.js",
+    "start": "if (index < stock) {",
+    "end": "status.textContent = \"本轮还没检查\";"
+  },
+  {
+    "id": "pmd30-nic-tail",
+    "title": "何时把新槽位交给网卡",
+    "summary": "驱动可以累计补位，再更新接收尾寄存器",
+    "symbol": "RDT · 接收尾寄存器",
+    "detail": "返回 A 和通知设备使用新缓冲区可以发生在不同时间。无论底层是软件环还是物理网卡，worker 都只处理实际返回的那部分指针。",
+    "file": "docs/dpdk/reader/lesson.js",
+    "start": "name: \"burst 返回\", actor: \"CPU / PMD → 应用 worker\",",
+    "end": "changed: \"本例发布范围已包含 B；函数返回的 n 个包中包含 A，其他槽位未画出\","
+  },
+  {
+    "id": "pmd30-batch-parse",
+    "title": "回到软件环的 A、B、C",
+    "summary": "一批收进来，每个包单独解析",
+    "symbol": "process_batch()",
+    "detail": "这里继续跟第 30.3 节的三个包。循环每次读取一个 rx[i]，先记下长度，再提取报文头字段。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint32_t length = rte_pktmbuf_pkt_len(rx[i]);",
+    "end": "int parsed = dppd_packet_parse_mbuf(rx[i], &packet);"
+  },
+  {
+    "id": "pmd30-batch-decide",
+    "title": "每个包各自决定去向",
+    "summary": "本轮使用静态端口配对",
+    "symbol": "routed_decide()",
+    "detail": "本轮没有连接跟踪和丢弃规则。三个包都从入口 0 进入，经过普通转发判断后选中出口 1。",
+    "file": "lib/dataplane/worker.c",
+    "start": "bool tracked = runtime->conntrack != NULL &&",
+    "end": "routed_decide(runtime, ingress->port_id, parsed, &packet, &decision, &rule_counts);"
+  },
+  {
+    "id": "pmd30-batch-port",
+    "title": "确认出口确实可用",
+    "summary": "静态配对复用 paired",
+    "symbol": "process_batch()",
+    "detail": "处理决定允许转发后，代码还会检查出口是否存在、编号是否一致、当前能否发送。通过检查才会加入这一批。",
+    "file": "lib/dataplane/worker.c",
+    "start": "const struct dppd_port *egress =",
+    "end": "if (egress == NULL || egress->port_id != decision.egress_port || !dppd_port_tx_available(egress)) {"
+  },
+  {
+    "id": "pmd30-batch-index",
+    "title": "把出口转换成数组下标",
+    "summary": "指针相减得到出口在 ports 中的位置",
+    "symbol": "egress − ports",
+    "detail": "本例的出口是 ports[1]，所以 index 为 1。若设备网口编号不连续，仍按数组下标分组。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t index = (uint16_t)(egress - runtime->devices.ports);",
+    "end": "uint16_t index = (uint16_t)(egress - runtime->devices.ports);"
+  },
+  {
+    "id": "pmd30-batch-collect",
+    "title": "依次存好三个指针",
+    "summary": "先存长度，再写入指针并递增数量",
+    "symbol": "tx[index][]",
+    "detail": "本轮三个包都获准转发，tx[1] 依次放入 A、B、C，counts[1] 变为 3。若策略先丢弃 B，这里只会收到 A 和 C。",
+    "file": "lib/dataplane/worker.c",
+    "start": "tx_lengths[index][counts[index]] = length;",
+    "end": "tx[index][counts[index]++] = rx[i];"
+  },
+  {
+    "id": "pmd30-batch-flush",
+    "title": "同一个出口只提交一批",
+    "summary": "出口 1 收到三个指针、三份长度和数量 3",
+    "symbol": "flush_egress()",
+    "detail": "沿这一轮循环进入 flush_egress。传入的 count 表示这个出口要提交的数量。当某些包被丢弃或分到别的出口时，它就可能小于入口的 received。",
+    "file": "lib/dataplane/worker.c",
+    "start": "for (uint16_t index = 0; index < runtime->devices.nb_ports; ++index)",
+    "end": "&outputs[index]);"
+  },
+  {
+    "id": "pmd30-batch-guard",
+    "title": "发送前再查一次出口",
+    "summary": "停收发或出口不可用会释放整批",
+    "symbol": "flush_egress()",
+    "detail": "如果这里提前返回，应用还没调用 TX 驱动，整批都归本线程释放。实验中的出口保持可用，继续往下走。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (worker_io_quiesced(worker) || !dppd_port_tx_available(egress)) {",
+    "end": "return;"
+  },
+  {
+    "id": "pmd30-batch-before",
+    "title": "确认驱动即将收到 A、B、C",
+    "summary": "出口 1 的 TX 0，提交数量仍为 3",
+    "symbol": "before_tx()",
+    "detail": "刚才的 worker 会调用 rte_eth_tx_burst。它先执行这个发送回调，核对顺序后才调用驱动。这里的 3 只代表准备提交的包数，实际接管数要看驱动返回值。",
+    "file": "docs/learning/labs/pmd_io.c",
+    "start": "assert(port == 1 && queue == 0 && count == BATCH);",
+    "end": "return count;"
+  },
+  {
+    "id": "pmd30-short-cases",
+    "title": "同样的三个包，改变出口占用",
+    "summary": "三轮预先占用 0、2、3 个位置",
+    "symbol": "run_case()",
+    "detail": "三轮入口都准备 A、B、C。只改变开始时出口环中已有的包数，从而分别留下 3、1、0 个空位。先看中间那一轮。",
+    "file": "docs/learning/labs/pmd_io.c",
+    "start": "run_case(&runtime, rx[0], tx[1], pool, &trace, 0);",
+    "end": "run_case(&runtime, rx[0], tx[1], pool, &trace, 3);"
+  },
+  {
+    "id": "pmd30-short-fill",
+    "title": "在启动 worker 前放进 X、Y",
+    "summary": "占位包直接进入出口环",
+    "symbol": "rte_ring_enqueue()",
+    "detail": "X 和 Y 各占一个 mbuf、一个出口位置。它们绕过 worker 和发送驱动，只用来限制可用空间。A、B、C 全放好后，池中剩 1024 − 2 − 3 = 1019 个可用对象。",
+    "file": "docs/learning/labs/pmd_io.c",
+    "start": "for (unsigned i = 0; i < occupied; ++i)",
+    "end": "assert(rte_ring_enqueue(tx, make_packet(pool, \"XYZ\"[i])) == 0);"
+  },
+  {
+    "id": "pmd30-short-tx",
+    "title": "提交 3 个，只接管 1 个",
+    "summary": "count 为 3，sent 为 1",
+    "symbol": "rte_eth_tx_burst()",
+    "detail": "让出口环只剩一个空位。本次 net_ring 按顺序接管第一个指针 A，worker 仍持有 B 和 C。tx_packets 只加 1。",
+    "file": "lib/dataplane/worker.c",
+    "start": "uint16_t sent = rte_eth_tx_burst(egress->port_id, worker->queue_id, packets, count);",
+    "end": "output->tx_packets += sent;"
+  },
+  {
+    "id": "pmd30-short-bytes",
+    "title": "只统计 A 的字节数",
+    "summary": "长度在调用驱动前就已经保存",
+    "symbol": "lengths[i]",
+    "detail": "sent 为 1 时循环只累加 lengths[0]。A 已移交，worker 不能再通过 packets[0] 读取它的内容。",
+    "file": "lib/dataplane/worker.c",
+    "start": "for (uint16_t i = 0; i < sent; ++i)",
+    "end": "output->tx_bytes += lengths[i];"
+  },
+  {
+    "id": "pmd30-short-release",
+    "title": "从 B 开始释放两个包",
+    "summary": "未接管数量为 count − sent",
+    "symbol": "packets + sent",
+    "detail": "packets + 1 指向 B 所在的数组元素。3 减 1 等于 2，tx_queue_drops 增加 2，free_packets 只收到 B、C。",
+    "file": "lib/dataplane/worker.c",
+    "start": "if (sent < count) {",
+    "end": "free_packets(packets + sent, (uint16_t)(count - sent));"
+  },
+  {
+    "id": "pmd30-short-free",
+    "title": "逐个释放未接管的尾部",
+    "summary": "B、C 回到池里，A 留在出口环",
+    "symbol": "free_packets()",
+    "detail": "传到这里的 packets 已经跳过 A。这一层的 packets[0] 是 B，packets[1] 是 C。出口环里的 X、Y、A 仍由消费者负责。",
+    "file": "lib/dataplane/worker.c",
+    "start": "for (i = 0; i < count; ++i)",
+    "end": "rte_pktmbuf_free(packets[i]);"
+  },
+  {
+    "id": "pmd30-short-stats",
+    "title": "核对接管数和丢弃数",
+    "summary": "worker 和驱动都只增加一个发送包",
+    "symbol": "rte_eth_stats_get()",
+    "detail": "中间这轮收到 3 个，提交 3 个，驱动接管 1 个，worker 释放 2 个。发送字节增加 64，池中可用数从 1019 增到 1021。取本轮前后的差值，避免把上轮累计量算进来。",
+    "file": "docs/learning/labs/pmd_io.c",
+    "start": "assert(rte_eth_stats_get(1, &new_tx) == 0);",
+    "end": "assert(rte_ring_count(tx) == BATCH && rte_mempool_avail_count(pool) == POOL_COUNT - BATCH);"
+  },
+  {
+    "id": "pmd30-short-drain",
+    "title": "消费者按顺序取出 X、Y、A",
+    "summary": "出队只拿回指针，释放才让可用数加一",
+    "symbol": "drain()",
+    "detail": "读取每个包的负载标记核对次序。第一个 X 出队时仍只有 1021 个可用对象。释放 X 后变成 1022，再依次释放 Y 和 A。",
+    "file": "docs/learning/labs/pmd_io.c",
+    "start": "assert(rte_ring_dequeue(tx, &object) == 0);",
+    "end": "rte_pktmbuf_free(m);"
+  },
+  {
+    "id": "pmd30-short-end",
+    "title": "三轮最后都回到 1024 个对象",
+    "summary": "出口依次读到 ABC、XYA、XYZ",
+    "symbol": "rte_mempool_avail_count()",
+    "detail": "出口空时接管 3 个，预占 2 格时接管 1 个，预占 3 格时接管 0 个。三轮出口最终都占 3 格，单看环里的包数无法推断 sent。",
+    "file": "docs/learning/labs/pmd_io.c",
+    "start": "assert(rte_ring_empty(tx) && rte_mempool_avail_count(pool) == POOL_COUNT);",
+    "end": "printf(\"drain=%s available=%u\\n\", order, rte_mempool_avail_count(pool));"
+  },
+  {
+    "id": "pmd30-short-compare",
+    "title": "三组记录要同时满足",
+    "summary": "预占、接管、丢弃和出队顺序都要对上",
+    "symbol": "run()",
+    "detail": "脚本核对每一轮的输出。若只看最后都回到 1024 个，就无法发现收错了包、接管顺序变化或统计数字出错。",
+    "file": "docs/learning/labs/run_pmd_io.py",
+    "start": "for occupied, sent, order in [(0, 3, \"ABC\"), (2, 1, \"XYA\"), (3, 0, \"XYZ\")]:",
+    "end": "raise SystemExit(f\"收发记录与预期不一致\\n{result.stdout}\")"
+  },
+  {
+    "id": "pmd30-short-probe",
+    "title": "在驱动返回后看 sent",
+    "summary": "断点落在更新 tx_packets 的那一行",
+    "symbol": "run() · --gdb",
+    "detail": "TX 回调在驱动调用之前，只能看到提交量。脚本沿用第 28 章的 GDB 工具，在 flush_egress 里等驱动返回，直接读取局部变量 count 和 sent。",
+    "file": "docs/learning/labs/run_pmd_io.py",
+    "start": "where = location(\"lib/dataplane/worker.c\", \"static void flush_egress(\", \"output->tx_packets += sent;\")",
+    "end": "command = debugger(exe.parent, command, [(where, r'\"worker count=%u sent=%u\\n\", count, sent')])"
+  },
+  {
+    "id": "pmd30-short-result",
+    "title": "核对三次断点和出口顺序",
+    "summary": "同样提交三个包，接管数依次是 3、1、0",
+    "symbol": "flush_egress() · GDB",
+    "detail": "脚本把三个断点值集中打印在末尾。中间一轮 sent = 1，出环的 X、Y 是占位包，只有 A 来自本轮。三轮最后池中都恢复到 1024 个可用对象。",
+    "file": "docs/learning/labs/pmd-io-results.txt",
+    "start": "===gdb===",
+    "end": "worker count=3 sent=0"
+  },
+  {
+    "id": "pmd30-done-space",
+    "title": "物理网卡也要检查可用空间",
+    "summary": "换用 32 个单段包的教学示例",
+    "symbol": "ixgbe_xmit_pkts_simple()",
+    "detail": "这里切到 DPDK v24.11 的 ixgbe 简单发送模型。示例从 127 个可用描述符开始，足够提交 32 个包。这个数量来自示例配置，和实验软件环的容量无关。",
+    "file": "docs/dpdk/reader/tx-lesson.js",
+    "start": "name: \"检查空间\", actor: \"应用线程中执行的 TX PMD\",",
+    "end": "changed: \"决定本次可接受数量；检查的是描述符资源，并非对端是否愿意接收\","
+  },
+  {
+    "id": "pmd30-done-record",
+    "title": "保留指针，写入描述符",
+    "summary": "软件记录用来回收，设备地址用来读包",
+    "symbol": "tx_xmit_pkts()",
+    "detail": "驱动保留 mbuf 指针，把地址、长度和命令写进描述符。第 31 号位置的 RS 请求设备报告这一组的完成情况。",
+    "file": "docs/dpdk/reader/tx-lesson.js",
+    "start": "name: \"填写描述符\", actor: \"CPU / PMD\",",
+    "end": "changed: \"描述符中有设备可读地址；软件环中有之后要释放的 mbuf 指针\","
+  },
+  {
+    "id": "pmd30-done-publish",
+    "title": "通知网卡有新工作",
+    "summary": "先写好描述符，再更新发送尾寄存器",
+    "symbol": "TDT · 发送尾寄存器",
+    "detail": "驱动执行写屏障后更新 TDT，网卡由此获知新提交的范围。函数返回 32 只说明这批已被接管。",
+    "file": "docs/dpdk/reader/tx-lesson.js",
+    "start": "name: \"发布并返回\", actor: \"CPU / PMD 发布，应用收到返回值\",",
+    "end": "changed: \"本批发布给设备；这次提交后 nb_tx_free 为 95；返回接受数量 32\","
+  },
+  {
+    "id": "pmd30-done-read",
+    "title": "网卡从缓冲区读取数据",
+    "summary": "收包时网卡写入，发包时网卡读取",
+    "symbol": "TX DMA",
+    "detail": "设备从描述符给出的地址读报文。网卡与 CPU 可以并行工作，驱动需要保留对象，直到有了可靠的完成依据。",
+    "file": "docs/dpdk/reader/tx-lesson.js",
+    "start": "name: \"DMA读取\", actor: \"NIC 的 DMA 引擎与发送逻辑\",",
+    "end": "changed: \"NIC 在读取数据、处理本地发送；本例尚未观察到该完成组的 DD\","
+  },
+  {
+    "id": "pmd30-done-dd",
+    "title": "完成位已写回，池里还没增加",
+    "summary": "第 31 号位置报告这一组完成",
+    "symbol": "RS → DD",
+    "detail": "DD 表明本地发送流程满足这组对象的回收条件。还需要驱动处理完成结果，才能释放引用。DD 无法证明远端收到了包。",
+    "file": "docs/dpdk/reader/tx-lesson.js",
+    "start": "name: \"完成写回\", actor: \"NIC 写回状态，PMD 尚未执行本组回收\",",
+    "end": "changed: \"完成报告已经可见；32 个已完成对象仍被发送路径持有\","
+  },
+  {
+    "id": "pmd30-done-cleanup",
+    "title": "驱动按组释放引用",
+    "summary": "最后一个引用释放后对象才能回池",
+    "symbol": "ixgbe_tx_free_bufs()",
+    "detail": "发送路径可在可用描述符不足时尝试回收。图中另演示主动清理已完成的一组，本项目没有直接调用该清理接口。仅提交少量尾包时，回收可能推迟。",
+    "file": "docs/dpdk/reader/tx-lesson.js",
+    "start": "name: \"驱动回收\", actor: \"CPU / PMD 的清理路径\",",
+    "end": "changed: \"发送路径不再持有本批；池中 64 个对象都可复用，本例忽略本核缓存\","
+  },
+  {
+    "id": "pmd30-cores-wait",
+    "title": "谁在读回调留下的记录",
+    "summary": "等 worker 退出再读 trace",
+    "symbol": "dppd_runtime_wait()",
+    "detail": "回到实验。两个回调都由 worker 执行。主线程请求停止并等 worker 结束后，才检查 trace 中的非空批次数。下面回到初始化，查明哪个核负责这条队列。",
+    "file": "docs/learning/labs/pmd_io.c",
+    "start": "dppd_runtime_request_stop(runtime);",
+    "end": "assert(trace->rx_batches == 1 && trace->tx_batches == 1 && rte_ring_empty(rx));"
+  },
+  {
+    "id": "pmd30-cores-cpus",
+    "title": "两个逻辑核各管什么",
+    "summary": "lcore 0 是主核，lcore 1 留给 worker",
+    "symbol": "--lcores",
+    "detail": "脚本从允许使用的 CPU 中选两个。主线程准备实验、读取统计和取回出口报文，工作线程负责实际收发。--no-pci 表明这个实验没有操作物理网卡。",
+    "file": "docs/learning/labs/run_pmd_io.py",
+    "start": "command = [exe, f\"--lcores=0@{cpus[0]},1@{cpus[1]}\", \"--main-lcore=0\", \"--no-pci\", \"--no-huge\",",
+    "end": "\"--no-telemetry\", \"-m\", \"64\", f\"--file-prefix={exe.parent.name}\"]"
+  },
+  {
+    "id": "pmd30-cores-select",
+    "title": "谁在执行这些收发函数",
+    "summary": "按队列数选择可用的工作核",
+    "symbol": "dppd_numa_select()",
+    "detail": "回到项目启动过程。应用按每个网口的队列数选择工作核。两个网口各一组队列时，项目只需要一个 worker 来轮询两个入口。",
+    "file": "lib/runtime/runtime.c",
+    "start": "rc = dppd_numa_select(candidates, candidate_count, port_sockets, cfg->nb_ports, cfg->nb_queues, selected);",
+    "end": "rc = dppd_numa_select(candidates, candidate_count, port_sockets, cfg->nb_ports, cfg->nb_queues, selected);"
+  },
+  {
+    "id": "pmd30-cores-assign",
+    "title": "工作核编号和队列编号分开",
+    "summary": "worker_index 决定 queue_id",
+    "symbol": "dppd_runtime_init()",
+    "detail": "例如第一个 worker 在 lcore 1 运行，queue_id 仍为 0。它负责各个网口的 RX 0，并使用相应出口的 TX 0。",
+    "file": "lib/runtime/runtime.c",
+    "start": "for (uint16_t worker_index = 0; worker_index < cfg->nb_queues; ++worker_index) {",
+    "end": "worker->queue_id = worker_index;"
+  },
+  {
+    "id": "pmd30-cores-launch",
+    "title": "把这个 worker 交给选定的核",
+    "summary": "入口函数是 dppd_worker_main",
+    "symbol": "rte_eal_remote_launch()",
+    "detail": "传入的是同一份 worker 对象的地址。工作线程从这里拿到队列号和 runtime，主线程与它共享一部分运行状态。",
+    "file": "lib/runtime/runtime.c",
+    "start": "rc = rte_eal_remote_launch(dppd_worker_main, worker, worker->lcore_id);",
+    "end": "rc = rte_eal_remote_launch(dppd_worker_main, worker, worker->lcore_id);"
+  },
+  {
+    "id": "pmd30-cores-running",
+    "title": "发布 worker 的就绪状态",
+    "summary": "主线程通过共享字段观察工作线程",
+    "symbol": "memory_order_release",
+    "detail": "工作线程先更新心跳，再把状态设为 RUNNING。主线程可以读取这两个字段。下一章将跟踪跨核读写的顺序。",
+    "file": "lib/dataplane/worker.c",
+    "start": "atomic_store_explicit(&worker->state, DPPD_WORKER_RUNNING, memory_order_release);",
+    "end": "atomic_store_explicit(&worker->state, DPPD_WORKER_RUNNING, memory_order_release);"
+  },
+  {
+    "id": "pmd30-cores-next",
+    "title": "回到每轮网口扫描",
+    "summary": "同一个 worker 依次轮询不同网口",
+    "symbol": "dppd_worker_main()",
+    "detail": "每次换的是入口网口，worker 的队列号保持不变。第 31 章从这里追踪多个线程怎样分工，以及共享状态怎样在核之间传递。",
+    "file": "lib/dataplane/worker.c",
+    "start": "process_ingress(worker, &runtime->devices.ports[i]);",
+    "end": "process_ingress(worker, &runtime->devices.ports[i]);"
+  }
+]

@@ -1,0 +1,47 @@
+case=lifecycle
+create rc=0 references=0 slots=1 last_attempt=1
+  [0] attempt=1 counter=900/4 created
+commit rc=0 references=1 slots=2 last_attempt=2
+  [0] attempt=1 counter=900/4 created
+  [1] attempt=2 rule=100/9 created
+clean rc=-EUCLEAN slots=2 last_attempt=2
+  [0] attempt=1 counter=900/4 created
+  [1] attempt=2 rule=100/9 created
+destroy-counter rc=-EBUSY references=1 slots=2 last_attempt=2
+fini rc=0 order=FS slots=2 last_attempt=2
+  [0] attempt=1 counter=900/4 removed
+  [1] attempt=2 rule=100/9 removed
+clean rc=0 slots=0 last_attempt=2
+case=failed_retry
+create rc=-ENOSPC object=absent slots=1 last_attempt=3
+  [0] attempt=3 counter=900/4 create-failed
+create rc=0 references=0 slots=2 last_attempt=4
+  [0] attempt=3 counter=900/4 create-failed
+  [1] attempt=4 counter=900/4 created
+commit rc=0 references=2 slots=4 last_attempt=6
+  [0] attempt=3 counter=900/4 create-failed
+  [1] attempt=4 counter=900/4 created
+  [2] attempt=5 rule=100/9 created
+  [3] attempt=6 rule=101/9 created
+remove-rule rc=0 references=1 slots=4 last_attempt=6
+  [0] attempt=3 counter=900/4 create-failed
+  [1] attempt=4 counter=900/4 created
+  [2] attempt=5 rule=100/9 removed
+  [3] attempt=6 rule=101/9 created
+destroy-counter rc=-EBUSY references=1 slots=4 last_attempt=6
+commit rc=0 references=2 slots=4 last_attempt=7
+  [0] attempt=3 counter=900/4 create-failed
+  [1] attempt=4 counter=900/4 created
+  [2] attempt=7 rule=102/9 created
+  [3] attempt=6 rule=101/9 created
+fini rc=0 order=FFFS slots=4 last_attempt=7
+  [0] attempt=3 counter=900/4 create-failed
+  [1] attempt=4 counter=900/4 removed
+  [2] attempt=7 rule=102/9 removed
+  [3] attempt=6 rule=101/9 removed
+clean rc=-EUCLEAN slots=4 last_attempt=7
+  [0] attempt=3 counter=900/4 create-failed
+  [1] attempt=4 counter=900/4 removed
+  [2] attempt=7 rule=102/9 removed
+  [3] attempt=6 rule=101/9 removed
+ack rc=0 slots=0 last_attempt=7
