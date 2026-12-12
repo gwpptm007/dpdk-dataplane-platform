@@ -1,0 +1,203 @@
+<svg xmlns="http://www.w3.org/2000/svg" id="dppd-overview" viewBox="0 0 1600 1050" width="1600" height="1050" role="img" aria-labelledby="overview-title overview-desc" xml:lang="zh-CN">
+  <title id="overview-title">DPPD 三大子系统交互总图</title>
+  <desc id="overview-desc">本机命令和 HTTP 网关共用 dppctl，dppd 按启动配置选择普通或托管控制路径。普通模式可安装设备规则，两种模式均可发布软件规则和路由。Worker 收包后依次处理可选的连接跟踪、规则、选路和发送。控制状态、心跳和报文统计回到管理面。</desc>
+  <defs>
+    <marker id="ov-command" viewBox="0 0 12 12" markerWidth="13" markerHeight="13" refX="11" refY="6" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0 12 6 0 12Z" fill="#087566"/>
+    </marker>
+    <marker id="ov-packet" viewBox="0 0 12 12" markerWidth="13" markerHeight="13" refX="11" refY="6" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0 12 6 0 12Z" fill="#2565ac"/>
+    </marker>
+    <marker id="ov-status" viewBox="0 0 12 12" markerWidth="13" markerHeight="13" refX="11" refY="6" markerUnits="userSpaceOnUse" orient="auto">
+      <path d="M0 0 12 6 0 12Z" fill="#78519e"/>
+    </marker>
+    <g id="ov-disk" stroke="#91540b" stroke-width="2" fill="none">
+      <ellipse rx="11" ry="4"/>
+      <path d="M-11 0v15a11 4 0 0 0 22 0V0M-11 7a11 4 0 0 0 22 0"/>
+    </g>
+    <style>
+      #dppd-overview:root {width:100%;height:100%;display:block}
+      #dppd-overview text {font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;fill:#143449;font-size:22px}
+      #dppd-overview .title {font-size:35px;font-weight:700}
+      #dppd-overview .plane {font-size:31px;font-weight:700}
+      #dppd-overview .head {font-size:24px;font-weight:700}
+      #dppd-overview .detail {font-size:20px;fill:#395467}
+      #dppd-overview .minor {font-size:18px;fill:#435d6c}
+      #dppd-overview .green {fill:#066358}
+      #dppd-overview .gold {fill:#864808}
+      #dppd-overview .blue {fill:#174f8c}
+      #dppd-overview .purple {fill:#69438e}
+      #dppd-overview .white {fill:white}
+      #dppd-overview .cmd {stroke:#087566;stroke-width:3;fill:none;marker-end:url(#ov-command)}
+      #dppd-overview .pkt {stroke:#2565ac;stroke-width:3;fill:none;marker-end:url(#ov-packet)}
+      #dppd-overview .obs {stroke:#78519e;stroke-width:3;fill:none;stroke-dasharray:9 6;marker-end:url(#ov-status)}
+    </style>
+  </defs>
+
+  <rect width="1600" height="1050" fill="white"/>
+  <text x="33" y="57" class="title">DPPD  /  三大子系统交互总图</text>
+  <path class="cmd" d="M865 46h56"/>
+  <text x="935" y="53" class="detail green">请求与配置</text>
+  <path class="pkt" d="M1095 46h56"/>
+  <text x="1165" y="53" class="detail blue">收包与处理</text>
+  <path class="obs" d="M1325 46h56"/>
+  <text x="1395" y="53" class="detail purple">状态与统计</text>
+
+  <!-- 三条色带表示职责，dppd 主进程跨越三条色带。 -->
+  <g stroke-width="1.6">
+    <rect x="24" y="92" width="1552" height="160" rx="20" fill="#e5f6f1" stroke="#96cebf"/>
+    <rect x="24" y="332" width="1552" height="232" rx="20" fill="#fff5de" stroke="#e5c07b"/>
+    <rect x="24" y="661" width="1552" height="329" rx="20" fill="#e9f2ff" stroke="#a4c2e6"/>
+  </g>
+  <g text-anchor="middle">
+    <g transform="translate(112 172)">
+      <path d="M-23-49h46v30H-23ZM-13-41l8 7-8 7M1-27h12" stroke="#087566" fill="none" stroke-width="3" stroke-linejoin="round"/>
+      <text class="plane green" y="20">管理面</text>
+      <text class="minor green" y="50">请求与观测</text>
+    </g>
+    <g transform="translate(112 448)">
+      <path d="M-24-58h48M-24-42h48M-24-26h48" stroke="#985810" stroke-width="3"/>
+      <g fill="#fff5de" stroke="#985810" stroke-width="3">
+        <circle cx="-9" cy="-58" r="5"/><circle cx="12" cy="-42" r="5"/><circle cx="-4" cy="-26" r="5"/>
+      </g>
+      <text class="plane gold" y="16">控制面</text>
+      <text class="minor gold" y="49">配置与恢复</text>
+    </g>
+    <g transform="translate(112 825)">
+      <path d="M-25-54h49l-10-10m10 10-10 10M25-30h-49l10-10m-10 10 10 10" fill="none" stroke="#2565ac" stroke-width="3.5" stroke-linejoin="round"/>
+      <text class="plane blue" y="20">数据面</text>
+      <text class="minor blue" y="53">规则与转发</text>
+    </g>
+  </g>
+
+  <!-- data-cases 对应手册中的 6.1、6.2 和 5.3 节，供离线图册标出案例涉及的模块。 -->
+  <g fill="white" stroke="#64b29f" stroke-width="2">
+    <rect x="206" y="120" width="259" height="104" rx="12"/>
+    <rect data-cases="61" x="513" y="120" width="198" height="104" rx="12"/>
+    <rect data-cases="61" x="759" y="120" width="276" height="104" rx="12"/>
+    <rect data-cases="53" x="1090" y="120" width="456" height="104" rx="12" stroke="#ae93c5"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="335" y="162" class="head green">dppd-api · HTTP v1</text>
+    <text x="335" y="197" class="detail">鉴权与授权 · 仅托管</text>
+    <text x="612" y="162" class="head green">dppctl</text>
+    <text x="612" y="197" class="detail">本机或网关调用</text>
+    <text x="897" y="162" class="head green">Unix Socket · v34</text>
+    <text x="897" y="197" class="detail">dppd 主线程分发</text>
+    <text x="1318" y="162" class="head purple">健康检查与 DPDK Telemetry</text>
+    <text x="1318" y="197" class="detail">ready 的 13 个阻塞位 · 规则与运行统计</text>
+  </g>
+  <path class="cmd" d="M465 172h46"/>
+  <path class="cmd" d="M711 172h46"/>
+  <path class="cmd" d="M897 224v54H423v73"/>
+  <path class="cmd" d="M897 278v73"/>
+  <circle cx="897" cy="278" r="5" fill="#087566"/>
+  <text x="395" y="300" class="detail green" text-anchor="end">按启动模式二选一</text>
+  <path class="obs" d="M702 352v-40h183m24 0h339v-87"/>
+  <path d="M1248 352v-40" fill="none" stroke="#78519e" stroke-width="3" stroke-dasharray="9 6"/>
+  <circle cx="1248" cy="312" r="5" fill="#78519e"/>
+  <text x="1227" y="291" class="detail purple" text-anchor="end">规则视图 · 持久化状态</text>
+  <path class="obs" d="M1468 907h47V225"/>
+  <text x="1494" y="291" class="detail purple" text-anchor="end">心跳 · 收发统计</text>
+
+  <!-- 控制面在各自边界内保存配置。 -->
+  <g stroke="#d8ab59" stroke-width="2" fill="white">
+    <rect data-cases="61" x="206" y="352" width="574" height="192" rx="12"/>
+    <rect data-cases="62 53" x="818" y="352" width="650" height="192" rx="12"/>
+  </g>
+  <text x="230" y="392" class="head gold">普通模式  /  Control Service</text>
+  <text x="230" y="430">Planner 规划与事务提交 · 规则仓库登记</text>
+  <text x="230" y="465" class="detail">软件或设备后端，路由由独立入口配置</text>
+  <text x="842" y="392" class="head gold">托管模式  /  Flow Store + Flow Service</text>
+  <text x="842" y="430">--flow-state 启动 · 任务与持久请求 · 仅软件后端</text>
+  <text x="842" y="465" class="detail">加 --managed-routing 统一管理路由、CT / NAT 和邻居策略</text>
+  <g fill="#fff4da">
+    <rect x="221" y="483" width="544" height="48" rx="8"/>
+    <rect x="833" y="483" width="620" height="48" rx="8"/>
+  </g>
+  <use href="#ov-disk" x="249" y="498"/>
+  <use href="#ov-disk" x="861" y="498"/>
+  <text x="277" y="514" class="detail gold">可选规则快照 · 可选设备恢复日志</text>
+  <text x="889" y="514" class="detail gold">flow-state v1–v6 · 期望配置与持久请求回执</text>
+
+  <!-- 两种实例共用软件分类与选路能力，设备规则只从普通模式安装。 -->
+  <path class="cmd" d="M318 544V687"/>
+  <path class="cmd" d="M578 544V687"/>
+  <path class="cmd" d="M885 544v43h-49V687"/>
+  <path d="M578 587H836" fill="none" stroke="#087566" stroke-width="3"/>
+  <g fill="#087566"><circle cx="578" cy="587" r="5"/><circle cx="836" cy="587" r="5"/></g>
+  <path class="cmd" d="M1094 544V687"/>
+  <path class="cmd" d="M1352 544V687"/>
+  <g fill="white">
+    <rect x="256" y="604" width="124" height="36"/>
+    <rect x="516" y="604" width="124" height="36"/>
+    <rect x="774" y="604" width="124" height="36"/>
+    <rect x="1032" y="604" width="124" height="36"/>
+    <rect x="1290" y="604" width="124" height="36"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="318" y="630" class="green">设备规则</text>
+    <text x="578" y="630" class="green">软件规则</text>
+    <text x="836" y="630" class="green">路由配置</text>
+    <text x="1094" y="630" class="green">会话策略</text>
+    <text x="1352" y="630" class="green">邻居策略</text>
+  </g>
+
+  <!-- 上排是设备和运行表，下排才是报文处理顺序。 -->
+  <g fill="white" stroke="#739fd2" stroke-width="2">
+    <rect x="206" y="689" width="224" height="103" rx="12"/>
+    <rect data-cases="61" x="464" y="689" width="228" height="103" rx="12"/>
+    <rect data-cases="62" x="722" y="689" width="228" height="103" rx="12"/>
+    <rect data-cases="62" x="980" y="689" width="228" height="103" rx="12"/>
+    <rect data-cases="62 53" x="1238" y="689" width="230" height="103" rx="12"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="318" y="729" class="head blue">网卡 · rte_flow</text>
+    <text x="318" y="765" class="detail">可在设备内处理</text>
+    <text x="578" y="729" class="head blue">分类器快照</text>
+    <text x="578" y="765" class="detail">ACL · 精确匹配</text>
+    <text x="836" y="729" class="head blue">路由表快照</text>
+    <text x="836" y="765" class="detail">双栈 LPM · 静态邻居</text>
+    <text x="1094" y="729" class="head blue">CT / NAT</text>
+    <text x="1094" y="765" class="detail">共享会话 · 双向索引</text>
+    <text x="1352" y="729" class="head blue">ARP / ND</text>
+    <text x="1352" y="765" class="detail">地址探测 · 首包等待</text>
+  </g>
+  <path class="pkt" d="M318 792v62"/>
+  <path class="pkt" d="M578 792v62"/>
+  <path class="pkt" d="M836 792v62"/>
+  <path class="pkt" d="M1094 824v-30"/>
+  <path class="pkt" d="M1094 824v30"/>
+  <path class="pkt" d="M1352 824v-30"/>
+  <path class="pkt" d="M1352 824v30"/>
+  <g fill="#e9f2ff">
+    <rect x="250" y="808" width="136" height="31"/>
+    <rect x="530" y="808" width="96" height="31"/>
+    <rect x="788" y="808" width="96" height="31"/>
+    <rect x="1046" y="808" width="96" height="31"/>
+    <rect x="1296" y="808" width="112" height="31"/>
+  </g>
+  <g text-anchor="middle">
+    <text x="318" y="830" class="detail blue">送 CPU 的包</text>
+    <text x="578" y="830" class="detail blue">规则查找</text>
+    <text x="836" y="830" class="detail blue">路由查找</text>
+    <text x="1094" y="830" class="detail blue">会话读写</text>
+    <text x="1352" y="830" class="detail blue">解析与重试</text>
+  </g>
+  <rect data-cases="62 53" x="206" y="856" width="1262" height="113" rx="12" fill="#143e69"/>
+  <text x="231" y="895" class="head white">Worker 线程组</text>
+  <text x="435" y="894" class="detail white">同一队列编号由同一 worker 轮询 · 下方为软件转发成功路径，按配置跳过可选步骤</text>
+  <g text-anchor="middle" font-weight="700">
+    <text x="288" y="944" class="white">RX 解析</text>
+    <text x="482" y="944" class="white">CT 候选</text>
+    <text x="694" y="944" class="white">软件规则判定</text>
+    <text x="949" y="944" class="white">端口配对或选路</text>
+    <text x="1204" y="944" class="white">改写与提交</text>
+    <text x="1401" y="944" class="white">TX</text>
+  </g>
+  <g fill="none" stroke="#8ad5ff" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M362 936h40m-10-9 10 9-10 9M556 936h40m-10-9 10 9-10 9M793 936h40m-10-9 10 9-10 9M1061 936h40m-10-9 10 9-10 9M1298 936h40m-10-9 10 9-10 9"/>
+  </g>
+  <text x="33" y="1028" class="minor">分类表和路由表分别通过 QSBR 回收旧表。CT 会话受锁保护。在线替换 ARP / ND 策略可能短暂停止收发。</text>
+  <text x="1566" y="1028" class="minor" text-anchor="end">DPPD　·　5cc9c80　/　2026-12-13</text>
+</svg>
